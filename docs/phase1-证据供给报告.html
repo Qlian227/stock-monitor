@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>stock-monitor · Phase 1 证据供给升级报告</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; line-height: 1.65; padding: 24px; max-width: 1080px; margin: 0 auto; background: #fff; color: #1a1a1a; }
+  @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #d8dce3; } .dim { background: #1c2029 !important; } th { background: #20242e !important; } tr:nth-child(even) td { background: #151922 !important; } code { background: #232833 !important; } }
+  h1 { font-size: 1.4em; margin-bottom: 4px; } h2 { font-size: 1.15em; margin: 24px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #8884; }
+  .meta { color: #888; font-size: 0.9em; margin-bottom: 12px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.92em; }
+  th, td { border: 1px solid #d5d9e0; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eceff3; } tr:nth-child(even) td { background: #fafbfc; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; background: #eceff3; padding: 1px 5px; border-radius: 4px; }
+  .dim { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; margin: 8px 0; font-size: 0.95em; }
+  .ok { color: #0a7d43; font-weight: 600; } ul { padding-left: 1.4em; } li { margin: 3px 0; }
+  pre { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; overflow-x: auto; font-size: 0.85em; line-height: 1.5; }
+  @media (prefers-color-scheme: dark) { pre { background: #1c2029 !important; } }
+</style>
+</head>
+<body>
+<h1>Phase 1 · 证据供给升级报告</h1>
+<div class="meta">2026-09-11 · 对应确认清单 P1-1~P1-4、P2-1（差距 1、2）· pytest 74/74 通过</div>
+
+<h2>一、新增证据维度（全部真实数据源，逐项容错降级）</h2>
+<table>
+<tr><th>维度</th><th>来源</th><th>实测（2026-09-10 收盘后）</th></tr>
+<tr><td>【市场要闻】</td><td class="mono">ak.stock_info_global_em</td><td>20 条快讯（标题+摘要），覆盖宏观/政策/国际事件</td></tr>
+<tr><td>【南向资金】</td><td class="mono">ak.stock_hsgt_fund_flow_summary_em</td><td>港股通净买入 +45.51亿。<span class="ok">北向净买入确认已停止披露（接口返回 0/NaN），弃用并记录</span></td></tr>
+<tr><td>【两融】</td><td class="mono">ak.stock_margin_account_info</td><td>融资余额 26193.9亿（5日 -121.6亿），T-1 日级</td></tr>
+<tr><td>【涨跌停情绪】</td><td class="mono">ak.stock_zt_pool_em / _dtgc_em</td><td>涨停 35 家（最高 4 连板），跌停 11 家</td></tr>
+<tr><td>【行业板块资金】</td><td class="mono">push2delay clist f62（与扫描同网关）</td><td>全行业主力合计 +391.37亿，流入前三：印制电路板/元件/公用事业</td></tr>
+<tr><td>【个股新闻】升级</td><td class="mono">ak.stock_news_em（新闻内容列）</td><td>标题 + 正文摘要（存 600 字，上下文展示 100 字）</td></tr>
+</table>
+
+<h2>二、LLM 工具化（差距 2 核心）</h2>
+<div class="dim">新增 <code>llmtools.py</code>：4 个只读查询工具走 OpenAI 兼容 tools 协议多轮循环（上限 4 轮，超限强制收尾）。
+服务商不支持 tools（400）自动降级单轮，功能不丢。工具调用轨迹记入决策快照 <code>tool_calls</code> 字段，证据可溯源。</div>
+<ul>
+<li><code>get_kline_detail(window 60/120/250)</code>：长周期K线与区间统计</li>
+<li><code>get_peer_comparison()</code>：同行业成分股当日对比 + 目标股行业排名</li>
+<li><code>get_board_fund_flow(board_name)</code>：板块资金流与排名；名称不在列表时回传可用板块名供模型自纠重试</li>
+<li><code>get_news_detail(index)</code>：指定新闻正文摘要</li>
+</ul>
+
+<h2>三、真跑验证（glm-5.3-flash，单次分析）</h2>
+<pre>600519 贵州茅台 → avoid（置信 0.66）
+模型自主调用工具：
+  get_kline_detail(window=60)   → 区间统计：距高点 -5.6%、四连阴、量比 0.68
+  get_board_fund_flow("白酒")   → 名称自纠后取行业资金（首次未命中，已改进回传列表重试）
+  get_news_detail(index=1)      → 中报净利 445.17亿 同比 -1.95%
+  get_peer_comparison()         → 白酒板块 0涨/20跌、五粮液主力流出 4.62亿
+决策理由均引用工具取回的具体数字（四连阴日期、板块涨跌家数、同业主力流出），
+对比升级前「只有标题级新闻+单日资金」的依据密度明显提升。</pre>
+
+<h2>四、变更文件清单</h2>
+<ul>
+<li><code>datasource/em.py</code>：+industry_fund_flow / board_constituents</li>
+<li><code>datasource/market.py</code>：stock_news 升级摘要；+market_pulse 五子源；full_snapshot 三路并行</li>
+<li><code>llmtools.py</code>（新增）：工具规格、执行器、循环驱动、降级异常</li>
+<li><code>analyzer.py</code>：_post_chat 抽取复用；+chat_llm_agentic（含降级）；format_context 五个新段落；analyze_snapshot 记录工具轨迹</li>
+<li><code>backfill.py</code>：快照标注 pulse 缺失（历史无法回溯）</li>
+<li><code>scripts/probe_sources.py</code>：固化 12/13 号探测项 + akshare 探测（含北向废弃结论）</li>
+<li>测试：+test_llmtools.py、+test_market_pulse.py、test_analyzer 扩展（74 passed，基线 59 无回退）</li>
+</ul>
+</body>
+</html>

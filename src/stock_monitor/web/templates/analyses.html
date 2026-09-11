@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}决策记录{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>决策记录</h2>
+  <table>
+    <tr><th>时间</th><th>代码</th><th>名称</th><th>决策</th><th>置信度</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深300 T+5</th><th>超额 T+5</th><th>策略</th><th></th></tr>
+    {% for r in rows %}
+    <tr>
+      <td class="muted">{{ r.created_at[:16] }}</td>
+      <td>{{ r.symbol }}</td>
+      <td>{{ r.name }}</td>
+      <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
+      <td>{{ '%.0f'|format((r.confidence or 0) * 100) }}%</td>
+      <td>{{ r.base_close if r.base_close else '-' }}</td>
+      <td class="{{ 'up' if r.t1_pct and r.t1_pct > 0 else 'down' if r.t1_pct and r.t1_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t1_pct) ~ '%' if r.t1_pct is not none else '-' }}</td>
+      <td class="{{ 'up' if r.t5_pct and r.t5_pct > 0 else 'down' if r.t5_pct and r.t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t5_pct) ~ '%' if r.t5_pct is not none else '-' }}</td>
+      <td class="{{ 'up' if r.t20_pct and r.t20_pct > 0 else 'down' if r.t20_pct and r.t20_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t20_pct) ~ '%' if r.t20_pct is not none else '-' }}</td>
+      <td class="muted">{{ '%+.2f'|format(r.idx_t5_pct) ~ '%' if r.idx_t5_pct is not none else '-' }}</td>
+      <td class="{{ 'up' if r.excess_t5_pct and r.excess_t5_pct > 0 else 'down' if r.excess_t5_pct and r.excess_t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.excess_t5_pct) ~ '%' if r.excess_t5_pct is not none else '-' }}</td>
+      <td class="muted">{{ r.strategy_version }}</td>
+      <td><a href="/analysis/{{ r.id }}">详情</a></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="13" class="muted">暂无决策记录，去看板点「分析」</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

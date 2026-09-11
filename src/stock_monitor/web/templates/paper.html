@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}模拟盘{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>账户</h2>
+  <div class="kpis">
+    <div class="kpi"><div class="muted">总权益</div><div class="v">{{ account.equity | money }}</div></div>
+    <div class="kpi"><div class="muted">现金</div><div class="v">{{ account.cash | money }}</div></div>
+    <div class="kpi"><div class="muted">持仓市值</div><div class="v">{{ account.market_value | money }}</div></div>
+    <div class="kpi"><div class="muted">总盈亏</div><div class="v {{ 'up' if account.total_pnl > 0 else 'down' if account.total_pnl < 0 else '' }}">
+      {{ account.total_pnl | money(True) }}（{{ '%+.2f'|format(account.total_pnl_pct) }}%）</div></div>
+  </div>
+  <form method="post" action="/paper/settle" style="margin-top:12px">
+    <button class="btn" type="submit">手动日终结算</button>
+    <span class="muted">（每个交易日收盘后自动执行；buy 信号按下一交易日开盘价成交）</span>
+  </form>
+</div>
+
+<div class="card">
+  <h2>当前持仓 / 待成交</h2>
+  <table>
+    <tr><th>状态</th><th>代码</th><th>名称</th><th>数量</th><th>入场价</th><th>最新价</th><th>浮动盈亏</th><th>入场日</th><th>策略</th></tr>
+    {% for p in positions %}
+    <tr>
+      <td>{{ '待成交' if p.status == 'pending_entry' else '持仓中' }}</td>
+      <td>{{ p.symbol }}</td>
+      <td>{{ p.name }}</td>
+      <td>{{ p.quantity or '—' }}</td>
+      <td>{{ p.entry_price or '—' }}</td>
+      <td>{{ p.last_price or '—' }}</td>
+      {% if p.status == 'open' and p.last_price and p.entry_price %}
+        {% set pct = ((p.last_price / p.entry_price - 1) * 100) | round(2) %}
+        <td class="{{ 'up' if pct > 0 else 'down' if pct < 0 else 'muted' }}">{{ '%+.2f'|format(pct) }}%</td>
+      {% else %}<td class="muted">—</td>{% endif %}
+      <td class="muted">{{ p.entry_date or p.created_at[:10] }}</td>
+      <td class="muted">{{ p.strategy_version }}</td>
+    </tr>
+    {% else %}<tr><td colspan="9" class="muted">空仓</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h2>成交流水</h2>
+  <table>
+    <tr><th>代码</th><th>名称</th><th>状态</th><th>数量</th><th>入场价</th><th>入场日</th><th>出场价</th><th>出场日</th><th>平仓原因</th><th>盈亏</th></tr>
+    {% for t in trades %}
+    <tr>
+      <td>{{ t.symbol }}</td><td>{{ t.name }}</td>
+      <td>{{ {'pending_entry': '待成交', 'open': '持仓中', 'closed': '已平仓', 'cancelled': '已取消'}[t.status] }}</td>
+      <td>{{ t.quantity or '—' }}</td>
+      <td>{{ t.entry_price or '—' }}</td><td class="muted">{{ t.entry_date or '—' }}</td>
+      <td>{{ t.exit_price or '—' }}</td><td class="muted">{{ t.exit_date or '—' }}</td>
+      <td class="muted">{{ {'llm_avoid': 'LLM回避', 'stop_loss': '止损', 'take_profit': '止盈', 'max_hold': '到期'}[t.exit_reason] if t.exit_reason else '—' }}</td>
+      <td class="{{ 'up' if t.pnl and t.pnl > 0 else 'down' if t.pnl and t.pnl < 0 else 'muted' }}">{{ t.pnl | money(True) if t.pnl is not none else '—' }}</td>
+    </tr>
+    {% else %}<tr><td colspan="10" class="muted">暂无成交</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

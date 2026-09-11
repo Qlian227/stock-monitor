@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>stock-monitor · Phase 2 决策框架升级报告</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; line-height: 1.65; padding: 24px; max-width: 1080px; margin: 0 auto; background: #fff; color: #1a1a1a; }
+  @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #d8dce3; } th { background: #20242e !important; } tr:nth-child(even) td { background: #151922 !important; } code { background: #232833 !important; } pre { background: #1c2029 !important; } }
+  h1 { font-size: 1.4em; margin-bottom: 4px; } h2 { font-size: 1.15em; margin: 24px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #8884; }
+  .meta { color: #888; font-size: 0.9em; margin-bottom: 12px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.92em; }
+  th, td { border: 1px solid #d5d9e0; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eceff3; } tr:nth-child(even) td { background: #fafbfc; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; background: #eceff3; padding: 1px 5px; border-radius: 4px; }
+  .ok { color: #0a7d43; font-weight: 600; } .warn { color: #b45309; font-weight: 600; }
+  ul { padding-left: 1.4em; } li { margin: 3px 0; }
+  pre { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; overflow-x: auto; font-size: 0.85em; line-height: 1.5; }
+</style>
+</head>
+<body>
+<h1>Phase 2 · 决策框架升级报告</h1>
+<div class="meta">2026-09-11 · 对应确认清单 P3-1~P3-4（差距 3）· pytest 85/85 通过 · 存量库迁移无损（37 条决策保留）</div>
+
+<h2>一、横向排查发现：量比字段用错（已修正）</h2>
+<div class="warn" style="padding:10px 14px;border-radius:8px;background:#b4530918">
+实证核对东财 clist 返回：f8=换手率(%)、f10=量比（新股 f10 为 "-"、f8 高达 80% 可证）。
+旧版 <code>scanner.py</code> 把 f8 当量比：<b>「量比≥1.5」粗筛实际执行的是「换手率≥1.5%」，候选排序与证据链标注全部失真</b>。
+本版起统一使用 f10（量比）+ f8（换手率，动量档 3~30% 门槛），避免把换手不足/过热的票误当放量标的。
+</div>
+
+<h2>二、风格分档粗筛（P3-1）</h2>
+<table>
+<tr><th>风格档</th><th>门槛（不同风格不同规则）</th><th>策略模板</th><th>2026-09-10 实测命中</th></tr>
+<tr><td>题材动量</td><td>涨幅3~9.5% · 量比≥2 · 主力净流入&gt;0 · 换手3~30% · ≥3元 · 非ST/退</td><td class="mono">strategy/momentum.md</td><td>8 只（华北制药 量比8.5 等）</td></tr>
+<tr><td>白马趋势</td><td>60日涨幅≥10% · 当日0~6% · 量比0.8~3 · 主力净流入&gt;0 · PE 0~80 · 非ST/退</td><td class="mono">strategy/trend.md</td><td>8 只（嘉立创 60日+96.4% 等）</td></tr>
+<tr><td>超跌反弹</td><td>5日跌幅≤-12% · 当日止跌≥0% · 量比≥1.2 · 主力净流入&gt;0 · 非ST/退</td><td class="mono">strategy/reversal.md</td><td>0 只（当日无满足深跌+止跌+回流的标的，属正常行情现象）</td></tr>
+</table>
+<p>三个模板分析框架差异化（动量看接力环境与催化、趋势看均线结构与基本面锚、反弹看错杀甄别与支撑），输出统一扩展 JSON。
+真跑验证（trend 模板 @嘉立创）：模型调用全部 4 个工具后指出「次新股无 60 日趋势可验证，不符合白马前提」并给出 avoid + 失效条件——分档策略对号入座的判别力符合预期。</p>
+
+<h2>三、三档分类输出（P3-2）</h2>
+<ul>
+<li><b>适合买候选池</b>：三风格命中者（带证据链），LLM 逐只精选确认后才进模拟盘</li>
+<li><b>观望池</b>：当日活跃+主力流入但未达任何风格门槛（今日 10 只代表）</li>
+<li><b>回避池</b>：硬伤信号——ST/退市、涨停封死买不进（N电科思 +237.5%）、放量出货嫌疑（涨3%+但主力流出&gt;5000万）、深跌未止跌（今日 12 只）</li>
+<li>扫描页改版为三档视图，每档代表标的与证据链可见</li>
+</ul>
+
+<h2>四、决策 JSON 扩展（P3-3）与组合约束（P3-4）</h2>
+<ul>
+<li>Decision 新增 <code>suggested_position</code>（0~1 仓位系数，默认 1.0 向后兼容）、<code>holding_period</code>（short/mid）、<code>invalidation</code>（失效条件）。analyses 表加列 + 存量库 ALTER 迁移，决策详情页展示。</li>
+<li>模拟盘买入前组合约束：目标金额 = 基准仓位 × 建议系数，再经 <b>总仓位≤80% / 单票≤20% / 同行业≤40%</b>（占总权益）压缩，不足基准两成放弃。权益口径 = 现金 + 已成交持仓市值（待成交资金不重复计）。</li>
+<li>修复过程中发现并修正：<code>_equity</code> 初版将待成交单与现金重复计入权益（会导致约束形同虚设），已加测试锁定。</li>
+</ul>
+
+<h2>五、验收对照</h2>
+<table>
+<tr><th>验收项</th><th>结果</th></tr>
+<tr><td>不同风格走不同策略档位可从决策记录看出</td><td class="ok">✓ strategy_version 落 momentum/trend/reversal，扫描页/复盘页可见</td></tr>
+<tr><td>扫描页三档分类视图</td><td class="ok">✓ 本地服务 /scan 渲染验证通过（三风格+观望+回避）</td></tr>
+<tr><td>组合约束生效</td><td class="ok">✓ 板块上限第5笔拒绝、总仓位上限第9笔拒绝等 5 个新测试</td></tr>
+<tr><td>pytest 全过不回退</td><td class="ok">✓ 85 passed（Phase 1 后 74 → 85）</td></tr>
+</table>
+</body>
+</html>

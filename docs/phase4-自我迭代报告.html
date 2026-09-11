@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>stock-monitor · Phase 4 自我迭代机制报告</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; line-height: 1.65; padding: 24px; max-width: 1080px; margin: 0 auto; background: #fff; color: #1a1a1a; }
+  @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #d8dce3; } th { background: #20242e !important; } tr:nth-child(even) td { background: #151922 !important; } code { background: #232833 !important; } }
+  h1 { font-size: 1.4em; margin-bottom: 4px; } h2 { font-size: 1.15em; margin: 24px 0 10px; padding-bottom: 6px; border-bottom: 2px solid #8884; }
+  .meta { color: #888; font-size: 0.9em; margin-bottom: 12px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.92em; }
+  th, td { border: 1px solid #d5d9e0; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eceff3; } tr:nth-child(even) td { background: #fafbfc; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; background: #eceff3; padding: 1px 5px; border-radius: 4px; }
+  .ok { color: #0a7d43; font-weight: 600; } ul { padding-left: 1.4em; } li { margin: 3px 0; }
+  .dim { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; margin: 8px 0; font-size: 0.95em; }
+  @media (prefers-color-scheme: dark) { .dim { background: #1c2029 !important; } }
+</style>
+</head>
+<body>
+<h1>Phase 4 · 自我迭代机制报告</h1>
+<div class="meta">2026-09-11 · 对应确认清单 P5-1~P5-3（差距 5，门槛取任务书默认值）· 新增 <code>iterate.py</code> + <code>/iterate</code> 页 + <code>iteration_proposals</code> 表 · 7 个新测试</div>
+
+<h2>一、硬门槛（P5-1，杜绝单例总结与过拟合）</h2>
+<div class="dim">同策略版本 <b>≥50 条已跟踪满 T+5 的 buy 决策</b>，或版本跨度 <b>≥20 个交易日</b>，二者其一达标才允许生成提案；不达标时复盘统计照常展示、提案按钮置灰。<br>
+<b>实测（2026-09-11 00:20）：</b>v1 版本 0/50 已跟踪 buy、跨度 6/20 交易日 → 系统拒绝生成提案并返回
+「样本门槛未达标…继续积累，杜绝单例总结」——保护逻辑按设计工作。</div>
+
+<h2>二、偏差归因（P5-2）</h2>
+<ul>
+<li><b>大盘环境</b>：大盘收涨日 vs 收跌日买入的命中率/超额差（触发修订：收跌日除非双重逆势否则不给 buy）</li>
+<li><b>板块顺逆势</b>：板块下跌日逆势买入 vs 顺势买入（触发修订：逆势 buy 需额外两项证据）</li>
+<li><b>置信度校准</b>：高置信度(≥0.7) vs 低置信度命中率（失准则要求强证据数与置信度挂钩）</li>
+<li><b>风格档位</b>：momentum/trend/reversal/v1 各档胜率（某档 &lt;45% 且 n≥10 触发门槛收紧）</li>
+<li><b>建议仓位相关性</b>：suggested_position 与 T+5 收益的相关系数（n≥10 才计算，不显著即标注无信息量）</li>
+</ul>
+<p class="meta" style="color:#888">每个切片要求 n≥10 且差异 ≥15pct 才触发修订条目——归因结论本身也有样本量保护。切片逻辑复用 report.attribution_slices(version=...)，按版本过滤。</p>
+
+<h2>三、提案生成与人工审核（P5-3）</h2>
+<ul>
+<li>达标后「迭代」页一键生成：系统起草 v(N+1)（自动取当前最大 vN+1），在基线模板插入「迭代修订」段，<b>每条修订注明修改点、原规则、新规则、依据的统计数字</b>，表格化 diff 呈现。</li>
+<li>提案落 <code>iteration_proposals</code> 表（pending），页面逐条审核：<b>通过 = 写入 strategy/v(N+1).md 文件（仅新增，拒绝覆盖已存在文件）；否决 = 记录</b>。</li>
+<li><b>系统任何情况下都不自动切换默认策略版本</b>——是否启用新版、何时启用，完全由人决定（测试锁定：通过后 v1.md 原文不变；重复审核被拒）。</li>
+</ul>
+
+<h2>四、验收对照</h2>
+<table>
+<tr><th>验收项</th><th>结果</th></tr>
+<tr><td>不达标时只展示统计、不产出提案</td><td class="ok">✓ 实测 v1 未达标被拒，页面按钮置灰 + 接口返回原因</td></tr>
+<tr><td>达标时生成含统计依据的提案草稿与 diff</td><td class="ok">✓ 合成数据测试：60 条含系统性偏差的决策 → 提案含「大盘收跌日买入命中率 X%」级证据数字</td></tr>
+<tr><td>必须人工确认才生效 / 禁止自动切换默认版本</td><td class="ok">✓ approve 只写新文件；默认版本概念不变；7 个测试覆盖</td></tr>
+<tr><td>pytest 全过</td><td class="ok">✓ 97 passed</td></tr>
+</table>
+</body>
+</html>

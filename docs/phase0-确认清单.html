@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>stock-monitor 升级 · Phase 0 现状盘点与方案确认清单</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.65; padding: 24px; max-width: 1080px; margin: 0 auto;
+    background: #fff; color: #1a1a1a;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0f1115; color: #d8dce3; }
+    a { color: #6cb2ff; }
+    .card { background: #171a21 !important; border-color: #2a2f3a !important; }
+    .dim { background: #1c2029 !important; }
+    th { background: #20242e !important; }
+    tr:nth-child(even) td { background: #151922 !important; }
+    .ok { color: #5dd39e !important; } .bad { color: #ff7b72 !important; }
+    code { background: #232833 !important; }
+  }
+  h1 { font-size: 1.5em; margin-bottom: 4px; }
+  h2 { font-size: 1.2em; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 2px solid #8884; }
+  h3 { font-size: 1.05em; margin: 16px 0 8px; }
+  .meta { color: #888; font-size: 0.9em; margin-bottom: 16px; }
+  .notice { padding: 10px 14px; border-radius: 8px; background: #2b6cb018; border: 1px solid #2b6cb044; margin: 12px 0; font-size: 0.95em; }
+  .card { background: #f7f8fa; border: 1px solid #e2e5ea; border-radius: 10px; padding: 14px 18px; margin: 12px 0; }
+  .dim { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; margin: 8px 0; font-size: 0.95em; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.92em; }
+  th, td { border: 1px solid #d5d9e0; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eceff3; }
+  tr:nth-child(even) td { background: #fafbfc; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.82em; font-weight: 600; margin-right: 6px; }
+  .t1 { background: #b4530922; color: #b45309; } .dark .t1 { color: #e5a54b; }
+  .t2 { background: #1d4ed822; color: #1d4ed8; }
+  .t3 { background: #04785722; color: #047857; }
+  .t4 { background: #9333ea22; color: #9333ea; }
+  .t5 { background: #be185d22; color: #be185d; }
+  .ok { color: #0a7d43; font-weight: 600; } .bad { color: #c02626; font-weight: 600; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; background: #eceff3; padding: 1px 5px; border-radius: 4px; }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; }
+  ul { padding-left: 1.4em; } li { margin: 3px 0; }
+  .small { font-size: 0.88em; color: #777; }
+</style>
+</head>
+<body>
+
+<h1>stock-monitor 系统升级 · Phase 0 现状盘点与方案确认清单</h1>
+<div class="meta">生成时间 2026-09-10 23:10 · 只读盘点，零代码改动 · 依据 OPTIMIZATION-BRIEF.md</div>
+
+<div class="notice">
+<b>推进方式说明：</b>任务书要求逐项勾选确认后再进下一阶段；用户已在任务下达时明确「定好目标干下去」并授权自主推进。
+因此本清单中所有分歧点均采用<span style="font-weight:600">「推荐方案」</span>直接执行，并逐条记录依据，
+用户可事后复核——不认可的项可在下一轮迭代中回退（所有变更均可溯源到本清单编号）。
+</div>
+
+<h2>一、候选新数据源可达性探测（2026-09-10 实测，临时脚本只读探测）</h2>
+<table>
+<tr><th>数据源</th><th>接口</th><th>状态</th><th>提供内容</th></tr>
+<tr><td>个股新闻正文</td><td class="mono">ak.stock_news_em</td><td class="ok">可达</td><td>现有接口本就返回「新闻内容」全文列，当前代码只取了标题 → 升级为标题+摘要零成本</td></tr>
+<tr><td>市场要闻/政策/宏观/国际</td><td class="mono">ak.stock_info_global_em</td><td class="ok">可达</td><td>全球财经快讯流（标题+摘要+时间），覆盖政策、宏观数据、国际事件</td></tr>
+<tr><td>北向资金</td><td class="mono">ak.stock_hsgt_fund_flow_summary_em</td><td class="ok">可达</td><td>沪股通/深股通成交净买额（注：2024-08 后无盘中实时，仅日级汇总，够用）</td></tr>
+<tr><td>行业板块资金流</td><td class="mono">push2delay clist f62</td><td class="ok">可达</td><td>与 scanner 同网关同协议，行业板块主力净流入排名 + 领涨股</td></tr>
+<tr><td>涨停股池（情绪）</td><td class="mono">ak.stock_zt_pool_em</td><td class="ok">可达</td><td>涨停家数、连板高度、炸板次数（9-09 实测 48 家涨停）</td></tr>
+<tr><td>两融余额</td><td class="mono">ak.stock_margin_account_info</td><td class="ok">可达</td><td>全市场融资余额/融券余额（T-1 日级，9-08 实测有效）</td></tr>
+<tr><td>东财 push2 / push2his</td><td>—</td><td class="bad">不可达</td><td>维持既有结论：实时行情走 push2delay、K线走腾讯，不引入</td></tr>
+</table>
+<div class="small">结论：任务书 Phase 1 列出的全部候选源在本网络可达，无一进放弃列表。</div>
+
+<h2>二、逐模块盘点：当前实现 → 问题 → 优化提案</h2>
+
+<div class="card">
+<h3><span class="tag t1">差距1</span>证据供给 — datasource/market.py + analyzer.format_context</h3>
+<div class="dim"><b>当前实现：</b>六维上下文：个股（spot/技术指标/板块当日涨跌/主力资金5日/新闻<u>标题</u>）+ 大盘4指数 + 隔夜海外4指数 + USDCNH。各维度独立采集、单项失败降级 None。</div>
+<div class="dim"><b>问题：</b>消息面无市场要闻/国家政策/宏观/国际事件文本；资金面无北向、无板块资金流、无两融；无涨停/连板等情绪指标。LLM 看不到「市场在发生什么」，只有个股孤立数字。</div>
+<div class="dim"><b>提案（P1-1~P1-5）：</b>
+<ul>
+<li><b>P1-1</b> <code>datasource/market.py</code> 新增 <code>market_pulse()</code>：市场要闻（快讯流取前 20 条，标题+摘要）、北向净买额、两融余额及 5 日变化、涨停池情绪（涨停数/最高连板/炸板率）、行业板块资金流（主力净流入前 5 + 后 5）。逐项容错降级。</li>
+<li><b>P1-2</b> <code>stock_news()</code> 升级：新闻内容截取前 120 字作为摘要，随标题一起进上下文。</li>
+<li><b>P1-3</b> <code>format_context</code> 扩展段落：【市场要闻】【北向资金】【两融】【涨跌停情绪】【板块资金】，缺失照旧标注缺失不阻断。</li>
+<li><b>P1-4</b> 探测记录固化进 <code>scripts/probe_sources.py</code>（当前为临时脚本，Phase 1 落正式探测项）。</li>
+</ul>
+<b>验收：</b>决策快照 JSON 里可区分新增维度；缺失时降级标注；pytest 全过。
+</div>
+</div>
+
+<div class="card">
+<h3><span class="tag t2">差距2</span>LLM 无工具 — analyzer.chat_llm 单轮</h3>
+<div class="dim"><b>当前实现：</b>固定上下文拼进模板单轮调用，模型不能按需追加查询。</div>
+<div class="dim"><b>问题：</b>模型「有嘴没手」——想看更长K线、同行业对比、板块资金、新闻详情时只能靠猜，分析深度受限于一次灌注。</div>
+<div class="dim"><b>提案（P2-1，分歧点A 已决策：引入）：</b>
+<ul>
+<li><code>analyzer.py</code> 实现 OpenAI 兼容 <code>tools</code> 协议的多轮工具循环（上限 4 轮，防失控）：注册 4 个工具——<code>get_kline_detail</code>（更长窗口K线+指标）、<code>get_peer_comparison</code>（同行业个股对比）、<code>get_board_fund_flow</code>（指定板块资金流）、<code>get_news_detail</code>（指定新闻全文摘要）。</li>
+<li>工具执行结果全部记入决策快照 <code>tool_calls</code> 字段（可溯源）。</li>
+<li><b>降级：</b>服务商不支持 tools 参数（400 报错）时自动回退现有单轮模式，功能不丢。</li>
+</ul>
+<b>验收：</b>mock LLM 测试覆盖工具循环与降级路径；真跑时工具调用记录出现在决策快照。
+</div>
+</div>
+
+<div class="card">
+<h3><span class="tag t3">差距3</span>决策框架单一 — scanner.py + strategy/ + paper/engine.py</h3>
+<div class="dim"><b>当前实现：</b>一套硬编码粗筛（涨幅 2~9.5% · 量比≥1.5 · ≥3元 · 主力净流入&gt;0 · 非ST）按量比排序取前 N 只跑 LLM；输出只有 buy/hold/avoid；模拟盘固定 10 万/笔，无组合约束。</div>
+<div class="dim"><b>问题：</b>所有股票一套规则：白马股温和放量被量比门槛筛掉、超跌股永远进不了候选池；「前 N 只」可能全在同一板块（组合风险集中）；没有全市场「适合买/观望/回避」分层结论；无仓位建议。</div>
+<div class="dim"><b>提案（P3-1~P3-4，分歧点B 已决策：3 档风格）：</b>
+<ul>
+<li><b>P3-1 风格分档粗筛</b>：<code>scanner.py</code> 按三档规则分别筛候选——<b>题材动量</b>（涨幅 3~9.5% · 量比≥2 · 主力流入 · 所属板块当日强）、<b>白马趋势</b>（均线多头 · 60 日高位附近 · 温和放量 1~2 倍 · 涨幅 0~5%）、<b>超跌反弹</b>（20 日跌幅≤-15% · RSI&lt;40 · 当日止跌放量）。配套 <code>strategy/momentum.md / trend.md / reversal.md</code> 分档模板（分析侧重点不同）。</li>
+<li><b>P3-2 三档分类输出</b>：扫描结果升级为<b>适合买 / 观望 / 回避</b>三池——规则先分池（回避池=ST/退/主力大幅流出/破位），LLM 只对「适合买候选」做精选确认，输出每档代表标的与证据链，扫描页三档视图。</li>
+<li><b>P3-3 决策 JSON 扩展</b>：<code>suggested_position</code>（0~1 建议仓位系数）、<code>holding_period</code>（short≤5日 / mid≤20日）、<code>invalidation</code>（失效条件文本）。旧字段不动，向后兼容（Pydantic 默认值 + 旧记录解析不受影响）。</li>
+<li><b>P3-4 组合约束</b>：<code>paper/engine.py</code> 买入前检查——单票市值≤总资产 20%、同行业持仓≤40%、总仓位≤80%；<code>config.py</code> 新增对应配置。</li>
+</ul>
+<b>验收：</b>决策记录带风格档位与新字段；扫描页三档视图；组合约束有单测；pytest 全过。
+</div>
+</div>
+
+<div class="card">
+<h3><span class="tag t4">差距4</span>验证无验收标准 — review/ + 无报告产物</h3>
+<div class="dim"><b>当前实现：</b>复盘页有 T+1/5/20 跟踪、命中率/超额统计，但「跑对没有」没有判定线；产出只有 Web 页面，无离线报告。</div>
+<div class="dim"><b>问题：</b>无法量化回答「这套策略到底行不行」；未达标时不知道错在哪个维度。</div>
+<div class="dim"><b>提案（P4-1~P4-2）：</b>
+<ul>
+<li><b>P4-1 验收标准（写进代码与报告）</b>：① buy 决策 T+5 命中率 ≥55% ② buy 平均超额（vs 沪深300）≥ +0.5% ③ 模拟盘区间净值 ≥ 沪深300 同期 ④ 最大回撤 ≤15%。四项全过=「跑对」，报告逐项判定。</li>
+<li><b>P4-2 离线复盘报告生成器</b>：<code>report.py</code> 输出自包含暗色 HTML（指标明细 + 验收判定 + 未达标归因：按大盘环境/板块/风格档位/置信度切片），供 Phase 3 使用。</li>
+</ul>
+<b>验收：</b>报告包含四项判定与归因切片；数据来自真实决策记录。
+</div>
+</div>
+
+<div class="card">
+<h3><span class="tag t5">差距5</span>迭代靠人肉 — 无归因、无门槛、无提案</h3>
+<div class="dim"><b>当前实现：</b>版本迭代 = 人看复盘页 → 手动复制 v1.md 改 v2.md。</div>
+<div class="dim"><b>问题：</b>单例总结、过拟合、无系统性偏差识别；没有样本量门槛保护。</div>
+<div class="dim"><b>提案（P5-1~P5-3，分歧点C 已决策：采用任务书默认门槛）：</b>
+<ul>
+<li><b>P5-1 硬门槛</b>：同策略版本 ≥50 条已跟踪满 T+5 的决策，或该版本积累 ≥20 个交易日；不达标只展示统计不产出提案。</li>
+<li><b>P5-2 偏差归因</b>：按维度切片——大盘收跌日 buy 亏损率、板块逆势决策胜率、高/低置信度分组准确率、风格档位胜率、建议仓位与实际结果的相关性；找出系统性偏差。</li>
+<li><b>P5-3 提案生成</b>：基于归因起草 v(N+1).md（写明改哪条决策标准、依据哪组统计数字），diff 对比呈现，落 <code>iteration_proposals</code> 表；<b>必须人工在页面确认后才生效，系统禁止自动切换默认版本</b>。</li>
+</ul>
+<b>验收：</b>不达标时提案接口返回门槛原因；达标时生成含统计依据的提案草稿与 diff。
+</div>
+</div>
+
+<h2>三、分歧点决策记录</h2>
+<table>
+<tr><th>分歧点</th><th>选项</th><th>决策</th><th>依据</th></tr>
+<tr><td>A. 是否引入 function calling</td><td>引入（带降级）/ 不引入</td><td><b>引入</b></td><td>用户任务原话「系统需要提供手脚/工具给模型使用，协助他决策」；任务书 Phase 1 第 4 条列为可选——升级为必做；降级路径保证兼容</td></tr>
+<tr><td>B. 风格分几档</td><td>2 / 3 / 4 档</td><td><b>3 档</b>（题材动量/白马趋势/超跌反弹）</td><td>任务书「至少 2~4 档」的中位；三档恰好覆盖 A 股三种主流获利模式，再细分（如加「次新」）在当前候选池量级下样本不足</td></tr>
+<tr><td>C. 迭代门槛数值</td><td>自定 / 任务书默认</td><td><b>任务书默认</b>：≥50 条 T+5 已跟踪 或 ≥20 交易日</td><td>任务书明示「默认建议」；50 条下 55% 命中率的二检验置信度约可接受，再小无统计意义</td></tr>
+<tr><td>D. 回填验证用哪些标的</td><td>仅自选 / 自选+扫描候选</td><td><b>自选 + 扫描候选</b></td><td>任务书 Phase 3 原文「用看板自选股里已配置的股票 + 扫描候选池」</td></tr>
+</table>
+
+<h2>四、基线状态（动手前快照）</h2>
+<ul>
+<li>测试基线：<code>uv run pytest</code> <b>59 passed</b>（任务书写 49，实际已 59，以实测为准，不得回退）</li>
+<li>自选股 7 只：600519 贵州茅台 / 002886 沃特股份 / 002437 誉衡药业 / 002747 埃斯顿 / 003032 传智教育 / 600206 有研新材 / 562590（名称解析失败的无效代码，模拟验证时剔除）</li>
+<li>LLM 已配置：glm-5.3-flash @ bigmodel（key 已存库）</li>
+<li>模拟盘：初始 100 万，1 笔已平仓（600519 max_hold -5562）</li>
+</ul>
+
+<div class="notice" style="margin-top:20px">
+<b>执行顺序：</b>Phase 1（证据+工具）→ Phase 2（框架）→ Phase 3（模拟验证+报告）→ Phase 4（迭代机制），
+每阶段收尾跑 pytest + 本地起服务验证页面 + 本目录产出对应 HTML 报告。全程不接真实交易、不写 git 远端。
+</div>
+
+</body>
+</html>

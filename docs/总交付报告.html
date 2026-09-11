@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>stock-monitor 系统升级 · 总交付报告</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; line-height: 1.7; padding: 24px; max-width: 1120px; margin: 0 auto; background: #fff; color: #1a1a1a; }
+  @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #d8dce3; } .card { background: #171a21 !important; border-color: #2a2f3a !important; } .dim { background: #1c2029 !important; } th { background: #20242e !important; } tr:nth-child(even) td { background: #151922 !important; } code { background: #232833 !important; } pre { background: #1c2029 !important; } }
+  h1 { font-size: 1.5em; margin-bottom: 4px; } h2 { font-size: 1.2em; margin: 26px 0 12px; padding-bottom: 6px; border-bottom: 2px solid #8884; }
+  h3 { font-size: 1.02em; margin: 14px 0 6px; }
+  .meta { color: #888; font-size: 0.9em; margin-bottom: 14px; }
+  .card { background: #f7f8fa; border: 1px solid #e2e5ea; border-radius: 10px; padding: 14px 18px; margin: 12px 0; }
+  .dim { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; margin: 8px 0; font-size: 0.95em; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.9em; }
+  th, td { border: 1px solid #d5d9e0; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eceff3; } tr:nth-child(even) td { background: #fafbfc; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 0.87em; background: #eceff3; padding: 1px 5px; border-radius: 4px; }
+  .ok { color: #0a7d43; font-weight: 600; } .warn { color: #b45309; font-weight: 600; }
+  ul { padding-left: 1.4em; } li { margin: 4px 0; }
+  pre { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; overflow-x: auto; font-size: 0.85em; line-height: 1.55; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<h1>stock-monitor 系统升级 · 总交付报告</h1>
+<div class="meta">2026-09-11 · 依据 OPTIMIZATION-BRIEF.md 四阶段任务书 · 分歧点按 Phase 0 确认清单推荐方案执行（用户已授权「定好目标干下去」）· 测试 59 → 97 全过 · 全页面本地验证通过</div>
+
+<h2>一、总览：五个差距 → 五个交付</h2>
+<table>
+<tr><th>任务书差距</th><th>交付</th><th>关键文件</th><th>验证</th></tr>
+<tr><td>1. 证据供给不足</td><td>六维 → <b>十一维</b>上下文：+市场要闻快讯（标题+摘要）/ 南向资金 / 两融余额（含5日变化）/ 涨跌停情绪（涨停数·连板高度·跌停数）/ 行业板块资金流（前三后三+合计）/ 个股新闻正文摘要</td><td class="mono">datasource/market.py<br>format_context</td><td class="ok">真实数据实测（见 Phase 1 报告）</td></tr>
+<tr><td>2. LLM 无工具</td><td>function calling 四工具：<code>get_kline_detail / get_peer_comparison / get_board_fund_flow / get_news_detail</code>，多轮循环（≤4轮），工具轨迹存快照可溯源；不支持 tools 的服务商自动降级单轮</td><td class="mono">llmtools.py（新）<br>analyzer.chat_llm_agentic</td><td class="ok">真跑：模型自主调全 4 工具</td></tr>
+<tr><td>3. 决策框架单一</td><td>三风格分档粗筛（题材动量/白马趋势/超跌反弹，各档门槛+模板）；全市场三档分类（适合买候选/观望/回避，带证据链）；决策 JSON +建议仓位/持有周期/失效条件；组合约束 总仓位≤80%/单票≤20%/同板块≤40%</td><td class="mono">scanner.py（重写）<br>strategy/{momentum,trend,reversal}.md<br>paper/engine.py</td><td class="ok">三档扫描实测 + 约束测试 5 项</td></tr>
+<tr><td>4. 验证无验收标准</td><td>四项硬标准写进代码与报告：buy T+5 命中率≥55% · 平均超额≥+0.5% · 净值≥沪深300 · 回撤≤15%；离线复盘报告（验收判定+归因切片+净值曲线）</td><td class="mono">report.py（新）</td><td class="ok">当前四项全过（小样本，见下）</td></tr>
+<tr><td>5. 迭代靠人肉</td><td>硬门槛（≥50条已跟踪T+5的buy 或 ≥20交易日）→ 偏差归因五切片 → v(N+1) 提案草稿（逐条注明统计依据）→ <b>人工审核</b>通过仅写文件，永不自动切换默认版本</td><td class="mono">iterate.py（新）<br>/iterate 页</td><td class="ok">门槛保护实测生效</td></tr>
+</table>
+
+<h2>二、过程中的重要发现（横向排查）</h2>
+<div class="dim"><span class="warn">① 量比字段用错（修正）</span>：东财 clist <code>f8=换手率、f10=量比</code>（实证：新股 f10 缺失、f8 高达 80%）。旧扫描器把 f8 当量比——「量比≥1.5」实际执行的是「换手率≥1.5%」，排序与证据链标注全部失真。已修正并写入扫描器文档头。</div>
+<div class="dim"><span class="warn">② 北向资金已死（弃用）</span>：2024-08 起交易所停止披露北向净买入，接口返回 0/NaN（历史接口同样全 NaN）。按任务书「严禁假数据进决策链路」弃用，改用<b>南向资金</b>（真实可用）作内地风险偏好代理。</div>
+<div class="dim"><span class="warn">③ 组合约束权益口径 bug（自抓自修）</span>：初版把待成交单目标金额与现金重复计入权益，会使约束形同虚设；修正为 权益=现金+已成交持仓市值，测试锁定。</div>
+<div class="dim"><span class="warn">④ 腾讯K线源会临时限流（加固）</span>：今晚高强度调用触发 WAF 501 封禁约 10 分钟后自动恢复；report.py 已加降级（K线源挂时报告照常生成、净值段标注缺失）。教训：批量回填悠着点。</div>
+
+<h2>三、模拟验证结果（Phase 3 实测，2026-09-10/11）</h2>
+<div class="grid2">
+<div class="card"><h3>「跑对」验收判定（当前）</h3>
+<table>
+<tr><th>标准</th><th>实测</th><th>判定</th></tr>
+<tr><td>buy T+5 命中率 ≥55%</td><td>57.1%</td><td class="ok">通过</td></tr>
+<tr><td>平均超额 ≥ +0.5%</td><td>+11.88%</td><td class="ok">通过</td></tr>
+<tr><td>净值 ≥ 沪深300</td><td>+1.8%</td><td class="ok">通过</td></tr>
+<tr><td>最大回撤 ≤15%</td><td>4.87%</td><td class="ok">通过</td></tr>
+</table>
+<p class="meta">⚠️ 样本诚实声明：当前可跟踪 buy 仅 7 笔（来自 mock 回填——规则决策，验证链路用），统计意义有限；真实 LLM 决策 17 条（自选6 v1 + 扫描6 风格 + 回填5 v1）当前市场环境下全部 hold/avoid，无 buy 入场。四项全过只能说明<b>链路跑对了</b>；LLM 决策质量需要按 Phase 4 门槛（50条）积累后才能下结论——这正是门槛机制存在的意义。</p>
+</div>
+<div class="card"><h3>真跑亮点（证据密度对比）</h3>
+<ul>
+<li>600519 全维度分析：模型引用「白酒板块 0涨/20跌、五粮液主力流出 4.62亿、四连阴、量比 0.68、中报净利 -1.95%」——升级前只有标题新闻+单日主力数</li>
+<li>嘉立创（trend 档）：模型调用 4 工具后识别「<b>次新股无 60 日趋势可验证，不符合白马前提</b>」给出 avoid——分档判别力符合设计</li>
+<li>组合约束生效：板块上限第 5 笔拒绝、总仓位上限第 9 笔拒绝（测试锁定）</li>
+</ul>
+</div>
+</div>
+
+<h2>四、使用指南（升级后怎么用）</h2>
+<pre>日常（自动）：调度器交易日 15:20 跑一轮 全自选分析→结算→复盘（无需操作）
+扫描（手动）：/scan 看三档分类 → 「LLM 精选」按钮（三风格轮转，buy 按建议仓位进模拟盘）
+复盘（随时）：/review 看版本统计；命令行生成离线报告：
+  uv run python -m stock_monitor.report --out docs/review-report.html
+迭代（达标后）：/iterate 看门槛 → 生成提案 → 逐条审核（通过只写新文件，默认版本需人工切换）
+回填验证：uv run python -m stock_monitor.backfill --symbols 600519 --days 10 --mock
+策略文件：strategy/v1.md（通用）· momentum.md（动量·短·轻仓）· trend.md（趋势·中·中仓）· reversal.md（反弹·短·轻仓）</pre>
+
+<h2>五、变更清单与溯源</h2>
+<table>
+<tr><th>文件</th><th>变更</th><th>溯源</th></tr>
+<tr><td class="mono">datasource/em.py</td><td>+industry_fund_flow、board_constituents</td><td>P1-1/P2-1</td></tr>
+<tr><td class="mono">datasource/market.py</td><td>新闻含摘要；+market_pulse 五子源；full_snapshot 三路并行</td><td>P1-1/P1-2/P1-3</td></tr>
+<tr><td class="mono">llmtools.py</td><td>新增：四工具规格/执行器/循环驱动/降级</td><td>P2-1</td></tr>
+<tr><td class="mono">analyzer.py</td><td>_post_chat 抽取；chat_llm_agentic（降级）；format_context 五新段；Decision 扩展三字段；快照存工具轨迹</td><td>P1-3/P2-1/P3-3</td></tr>
+<tr><td class="mono">scanner.py</td><td>重写：三风格分档 + 三档分类 + f8/f10 修正 + analyze_top 按风格选模板</td><td>P3-1/P3-2</td></tr>
+<tr><td class="mono">paper/engine.py</td><td>建议仓位系数；组合约束（总/单/板块）；industry 落库；权益口径修正</td><td>P3-3/P3-4</td></tr>
+<tr><td class="mono">strategy/*.md</td><td>+momentum/trend/reversal 三风格模板（差异化框架+扩展JSON）</td><td>P3-1</td></tr>
+<tr><td class="mono">report.py</td><td>新增：验收判定/归因切片/净值重建/离线HTML（K线源故障降级）</td><td>P4-1/P4-2</td></tr>
+<tr><td class="mono">iterate.py</td><td>新增：门槛/归因/提案/人工审核（永不自动切换默认版本）</td><td>P5-1~P5-3</td></tr>
+<tr><td class="mono">db.py</td><td>analyses +3列、sim_trades +industry、+iteration_proposals 表（存量库 ALTER 迁移无损）</td><td>P3-3/P3-4/P5-3</td></tr>
+<tr><td class="mono">config.py</td><td>+max_single/sector/total_pct</td><td>P3-4</td></tr>
+<tr><td class="mono">web/routes.py + templates</td><td>scan 三档视图；analysis_detail 新字段+工具轨迹；iterate 页；导航</td><td>P3-2/P5-3</td></tr>
+<tr><td class="mono">backfill.py / probe_sources.py / README.md</td><td>回填兼容新字段；探测固化（含北向废弃结论）；文档更新</td><td>P1-4/全局</td></tr>
+</table>
+
+<h2>六、限制与后续建议</h2>
+<ul>
+<li><b>真实 LLM buy 样本为 0</b>（当前弱市模型全 hold/avoid）——正常现象，但意味着「LLM 决策质量」结论要等样本积累；建议保持每个交易日让调度器自动跑，或在震荡市手动跑扫描精选。</li>
+<li><b>回填模式的证据降级</b>：历史快照无板块资金/要闻/情绪（当日接口无法回溯），回填决策质量低于实时决策——对比两版指标时注意口径。</li>
+<li><b>自选股 562590 是无效代码</b>（名称解析失败），建议从看板删除。</li>
+<li><b>腾讯K线限流</b>：大批量回填分批跑；report 已降级容错。</li>
+<li><b>不构成投资建议</b>：全程模拟盘虚拟资金，未接任何真实交易接口（任务书硬约束 1）。</li>
+</ul>
+
+<h2>七、阶段报告索引（本目录 docs/）</h2>
+<ul>
+<li>phase0-确认清单.html —— 逐模块盘点、数据源探测记录、分歧点决策依据</li>
+<li>phase1-证据供给报告.html —— 十一维上下文 + 工具化 + 真跑验证</li>
+<li>phase2-决策框架报告.html —— 风格分档 + 三档分类 + f8/f10 勘误</li>
+<li>phase3-模拟验证报告.html —— 四项验收判定 + 归因切片 + 净值曲线</li>
+<li>phase4-自我迭代报告.html —— 门槛保护 + 提案流程</li>
+</ul>
+<p class="meta">测试基线 59 → 97 passed（+38：llmtools 8 / market_pulse 2 / scanner 重写 12 / 组合约束 5 / report 4 / iterate 7）。服务验证：/ /scan /analyses /paper /review /iterate /settings /analysis/{id} 全部 200。</p>
+
+</body>
+</html>

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}决策详情 {{ a.symbol }}{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>
+    <span class="badge {{ a.decision }}" style="font-size:15px">{{ badge[a.decision] }}</span>
+    {{ a.name }}（{{ a.symbol }}）
+    <span class="muted">{{ a.created_at[:16] }} · 策略 {{ a.strategy_version }} · 置信度 {{ '%.0f'|format((a.confidence or 0) * 100) }}%</span>
+  </h2>
+  <p style="font-size:15px">{{ a.summary }}</p>
+  {% if a.suggested_position is not none or a.invalidation or a.holder_action or a.entry_trigger %}
+  <p class="muted" style="margin-bottom:0">
+    建议仓位系数 <b>{{ '%.0f'|format((a.suggested_position or 0) * 100) }}%</b>
+    · 持有周期 {{ '短(≤5日)' if a.holding_period == 'short' else '中(≤20日)' if a.holding_period else '—' }}
+    {% if a.invalidation %}· 失效条件：{{ a.invalidation }}{% endif %}
+    {% if a.holder_action %}· 持仓应对：<b>{{ {'exit': '离场', 'reduce': '减仓', 'hold': '持有'}[a.holder_action] }}</b>{% endif %}
+    {% if a.entry_trigger %}· 买入触发：{{ a.entry_trigger }}{% endif %}
+  </p>
+  {% endif %}
+  <div style="display:flex; gap:32px; flex-wrap:wrap">
+    <div style="flex:1; min-width:300px">
+      <h2 class="muted">买入依据</h2>
+      <ul class="reasons">{% for r in a.reasons %}<li>{{ r }}</li>{% else %}<li class="muted">无</li>{% endfor %}</ul>
+    </div>
+    <div style="flex:1; min-width:300px">
+      <h2 class="muted">风险提示</h2>
+      <ul class="reasons">{% for r in a.risks %}<li>{{ r }}</li>{% else %}<li class="muted">无</li>{% endfor %}</ul>
+    </div>
+  </div>
+</div>
+
+{% if a.snapshot and a.snapshot.tool_calls %}
+<div class="card">
+  <h2>LLM 工具调用轨迹（模型自主补充的证据）</h2>
+  <table>
+    <tr><th>#</th><th>工具</th><th>参数</th><th>返回摘要</th></tr>
+    {% for t in a.snapshot.tool_calls %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td class="mono">{{ t.name }}</td>
+      <td class="mono muted">{{ t.args | tojson }}</td>
+      <td class="muted" style="white-space:normal">{{ t.result }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>分析时市场快照（LLM 实际看到的全部数据）</h2>
+  <pre class="context">{{ context_text }}</pre>
+</div>
+{% endblock %}

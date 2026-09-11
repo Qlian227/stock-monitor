@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}策略迭代{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>迭代门槛（硬性，防单例总结与过拟合）</h2>
+  <p class="muted" style="margin-top:0">
+    规则：同策略版本 <b>≥50 条已跟踪满 T+5 的 buy 决策</b>，或版本跨度 <b>≥20 个交易日</b>，二者满足其一才允许生成提案。
+    不达标时只展示统计，不产出提案。提案<b>必须人工审核</b>：通过仅写入新策略文件，<b>系统不会自动切换默认版本</b>。
+  </p>
+  <table>
+    <tr><th>策略版本</th><th>已跟踪 T+5 的 buy</th><th>版本跨度（交易日）</th><th>门槛</th><th>操作</th></tr>
+    {% for t in thresholds %}
+    <tr>
+      <td>{{ t.version }}</td>
+      <td>{{ t.n_tracked_buys }} / 50</td>
+      <td>{{ t.days_span }} / 20</td>
+      <td>{% if t.ok %}<span class="badge buy">达标</span>{% else %}<span class="badge avoid">未达标</span>{% endif %}</td>
+      <td>
+        <form method="post" action="/iterate/generate" style="display:inline">
+          <input type="hidden" name="version" value="{{ t.version }}">
+          <button class="btn" type="submit" {% if not t.ok %}disabled title="门槛未达标"{% endif %}>生成迭代提案</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% if msg %}<p class="muted">{{ msg }}</p>{% endif %}
+</div>
+
+{% for p in proposals %}
+<div class="card">
+  <h2>提案 #{{ p.id }}：{{ p.base_version }} → {{ p.proposed_version }}
+    <span class="badge {{ 'buy' if p.status == 'approved' else 'avoid' if p.status == 'rejected' else 'hold' }}">
+      {{ {'pending': '待审核', 'approved': '已通过', 'rejected': '已否决'}[p.status] }}
+    </span>
+    <span class="muted" style="font-weight:400;font-size:12px">{{ p.created_at[:16] }}</span>
+  </h2>
+  <p class="muted" style="margin-top:0">
+    触发依据：{{ p.trigger_stats.n_tracked_buys }} 条已跟踪 buy（跨度 {{ p.trigger_stats.days_span }} 交易日）
+  </p>
+  <table>
+    <tr><th>修订点</th><th>原规则</th><th>新规则</th><th>统计依据</th></tr>
+    {% for c in p.changes %}
+    <tr>
+      <td>{{ c.section }}</td>
+      <td class="muted" style="white-space:normal">{{ c.old }}</td>
+      <td style="white-space:normal">{{ c.new }}</td>
+      <td class="muted" style="white-space:normal">{{ c.evidence }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% if p.status == 'pending' %}
+  <form method="post" action="/iterate/decide" style="display:flex; gap:8px">
+    <input type="hidden" name="id" value="{{ p.id }}">
+    <button class="btn btn-primary" name="approve" value="1">通过（写入 {{ p.proposed_version }}.md，不改默认版本）</button>
+    <button class="btn" name="approve" value="0">否决</button>
+  </form>
+  {% endif %}
+</div>
+{% else %}
+<div class="card"><p class="muted">暂无迭代提案。达标后点上方「生成迭代提案」。</p></div>
+{% endfor %}
+{% endblock %}

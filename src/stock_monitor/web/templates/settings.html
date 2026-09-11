@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}模型设置{% endblock %}
+{% block body %}
+<div class="card" style="max-width:640px">
+  <h2>模型设置
+    {% if configured %}
+      <span class="badge buy" style="font-size:12px">已配置（{{ masked_key }}）</span>
+    {% else %}
+      <span class="badge hold" style="font-size:12px">未配置</span>
+    {% endif %}
+  </h2>
+  <p class="muted">配置保存到本地数据库，优先于 .env 文件。支持任何 OpenAI 兼容接口（GLM / DeepSeek / Kimi / OpenAI 等）。</p>
+  <form method="post" action="/settings/save">
+    <div style="margin-bottom:12px">
+      <label style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">API Base URL</label>
+      <input type="text" name="base_url" value="{{ base_url }}" style="width:100%" placeholder="https://open.bigmodel.cn/api/paas/v4">
+    </div>
+    <div style="margin-bottom:12px">
+      <label style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">模型名称</label>
+      <input type="text" name="model" value="{{ model }}" style="width:100%" placeholder="glm-4-flash / deepseek-chat / gpt-4o-mini">
+    </div>
+    <div style="margin-bottom:12px">
+      <label style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">
+        API Key {% if saved_key %}（已保存 {{ masked_key }}，留空表示不修改）{% endif %}
+      </label>
+      <input type="password" name="api_key" value="" style="width:100%" placeholder="sk-..." autocomplete="off">
+    </div>
+    <div style="margin-bottom:12px">
+      <label style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">
+        超时秒数（思考型模型如 glm-5.3-flash 建议不低于 180）
+      </label>
+      <input type="text" name="llm_timeout" value="{{ timeout }}" style="width:130px">
+    </div>
+    <button class="btn btn-primary" type="submit">保存</button>
+    <button class="btn" type="submit" formaction="/settings/test" formmethod="post">测试连接</button>
+    <span class="muted" style="margin-left:8px">测试连接直接使用上方表单当前值（Key 留空则用已保存的），不会保存</span>
+  </form>
+</div>
+
+<div class="card" style="max-width:640px">
+  <h2 class="muted">常用模型参考</h2>
+  <table>
+    <tr><th>提供商</th><th>Base URL</th><th>模型名示例</th></tr>
+    <tr><td>智谱 GLM</td><td class="muted">https://open.bigmodel.cn/api/paas/v4</td><td class="muted">glm-4-flash / glm-4-plus</td></tr>
+    <tr><td>DeepSeek</td><td class="muted">https://api.deepseek.com/v1</td><td class="muted">deepseek-chat</td></tr>
+    <tr><td>月之暗面 Kimi</td><td class="muted">https://api.moonshot.cn/v1</td><td class="muted">moonshot-v1-8k</td></tr>
+    <tr><td>OpenAI</td><td class="muted">https://api.openai.com/v1</td><td class="muted">gpt-4o-mini</td></tr>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>模拟验证复盘报告</title><style>
+:root { color-scheme: light dark; } * { box-sizing:border-box; margin:0; padding:0; }
+body { font-family:-apple-system,"PingFang SC",sans-serif; line-height:1.6; padding:24px; max-width:1080px; margin:0 auto; background:#fff; color:#1a1a1a; }
+@media (prefers-color-scheme: dark) { body { background:#0f1115; color:#d8dce3; } .card { border-color:#2a2f3a !important; } th { background:#20242e !important; } tr:nth-child(even) td { background:#151922 !important; } }
+h1 { font-size:1.4em; margin-bottom:4px; } h2 { font-size:1.15em; margin:22px 0 10px; padding-bottom:6px; border-bottom:2px solid #8884; } h3 { font-size:1em; margin-bottom:6px; }
+.meta { color:#888; font-size:.9em; margin-bottom:12px; } .muted { color:#888; } .small { font-size:.88em; }
+.card { border:1px solid #e2e5ea; border-radius:10px; padding:12px 16px; margin:10px 0; }
+table { border-collapse:collapse; width:100%; margin:8px 0; font-size:.92em; }
+th,td { border:1px solid #d5d9e0; padding:5px 9px; text-align:left; } th { background:#eceff3; } tr:nth-child(even) td { background:#fafbfc; }
+.ok { color:#0a7d43; font-weight:600; } .bad { color:#c02626; font-weight:600; }
+</style></head><body>
+<h1>模拟验证复盘报告</h1>
+<div class="meta">生成 2026-09-11 00:17 · buy 决策样本 7 条（T+5 已跟踪） · 数据源：真实行情回填与实时决策</div>
+<h2>一、「跑对」验收判定</h2>
+<div class="card"><b>结论：跑对（四项验收全过）</b>
+<table><tr><th>验收标准</th><th>实测值</th><th>判定</th></tr><tr><td>buy 决策 T+5 命中率 ≥ 55%</td><td>57.1</td><td class="ok">✓ 通过</td></tr><tr><td>buy 平均超额收益 vs 沪深300 ≥ +0.5%</td><td>11.88</td><td class="ok">✓ 通过</td></tr><tr><td>模拟盘区间净值 ≥ 沪深300 同期</td><td>1.8</td><td class="ok">✓ 通过</td></tr><tr><td>模拟盘最大回撤 ≤ 15%</td><td>4.87</td><td class="ok">✓ 通过</td></tr></table>
+<p class="muted small">命中定义：buy 决策 T+5 收盘上涨占比；超额 = 个股 T+5 − 沪深300 同窗口。未达标项的归因见第三节。</p></div>
+<h2>二、策略版本对照</h2>
+<table><tr><th>版本</th><th>决策数</th><th>buy数</th><th>已跟踪buy</th><th>T+5命中率</th><th>平均T+5</th><th>平均超额</th><th>平仓数</th><th>胜率</th><th>总盈亏</th></tr><tr><td>mock</td><td>92</td><td>7</td><td>7</td><td>57.1%</td><td>12.56%</td><td>11.88%</td><td>6</td><td>33.3%</td><td>19190.0</td></tr><tr><td>v1</td><td>28</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>0</td><td>—</td><td>0</td></tr><tr><td>trend</td><td>4</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>0</td><td>—</td><td>0</td></tr><tr><td>momentum</td><td>3</td><td>0</td><td>0</td><td>—</td><td>—</td><td>—</td><td>0</td><td>—</td><td>0</td></tr></table>
+<div class='card'><h3>模拟盘净值 vs 沪深300（区间 2026-08-03 ~ 2026-09-10）</h3><svg viewBox='0 0 1000 320' style='width:100%;background:#8881;border-radius:8px'><line x1='0' y1='300' x2='1000' y2='300' stroke='#888'/><polyline fill='none' stroke='#4da3ff' stroke-width='2' points='0.0,300.0 35.7,296.4 71.4,292.4 107.1,293.8 142.9,281.4 178.6,268.0 214.3,260.8 250.0,247.9 285.7,251.4 321.4,253.1 357.1,245.0 392.9,230.1 428.6,237.0 464.3,253.8 500.0,260.1 535.7,264.9 571.4,267.7 607.1,269.6 642.9,265.1 678.6,268.1 714.3,267.5 750.0,273.2 785.7,274.8 821.4,276.6 857.1,274.4 892.9,277.2 928.6,278.5 964.3,282.2 1000.0,282.2'/><polyline fill='none' stroke='#e5a54b' stroke-width='2' points='0.0,300.0 35.7,298.7 71.4,297.5 107.1,297.6 142.9,296.7 178.6,296.5 214.3,297.3 250.0,296.7 285.7,297.3 321.4,297.3 357.1,295.6 392.9,296.0 428.6,299.0 464.3,298.9 500.0,298.3 535.7,299.6 571.4,299.8 607.1,299.0 642.9,298.1 678.6,298.5 714.3,298.2 750.0,298.5 785.7,299.9 821.4,299.8 857.1,299.9 892.9,299.3 928.6,299.7 964.3,299.4 1000.0,299.9'/></svg><p>区间收益 1.92% vs 沪深300 0.11% · 最大回撤 4.87%</p></div>
+<h2>三、偏差归因切片</h2>
+<div class='card'><h3>大盘环境</h3><table><tr><th>分组</th><th>n</th><th>T+5命中率</th><th>平均T+5</th><th>平均超额</th></tr><tr><td>大盘收涨日买入</td><td>4</td><td>100.0%</td><td>23.87%</td><td>23.42%</td></tr><tr><td>大盘收跌日买入</td><td>3</td><td>0.0%</td><td>-2.53%</td><td>-3.51%</td></tr></table><p class='muted small'>若收跌日买入亏损率显著更高 → 提案应加严大盘弱势时的 buy 门槛</p></div><div class='card'><h3>板块顺逆势</h3><table><tr><th>分组</th><th>n</th><th>T+5命中率</th><th>平均T+5</th><th>平均超额</th></tr><tr><td>板块下跌日逆势买入</td><td>0</td><td>—</td><td>—</td><td>—</td></tr><tr><td>板块上涨日顺势买入</td><td>0</td><td>—</td><td>—</td><td>—</td></tr></table><p class='muted'>另有 7 条维度数据缺失未计入</p><p class='muted small'>逆势买入胜率低 → 提案应提高板块共振权重</p></div><div class='card'><h3>置信度校准</h3><table><tr><th>分组</th><th>n</th><th>T+5命中率</th><th>平均T+5</th><th>平均超额</th></tr><tr><td>高置信度(≥0.7)</td><td>0</td><td>—</td><td>—</td><td>—</td></tr><tr><td>低置信度(&lt;0.7)</td><td>7</td><td>57.1%</td><td>12.56%</td><td>11.88%</td></tr></table><p class='muted small'>高置信度若不比低置信度更准 → 置信度字段失准，提案应要求校准或改变其使用方式</p></div><div class='card'><h3>风格档位</h3><table><tr><th>档位</th><th>n</th><th>T+5命中率</th><th>平均T+5</th><th>平均超额</th></tr><tr><td>mock</td><td>7</td><td>57.1%</td><td>12.56%</td><td>11.88%</td></tr></table><p class='muted small'>某档位持续跑输 → 提案应收紧该档门槛或调整该档模板</p></div><div class='card'><h3>建议仓位相关性</h3><p>样本 6 条，相关系数 <b>—</b></p><p class='muted small'>仓位系数与 T+5 收益的相关性应为正；不显著说明模型仓位建议无信息量</p></div>
+<h2>四、说明</h2>
+<p class="muted small">模拟盘规则：buy 次日开盘价成交、止损-8%/止盈+20%/最长20交易日/转avoid平仓；组合约束：总仓位≤80%、单票≤20%、同板块≤40%。回填模式（mock）用于链路验证，其指标反映规则决策而非 LLM 决策；LLM 版本指标见版本对照。本报告不构成投资建议。</p>
+</body></html>

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}复盘{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>策略版本对比
+    <form class="inline" method="post" action="/review/evaluate" style="margin-left:12px">
+      <button class="btn" type="submit">评估最新结果</button>
+    </form>
+    <form class="inline" method="post" action="/run/daily" style="margin-left:8px">
+      <button class="btn" type="submit">跑一轮全量分析→结算→复盘</button>
+    </form>
+  </h2>
+  <table>
+    <tr><th>策略</th><th>决策数</th><th>买/观/避</th><th>buy T+5命中</th><th>命中率</th><th>buy平均T+5</th><th>平均超额</th><th>交易数</th><th>已平仓</th><th>胜率</th><th>累计盈亏</th></tr>
+    {% for s in stats_rows %}
+    <tr>
+      <td><b>{{ s.strategy_version }}</b></td>
+      <td>{{ s.n_analyses }}</td>
+      <td class="muted">{{ s.n_buy }}/{{ s.n_hold }}/{{ s.n_avoid }}</td>
+      <td>{{ s.buy_hit_t5 }} / {{ s.buy_with_t5 }}</td>
+      <td><b>{{ '%.1f'|format(s.hit_rate_t5) ~ '%' if s.hit_rate_t5 is not none else '-' }}</b></td>
+      <td class="{{ 'up' if s.avg_buy_t5 and s.avg_buy_t5 > 0 else 'down' if s.avg_buy_t5 and s.avg_buy_t5 < 0 else 'muted' }}">{{ '%+.2f'|format(s.avg_buy_t5) ~ '%' if s.avg_buy_t5 is not none else '-' }}</td>
+      <td class="{{ 'up' if s.avg_excess_t5 and s.avg_excess_t5 > 0 else 'down' if s.avg_excess_t5 and s.avg_excess_t5 < 0 else 'muted' }}">{{ '%+.2f'|format(s.avg_excess_t5) ~ '%' if s.avg_excess_t5 is not none else '-' }}</td>
+      <td>{{ s.n_trades }}</td>
+      <td>{{ s.n_closed }}</td>
+      <td>{{ '%.1f'|format(s.trade_win_rate) ~ '%' if s.trade_win_rate is not none else '-' }}</td>
+      <td class="{{ 'up' if s.total_pnl > 0 else 'down' if s.total_pnl < 0 else 'muted' }}">{{ s.total_pnl | money(True) }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="11" class="muted">暂无数据。积累决策并等 T+5 结果产生后，这里会显示策略质量对比</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted">迭代方法：改 strategy/v2.md（复制 v1 修改）→ 分析时用新版本 → 一段时间后在此对比两版命中率与超额收益，保留更优者。</p>
+</div>
+
+<div class="card">
+  <h2>决策 vs 真实行情</h2>
+  <table>
+    <tr><th>时间</th><th>代码</th><th>决策</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深300</th><th>超额</th><th>策略</th><th></th></tr>
+    {% for r in rows %}
+    <tr>
+      <td class="muted">{{ r.created_at[:16] }}</td><td>{{ r.symbol }}</td><td>{{ r.name }}</td>
+      <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
+      <td>{{ r.base_close if r.base_close else '-' }}</td>
+      <td class="{{ 'up' if r.t1_pct and r.t1_pct > 0 else 'down' if r.t1_pct and r.t1_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t1_pct) ~ '%' if r.t1_pct is not none else '-' }}</td>
+      <td class="{{ 'up' if r.t5_pct and r.t5_pct > 0 else 'down' if r.t5_pct and r.t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t5_pct) ~ '%' if r.t5_pct is not none else '-' }}</td>
+      <td class="{{ 'up' if r.t20_pct and r.t20_pct > 0 else 'down' if r.t20_pct and r.t20_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t20_pct) ~ '%' if r.t20_pct is not none else '-' }}</td>
+      <td class="muted">{{ '%+.2f'|format(r.idx_t5_pct) ~ '%' if r.idx_t5_pct is not none else '-' }}</td>
+      <td class="{{ 'up' if r.excess_t5_pct and r.excess_t5_pct > 0 else 'down' if r.excess_t5_pct and r.excess_t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.excess_t5_pct) ~ '%' if r.excess_t5_pct is not none else '-' }}</td>
+      <td><a href="/analysis/{{ r.id }}">详情</a></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="11" class="muted">暂无复盘数据</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

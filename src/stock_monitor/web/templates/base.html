@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}A股监控决策{% endblock %}</title>
+<style>
+  :root { --up: #d43a3a; --down: #1a9c5c; --line: #e3e6ea; --muted: #7a828c; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; color: #22262b; background: #f6f7f9; }
+  nav { background: #1c2430; padding: 0 24px; display: flex; align-items: center; gap: 4px; }
+  nav .brand { color: #fff; font-weight: 700; margin-right: 24px; padding: 14px 0; }
+  nav a { color: #b9c2cf; text-decoration: none; padding: 14px 14px; font-size: 14px; }
+  nav a:hover, nav a.active { color: #fff; }
+  main { max-width: 1080px; margin: 24px auto; padding: 0 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin: 4px 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 9px 10px; border-bottom: 1px solid #f0f2f4; white-space: nowrap; }
+  tr:hover td { background: #fafbfc; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 12px; color: #fff; }
+  .badge.buy { background: var(--up); } .badge.hold { background: #d08700; } .badge.avoid { background: var(--down); }
+  .muted { color: var(--muted); font-size: 13px; }
+  .strip { display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 14px; }
+  .strip b { font-size: 15px; }
+  .btn { display: inline-block; border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 12px; font-size: 13px; cursor: pointer; text-decoration: none; color: #22262b; }
+  .btn:hover { background: #f0f4ff; border-color: #b9c8f0; }
+  .btn-primary { background: #2b5aed; border-color: #2b5aed; color: #fff; }
+  .btn-primary:hover { background: #244cd0; }
+  .btn-danger { color: var(--up); }
+  form.inline { display: inline; }
+  input[type=text] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 14px; width: 130px; }
+  .alert { background: #fff8e6; border: 1px solid #f0d896; color: #7a5b00; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
+  .alert-ok { background: #eefaf0; border: 1px solid #b3e0bd; color: #1a6b38; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
+  .kpis { display: flex; gap: 16px; flex-wrap: wrap; }
+  .kpi { flex: 1; min-width: 140px; background: #f8f9fb; border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+  .kpi .v { font-size: 20px; font-weight: 700; margin-top: 4px; }
+  .disclaimer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px 0 30px; }
+  pre.context { background: #f8f9fb; border: 1px solid var(--line); border-radius: 8px; padding: 14px; font-size: 12.5px; white-space: pre-wrap; word-break: break-all; }
+  ul.reasons { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+</style>
+</head>
+<body>
+<nav>
+  <span class="brand">📈 A股监控决策</span>
+  <a href="/">看板</a>
+  <a href="/scan">扫描</a>
+  <a href="/analyses">决策记录</a>
+  <a href="/paper">模拟盘</a>
+  <a href="/review">复盘</a>
+  <a href="/iterate">迭代</a>
+  <a href="/settings">设置</a>
+</nav>
+<main>
+  <div id="jobs-bar" class="alert" style="display:none"></div>
+  {% if err %}<div class="alert">{{ err }}</div>{% endif %}
+  {% if msg %}<div class="alert-ok">{{ msg }}</div>{% endif %}
+  {% block body %}{% endblock %}
+  <div class="disclaimer">所有决策由 LLM 基于公开行情数据生成，仅供学习研究参考，不构成任何投资建议。模拟盘使用虚拟资金。</div>
+</main>
+<script>
+// 提交类操作（分析/结算/回填等）耗时可达几十秒：立即禁用按钮并显示处理中，避免重复点击与"没反应"的错觉
+document.addEventListener("submit", (e) => {
+  const btn = e.submitter || e.target.querySelector("button:not([type]), button[type=submit]");
+  if (btn && !btn.disabled) {
+    btn.disabled = true;
+    btn.textContent = "处理中…";
+  }
+});
+// 后台任务进度：轮询状态，运行中显示提示条，新完成的任务自动刷新页面展示结果
+let seenDone = null;
+async function pollJobs() {
+  try {
+    const res = await fetch("/jobs/status");
+    const s = await res.json();
+    const bar = document.getElementById("jobs-bar");
+    if (bar) {
+      if (s.running && s.running.length) {
+        bar.style.display = "";
+        bar.textContent = "⏳ 后台进行中: " + s.running.map(j => j.name).join("、") + " —— 完成后本页自动刷新";
+      } else {
+        bar.style.display = "none";
+      }
+    }
+    const doneKey = (s.recent_done || []).map(j => j.name + "@" + j.finished).sort().join("|");
+    if (seenDone === null) { seenDone = doneKey; return; }  // 首次载入只记录，不触发刷新
+    if (doneKey && doneKey !== seenDone) {
+      const failed = (s.recent_done || []).find(j => j.status === "error");
+      seenDone = doneKey;
+      const q = failed ? "?err=" + encodeURIComponent("任务失败: " + failed.error)
+                       : "?msg=" + encodeURIComponent("后台任务完成: " + ((s.recent_done[0] || {}).result || "OK"));
+      location.href = location.pathname + q;
+    }
+  } catch (e) { /* 忽略，下轮再试 */ }
+}
+pollJobs();
+setInterval(pollJobs, 4000);
+</script>
+</body>
+</html>
