@@ -7,13 +7,20 @@
     {{ a.name }}（{{ a.symbol }}）
     <span class="muted">{{ a.created_at[:16] }} · 策略 {{ a.strategy_version }} · 置信度 {{ '%.0f'|format((a.confidence or 0) * 100) }}%</span>
   </h2>
+  {% if vstats %}
+  <p class="muted" style="margin:4px 0;font-size:12px">
+    策略 {{ a.strategy_version }} 历史战绩：buy T+5 命中率
+    {% if vstats.hit_rate_t5 is defined and vstats.hit_rate_t5 is not none %}<b>{{ '%.0f'|format(vstats.hit_rate_t5) }}%</b>（{{ vstats.buy_hit_t5 }}/{{ vstats.buy_with_t5 }}）{% else %}暂无跟踪样本{% endif %}
+    {% if vstats.avg_excess_t5 is defined and vstats.avg_excess_t5 is not none %}· 平均超额 {{ '%+.2f'|format(vstats.avg_excess_t5) }}%{% endif %}
+  </p>
+  {% endif %}
   <p style="font-size:15px">{{ a.summary }}</p>
   {% if a.suggested_position is not none or a.invalidation or a.holder_action or a.entry_trigger %}
   <p class="muted" style="margin-bottom:0">
     建议仓位系数 <b>{{ '%.0f'|format((a.suggested_position or 0) * 100) }}%</b>
     · 持有周期 {{ '短(≤5日)' if a.holding_period == 'short' else '中(≤20日)' if a.holding_period else '—' }}
     {% if a.invalidation %}· 失效条件：{{ a.invalidation }}{% endif %}
-    {% if a.holder_action %}· 持仓应对：<b>{{ {'exit': '离场', 'reduce': '减仓', 'hold': '持有'}[a.holder_action] }}</b>{% endif %}
+    {% if a.holder_action %}· 持仓应对：<b>{{ hbadge[a.holder_action][1] }}</b>{% endif %}
     {% if a.entry_trigger %}· 买入触发：{{ a.entry_trigger }}{% endif %}
   </p>
   {% endif %}

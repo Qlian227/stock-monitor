@@ -29,6 +29,8 @@ def money(value, signed: bool = False) -> str:
 templates.env.filters["money"] = money
 
 DECISION_BADGE = {"buy": "买入", "hold": "观望", "avoid": "回避"}
+# 持仓应对动作 → (徽章样式类, 文案)；约束源是 Decision.holder_action 的 pattern
+HOLDER_BADGE = {"exit": ("avoid", "离场"), "reduce": ("hold", "减仓"), "hold": ("buy", "持有")}
 
 
 def _ctx(symbol: str) -> dict:
@@ -44,7 +46,8 @@ def _watchlist_rows() -> list[dict]:
         watch = [dict(r) for r in db.execute("SELECT * FROM watchlist ORDER BY added_at DESC").fetchall()]
         latest_map = {
             r["symbol"]: dict(r) for r in db.execute(
-                """SELECT symbol, id, decision, confidence, created_at FROM analyses a
+                """SELECT symbol, id, decision, confidence, holder_action, entry_trigger, created_at
+                   FROM analyses a
                    WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY symbol)"""
             ).fetchall()
         }
@@ -79,7 +82,8 @@ def dashboard(request: Request, err: str | None = None, msg: str | None = None):
         request, "dashboard.html",
         {
             "overview": overview, "rows": _watchlist_rows(),
-            "account": engine.account_summary(), "err": err, "msg": msg, "badge": DECISION_BADGE,
+            "account": engine.account_summary(), "err": err, "msg": msg,
+            "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE,
             "llm_ok": bool(analyzer.llm_config()["api_key"]),
         },
     )
@@ -184,8 +188,14 @@ def analysis_detail(request: Request, analysis_id: int):
     record = analyzer.get_analysis(analysis_id)
     if record is None:
         return _redirect("/analyses", err="记录不存在")
+    # 策略历史战绩锚：这条建议出自的策略版本历史上有多准（复盘统计）
+    version_stats = next(
+        (s for s in stats.strategy_stats() if s["strategy_version"] == record["strategy_version"]), None
+    )
     return templates.TemplateResponse(
-        request, "analysis_detail.html", {"a": record, "context_text": analyzer.format_context(record["snapshot"]), "badge": DECISION_BADGE}
+        request, "analysis_detail.html",
+        {"a": record, "context_text": analyzer.format_context(record["snapshot"]),
+         "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE, "vstats": version_stats},
     )
 
 

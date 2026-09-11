@@ -57,9 +57,9 @@
       <td>{{ r.symbol }}</td>
       <td>{{ r.name }}</td>
       {% if r.spot %}
-        <td><b id="price-{{ r.symbol }}">{{ r.spot.price }}</b></td>
+        <td><b id="price-{{ r.symbol }}">{{ r.spot.price }}</b>{% if r.halted %} <span class="muted">停牌</span>{% endif %}</td>
         <td id="pct-{{ r.symbol }}" class="{{ 'up' if r.spot.pct_change > 0 else 'down' if r.spot.pct_change < 0 else 'muted' }}">{{ '%+.2f'|format(r.spot.pct_change) }}%</td>
-      {% else %}<td class="muted" colspan="2">行情缺失</td>{% endif %}
+      {% else %}<td class="muted" colspan="2">行情缺失{% if r.halted %}（今日停牌）{% endif %}</td>{% endif %}
       {% if r.indicators %}
         <td class="muted">{{ '%+.2f'|format(r.indicators.pct_change_5d) }}%</td>
         <td>{{ '多头' if r.indicators.ma_bullish else '空头' }}</td>
@@ -89,6 +89,8 @@
           <a href="/analysis/{{ r.latest_analysis.id }}" style="text-decoration:none">
             <span class="badge {{ r.latest_analysis.decision }}">{{ badge[r.latest_analysis.decision] }} {{ '%.0f'|format((r.latest_analysis.confidence or 0) * 100) }}%</span>
           </a>
+          {% if r.latest_analysis.holder_action %}<span class="badge {{ hbadge[r.latest_analysis.holder_action][0] }}">{{ hbadge[r.latest_analysis.holder_action][1] }}</span>{% endif %}
+          {% if r.latest_analysis.decision == 'buy' and r.latest_analysis.entry_trigger %}<div class="muted" style="font-size:11px;max-width:150px;white-space:normal">触发：{{ r.latest_analysis.entry_trigger[:26] }}{% if r.latest_analysis.entry_trigger|length > 26 %}…{% endif %}</div>{% endif %}
           <div class="muted">{{ r.latest_analysis.created_at[:16] }}</div>
         {% else %}<span class="muted">未分析</span>{% endif %}
       </td>
