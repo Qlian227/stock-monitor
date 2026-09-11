@@ -77,11 +77,11 @@
           <div style="white-space:nowrap">成本 {{ r.cost_price }} · {{ '%g'|format(r.quantity) }}股{% if r.spot and r.spot.price %}
             <span class="{{ 'up' if r.spot.price > r.cost_price else 'down' }}">{{ '%+.1f'|format((r.spot.price / r.cost_price - 1) * 100) }}%</span>{% endif %}</div>
         {% endif %}
-        <form class="inline" method="post" action="/watchlist/{{ r.symbol }}/holding" style="display:grid;grid-template-columns:64px 64px;gap:4px;margin-top:2px">
-          <input type="text" name="cost_price" placeholder="成本" value="{{ r.cost_price or '' }}" style="width:64px">
-          <input type="text" name="quantity" placeholder="股数" value="{{ r.quantity or '' }}" style="width:64px">
-          <input type="date" name="entry_date" value="{{ r.entry_date or '' }}" style="width:96px">
+        <form class="inline" method="post" action="/watchlist/{{ r.symbol }}/holding" style="display:grid;grid-template-columns:56px 56px 40px;gap:4px;margin-top:2px;align-items:center">
+          <input type="text" name="cost_price" placeholder="成本" value="{{ r.cost_price or '' }}" style="width:56px">
+          <input type="text" name="quantity" placeholder="股数" value="{{ r.quantity or '' }}" style="width:56px">
           <button class="btn" type="submit">存</button>
+          <input type="date" name="entry_date" value="{{ r.entry_date or '' }}" style="grid-column:1/-1;width:100%;font-size:12px">
         </form>
       </td>
       <td>
