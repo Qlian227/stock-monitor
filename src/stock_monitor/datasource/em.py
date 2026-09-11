@@ -50,10 +50,13 @@ def _scale(value, precision) -> float | None:
 
 
 def secid_of(symbol: str) -> str:
-    """'600519' -> '1.600519'；'000858' -> '0.000858'。"""
+    """'600519' -> '1.600519'；'000858' -> '0.000858'；'562590'(沪ETF) -> '1.562590'。
+
+    沪市前缀：5(基金)/6(股票)/9；其余（深市 0/1/2/3、北交所 4/8）归 0。
+    """
     s = symbol.strip().lower()
     code = s[2:] if s[:2] in ("sh", "sz", "bj") and len(s) == 8 else s
-    market = "1" if (code[0] in "69") else "0"
+    market = "1" if code[0] in "569" else "0"
     return f"{market}.{code}"
 
 
