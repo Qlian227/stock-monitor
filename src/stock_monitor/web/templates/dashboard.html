@@ -50,6 +50,7 @@
     <button class="btn btn-primary" type="submit">添加自选</button>
     <button class="btn" type="submit" formaction="/run/daily" formmethod="post">跑一轮全量分析→结算→复盘</button>
   </form>
+  <div style="overflow-x:auto">
   <table>
     <tr><th>代码</th><th>名称</th><th>现价</th><th>今日</th><th>5日</th><th>均线</th><th>MACD</th><th>RSI14</th><th>量比</th><th>板块</th><th>持仓</th><th>最新决策</th><th>操作</th></tr>
     {% for r in rows %}
@@ -72,16 +73,16 @@
       <td class="muted">{{ r.board_today.name if r.board_today else (r.industry or '-') }}
         {% if r.board_today %}<span class="{{ 'up' if r.board_today.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(r.board_today.pct_change) }}%</span>{% endif %}
       </td>
-      <td style="min-width:150px">
+      <td style="min-width:160px">
         {% if r.cost_price and r.quantity %}
-          <div style="white-space:nowrap">成本 {{ r.cost_price }} · {{ '%g'|format(r.quantity) }}股{% if r.spot and r.spot.price %}
+          <div style="white-space:nowrap">成本 {{ '%g'|format(r.cost_price) }} · {{ '%g'|format(r.quantity) }}股{% if r.spot and r.spot.price %}
             <span class="{{ 'up' if r.spot.price > r.cost_price else 'down' }}">{{ '%+.1f'|format((r.spot.price / r.cost_price - 1) * 100) }}%</span>{% endif %}</div>
         {% endif %}
         <form class="inline" method="post" action="/watchlist/{{ r.symbol }}/holding" style="display:grid;grid-template-columns:56px 56px 40px;gap:4px;margin-top:2px;align-items:center">
-          <input type="text" name="cost_price" placeholder="成本" value="{{ r.cost_price or '' }}" style="width:56px">
-          <input type="text" name="quantity" placeholder="股数" value="{{ r.quantity or '' }}" style="width:56px">
-          <button class="btn" type="submit">存</button>
-          <input type="date" name="entry_date" value="{{ r.entry_date or '' }}" style="grid-column:1/-1;width:100%;font-size:12px">
+          <input type="text" name="cost_price" placeholder="成本" value="{{ '%g'|format(r.cost_price) if r.cost_price else '' }}" style="width:100%;padding:4px 4px">
+          <input type="text" name="quantity" placeholder="股数" value="{{ '%g'|format(r.quantity) if r.quantity else '' }}" style="width:100%;padding:4px 4px">
+          <button class="btn" type="submit" style="padding:4px 8px">存</button>
+          <input type="date" name="entry_date" value="{{ r.entry_date or '' }}" style="grid-column:1/-1;width:100%;font-size:12px;padding:4px">
         </form>
       </td>
       <td>
@@ -103,6 +104,7 @@
     <tr><td colspan="13" class="muted">还没有自选股，输入代码添加（如 600519 / 000858 / 300750）</td></tr>
     {% endfor %}
   </table>
+  </div>
 </div>
 <script>
 // 更新价格/涨跌单元格（轮询与手动刷新共用）
