@@ -9,13 +9,16 @@
       {# 仅当库里确有 mock 数据才渲染开关（批次一 L4-1① 挂账：没有 mock 时白点一次） #}
       <a class="muted" href="/review?mock=1" style="font-size:12px;font-weight:400;margin-left:8px">含测试数据</a>
     {% endif %}
-    <form class="inline" method="post" action="/review/evaluate" style="margin-left:12px">
+  </h2>
+  {# 操作行（DECISION-11）：「跑一轮」从标题行挪出，文案与看板一致（同一稳定任务「收盘日循环」） #}
+  <div style="margin:-4px 0 10px">
+    <form class="inline" method="post" action="/review/evaluate">
       <button class="btn" type="submit">评估最新结果</button>
     </form>
     <form class="inline" method="post" action="/run/daily" style="margin-left:8px">
-      <button class="btn" type="submit">跑一轮全量分析→结算→复盘</button>
+      <button class="btn" type="submit" title="全流程：全部自选分析 → 模拟盘结算 → 复盘评估（与看板「跑一轮」是同一任务，重复提交会被互斥）">跑一轮：全量分析→结算→复盘</button>
     </form>
-  </h2>
+  </div>
   <div class="table-wrap">
   <table>
     <tr><th>策略</th><th>决策数</th><th>买/观/避</th><th>buy T+5命中</th><th>命中率</th><th>buy平均T+5</th><th>平均超额</th><th>交易数</th><th>已平仓</th><th>胜率</th><th>累计盈亏</th></tr>

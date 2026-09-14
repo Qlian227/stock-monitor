@@ -369,7 +369,7 @@ class TestRoutes:
     def test_full_scan_route_submits(self, tmp_db, monkeypatch):
         captured = {}
         monkeypatch.setattr(routes.jobs, "find_running", lambda name: None)
-        monkeypatch.setattr(routes.jobs, "submit", lambda name, fn: captured.update(name=name, fn=fn) or "job1")
+        monkeypatch.setattr(routes.jobs, "submit", lambda name, fn, **kw: captured.update(name=name, fn=fn, kw=kw) or "job1")
         monkeypatch.setattr(bottom, "full_scan",
                             lambda: {"universe": 2, "kline_ok": 2, "kline_failed": 0,
                                      "entered": 1, "transitions": 0, "exited": 0})
@@ -379,7 +379,7 @@ class TestRoutes:
 
     def test_full_scan_route_dedupe(self, tmp_db, monkeypatch):
         # 去重由 jobs.submit 同名拒绝实现（返回 None），路由转成 err 提示
-        monkeypatch.setattr(routes.jobs, "submit", lambda name, fn: None)
+        monkeypatch.setattr(routes.jobs, "submit", lambda name, fn, **kw: None)
         resp = routes.bottom_full_scan(_fake_request())
         assert "已在进行中" in _loc(resp)
 
@@ -404,7 +404,7 @@ class TestRoutes:
         self._seed()
         captured = {}
         monkeypatch.setattr(routes.jobs, "find_running", lambda name: None)
-        monkeypatch.setattr(routes.jobs, "submit", lambda name, fn: captured.update(name=name, fn=fn) or "job1")
+        monkeypatch.setattr(routes.jobs, "submit", lambda name, fn, **kw: captured.update(name=name, fn=fn, kw=kw) or "job1")
         monkeypatch.setattr(bottom, "analyze_evidence", lambda s: ["近20个交易日累计跌幅 -25.0%"])
         monkeypatch.setattr(
             routes.analyzer, "analyze",

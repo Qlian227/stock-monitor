@@ -139,11 +139,21 @@
     <button id="btn-refresh" class="btn" style="margin-left:8px;vertical-align:middle" onclick="forceRefresh()">⟳ 刷新</button>
     <span id="quote-time" class="muted" style="font-weight:400;font-size:12px"></span>
   </h2>
-  <form method="post" action="/watchlist/add" style="margin-bottom:12px">
+  <form method="post" action="/watchlist/add" style="margin-bottom:10px">
     <input type="text" name="symbol" placeholder="股票代码，如 600519" required>
     <button class="btn btn-primary" type="submit">添加自选</button>
-    <button class="btn" type="submit" formaction="/run/daily" formmethod="post">跑一轮全量分析→结算→复盘</button>
   </form>
+  {# —— 工具行（DECISION-11）：批量分析（勾选子集，一个稳定名任务）在左；「跑一轮」从添加
+        表单旁挪到独立位置（S3-9/B-17：输代码误点会全量跑十几分钟），保留全流程语义并右置 #}
+  <div id="batch-bar" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px">
+    <form id="batch-form" method="post" action="/analyze/batch" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span class="muted" style="font-size:12px">默认勾选：今日未分析的优先 + 有持仓的全选（可自行增减）</span>
+      <button id="btn-batch" class="btn btn-primary js-batch" type="submit" disabled title="先勾选要分析的股票">分析选中 0 只</button>
+    </form>
+    <form method="post" action="/run/daily">
+      <button class="btn" type="submit" title="全流程：全部自选分析 → 模拟盘结算 → 复盘评估（约数分钟）">跑一轮：全量分析→结算→复盘</button>
+    </form>
+  </div>
 {% macro hold_form(r) %}
 <form method="post" action="/watchlist/{{ r.symbol }}/holding" style="display:grid;grid-template-columns:64px 64px 44px;gap:4px;margin-top:6px;align-items:center">
   <input type="text" name="cost_price" placeholder="成本" value="{{ '%g'|format(r.cost_price) if r.cost_price else '' }}" style="width:100%;padding:4px">
@@ -154,15 +164,17 @@
 {% endmacro %}
 {# —— 自选股表行结构（DECISION-6 一次设计，供 A5 移动端卡片化 / C1 批量复用）：
       行语义 class：row-holding=有真实持仓 / row-today=今日已有新决策 / row-active=今日异动 / row-other=其他（行序由服务端排定）；
-      单元格 class：cell-code / cell-name / cell-price / cell-change / cell-tech / cell-board / cell-holding / cell-decision / cell-ops。
+      单元格 class：cell-check / cell-code / cell-name / cell-price / cell-change / cell-tech / cell-board / cell-holding / cell-decision / cell-ops。
+      首列复选框（DECISION-11）：服务端按「今日未分析+有持仓」渲染默认勾选（r.batch_default）；
       技术面列是一句话结论，原始数值在 title 提示里；cell-decision 的 data-fp 供 /quotes 轮询局部上新决策徽章；
       data-loading="1" 表示冷启动骨架态（行情列显示"加载中"，由后台预热 + 局部刷新接上）。
       m-cardize + 逐格 data-label（DECISION-9）：<768px 时该表由 base.html 媒体查询改为卡片式。 #}
 <div class="table-wrap">
   <table class="dense m-cardize" id="wl-table" {% if ctx_loading %}data-loading="1"{% endif %}>
-    <tr><th>代码</th><th>名称</th><th>现价</th><th title="今日涨跌幅；|涨跌幅| ≥ 3% 或 量比 ≥ 2 记为「今日异动」（影响行序，异动股排前）">今日</th><th title="技术面结论规则：均线多头且（MACD金叉或红柱）= 转强；空头且（死叉或绿柱）= 转弱；其余 = 震荡。原始数值见单元格悬停提示">技术面</th><th>板块</th><th>持仓</th><th>最新决策</th><th>操作</th></tr>
+    <tr><th style="width:30px"><input type="checkbox" id="check-all" title="全选/全不选"></th><th>代码</th><th>名称</th><th>现价</th><th title="今日涨跌幅；|涨跌幅| ≥ 3% 或 量比 ≥ 2 记为「今日异动」（影响行序，异动股排前）">今日</th><th title="技术面结论规则：均线多头且（MACD金叉或红柱）= 转强；空头且（死叉或绿柱）= 转弱；其余 = 震荡。原始数值见单元格悬停提示">技术面</th><th>板块</th><th>持仓</th><th>最新决策</th><th>操作</th></tr>
     {% for r in rows %}
     <tr class="{{ r.row_cls or '' }}">
+      <td class="cell-check" data-label="勾选"><input type="checkbox" class="batch-check" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}" onchange="recalcBatch()" {% if r.batch_default %}checked{% endif %}></td>
       <td class="cell-code" data-label="代码">{{ r.symbol }}</td>
       <td class="cell-name" data-label="名称">{{ r.name }}</td>
       {% if r.spot %}
@@ -201,17 +213,20 @@
             <span class="badge {{ r.latest_analysis.decision }}">{{ badge[r.latest_analysis.decision] }} {{ '%.0f'|format((r.latest_analysis.confidence or 0) * 100) }}%</span>
           </a>
           {% if r.latest_analysis.holder_action %}<span class="badge {{ hbadge[r.latest_analysis.holder_action][0] }}">{{ hbadge[r.latest_analysis.holder_action][1] }}</span>{% endif %}
+          {% if not r.analyzed_today %}<span class="badge st-falling" style="font-size:11px" title="最新一条分析不是今天的（{{ r.latest_analysis.created_at[:10] }}），批量分析默认会勾选它">今日未分析</span>{% endif %}
           {% if r.latest_analysis.decision == 'buy' and r.latest_analysis.entry_trigger %}<div class="muted" style="font-size:11px;max-width:150px;white-space:normal">触发：{{ r.latest_analysis.entry_trigger[:26] }}{% if r.latest_analysis.entry_trigger|length > 26 %}…{% endif %}</div>{% endif %}
-          <div class="muted">{{ r.latest_analysis.created_at[:16] }}</div>
-        {% else %}<span class="muted">未分析</span>{% endif %}
+          <div class="muted">上次分析 {{ r.latest_analysis.created_at[:16] }}</div>
+        {% else %}
+          <span class="muted">未分析</span> <span class="badge st-falling" style="font-size:11px" title="还没有该股的分析记录，批量分析默认会勾选它">今日未分析</span>
+        {% endif %}
       </td>
       <td class="cell-ops" data-label="操作">
-        <form class="inline" method="post" action="/analyze/{{ r.symbol }}"><button class="btn btn-primary" type="submit">分析</button></form>
+        <form class="inline" method="post" action="/analyze/{{ r.symbol }}"><button class="btn btn-primary js-analyze" type="submit">分析</button></form>
         <form class="inline" method="post" action="/watchlist/{{ r.symbol }}/delete" onsubmit="return confirm('删除 {{ r.name }}?')"><button class="btn btn-danger" type="submit" style="margin-left:12px">删除</button></form>
       </td>
     </tr>
     {% else %}
-    <tr><td colspan="9" class="muted">还没有自选股，输入代码添加（如 600519 / 000858 / 300750）</td></tr>
+    <tr><td colspan="10" class="muted">还没有自选股，输入代码添加（如 600519 / 000858 / 300750）</td></tr>
     {% endfor %}
   </table>
   </div>
@@ -237,6 +252,49 @@ function decCellHTML(a) {
   h += '<div class="muted">' + escText((a.created_at || "").slice(0, 16)) + '</div>';
   return h;
 }
+// —— 批量分析（DECISION-11）：勾选/全选、动态计数、提交前明示 LLM 调用次数与人民币估算
+const COST_MIN = {{ cost_min }};
+const COST_MAX = {{ cost_max }};
+function batchChecked() { return Array.from(document.querySelectorAll("input.batch-check:checked")); }
+function batchCount() { return batchChecked().length; }  // base.html 置灰逻辑复用
+function recalcBatch() {
+  const n = batchCount(), total = document.querySelectorAll("input.batch-check").length;
+  const btn = document.getElementById("btn-batch");
+  btn.textContent = "分析选中 " + n + " 只";
+  btn.disabled = (n === 0) || window.analysisBusy === true;
+  btn.title = window.analysisBusy === true ? "有分析任务进行中，完成后可提交"
+            : (n === 0 ? "先勾选要分析的股票" : "");
+  const all = document.getElementById("check-all");
+  if (all) { all.checked = total > 0 && n === total; all.indeterminate = n > 0 && n < total; }
+}
+// 表头全选/全不选（click 时 check-all 的 checked 已是切换后的值）
+document.getElementById("check-all").addEventListener("click", () => {
+  const on = document.getElementById("check-all").checked;
+  document.querySelectorAll("input.batch-check").forEach(c => { c.checked = on; });
+  recalcBatch();
+});
+// 提交拦截：确认弹窗明示「N 次 LLM 调用 / 约 X~Y 元（估算）/ 单只 30~90 秒」；
+// 取消时 stopImmediatePropagation，不触发全局「处理中…」按钮禁用（取消不应卡死按钮）
+document.getElementById("batch-form").addEventListener("submit", (e) => {
+  const checked = batchChecked();
+  const n = checked.length;
+  if (!n) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  const lo = (n * COST_MIN).toFixed(2), hi = (n * COST_MAX).toFixed(2);
+  const names = checked.map(c => c.dataset.name || c.dataset.symbol).join("、");
+  if (!confirm("将发起 " + n + " 次 LLM 调用，约 " + lo + "~" + hi + " 元（估算），单只 30~90 秒。\n\n本次分析：" + names + "\n\n确认开始？")) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
+  const form = e.target;
+  form.querySelectorAll("input[name=symbols]").forEach(i => i.remove());
+  checked.forEach(c => {
+    const i = document.createElement("input");
+    i.type = "hidden"; i.name = "symbols"; i.value = c.dataset.symbol;
+    form.appendChild(i);
+  });
+});
+recalcBatch();
 // 更新价格/涨跌/决策徽章单元格（轮询与手动刷新共用）
 function applyQuotes(data) {
   for (const [sym, q] of Object.entries(data.quotes || {})) {

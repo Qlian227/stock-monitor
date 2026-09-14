@@ -538,6 +538,7 @@
 | Phase 1 批次一 · T 信任地基（DECISION-1~4） | 已完成开发与自测（2026-09-14 23:28，未 commit，待主控收尾提交；L2~L4 评审未跑） | 开发 | 见 §7 批次一自测记录 |
 | Phase 1 批次二第一段 · DECISION-5/6/10 + 批次一挂账兑现 | 已完成开发与自测（2026-09-15 01:50，未 commit，待 L2~L4；第二段 A3/A4/A5 未动） | 开发 | 见 §7 批次二第一段自测记录 |
 | Phase 1 批次二第二段 · DECISION-7/8/9（A3 抄底重点化 / A4 扫描+板块选择器 / A5 移动端） | 已完成开发与自测（2026-09-15 02:20，未 commit，待 L2~L4） | 开发 | 见 §7 批次二第二段自测记录 |
+| Phase 1 批次三 · C 批量分析（DECISION-11/12/13：勾选批量+人民币估算 / 结构化进度+job_runs 落库 / llm+quote 资源池排队互斥+堵定时双跑） | 已完成开发与自测（2026-09-15 05:05，未 commit，待 L2~L4） | 开发 | 见 §6 批次三自测记录 |
 
 ### 批次一自测记录（2026-09-14 23:28，开发）
 
@@ -672,6 +673,62 @@
 **测试变更明细**：tests/test_batch2_seg2.py +15（TestPremarketWindowAndNonTrading 7：未确认/已确认/周末/节假日/run 态不被改写/持仓明细同股取最新/无持仓一句话；TestFlatPagination 4：截断体积+首行答案/页内无按钮/分组翻页+offset 容错/status=all 保序接续；scan_analyze 透传 1；护栏 3：表头 title/加自选/盘前与非交易日分支文案。本地补 `_insert_symbol`/`_insert_analysis` helper）；tests/test_batch2_dashboard.py 改 1（昨日摘要断言跟随 holdings 键结构）。**已知口径**：盘前窗口判定 `now_dt.weekday()<5`，周中节假日 09:15 前暂按盘前渲染（做T提示自带"以日历确认为准"留余地，09:25 后转非交易日态）。
 
 **交付状态**：以上与小修包前全部改动在工作区未 commit，待主控复核后统一提交。
+
+
+### 批次三自测记录（2026-09-15 05:05，开发；DECISION-11/12/13）
+
+**改动文件清单（对应 DECISION）**
+
+| 文件 | DECISION | 内容 |
+|---|---|---|
+| `src/stock_monitor/jobs.py` | D11+D12+D13 | 重写：①资源池 `submit(name, fn, resources=(), exclusive=True)`——llm/quote 两池信号量（池大小入 config、env 可覆盖），运行前按池名排序逐池获取（固定顺序防死锁），不足在任务自身线程排队而非拒绝（DECISION-13）；`exclusive=False` 允许同名任务排队共存（批量重复提交走资源排队，不被同名互斥挡回）；②结构化进度：任务线程 thread-local job_id + `report(total/done/failed/current_label/failures)`，不在任务线程（直接调用/旧测试）静默跳过；③`classify_error` 人话分类（超时/限流429/行情缺失/未配置/其他，只看类型特征词不拼原始异常）；任务失败新增 `log.exception` 落服务日志（"详见服务日志"名副其实）；④同股互斥登记表 `try_acquire_symbol/release_symbol/symbol_owner`（**机制说明**：批量是单任务，用逐只精确登记"正在分析的那只"而非任务名前缀——批量内逐只与单股 `analyze:{sym}` 双向防同股双跑，且不限制批量内尚未轮到的股）；⑤`_queue_ahead` 排队位次（同池先行未结束任务数 − 池容量，最小 0）；⑥`_save_job_run`/`last_run`：任务结束（done/error）且带进度时落 job_runs（只记结果不用于恢复，服务重启丢任务语义不变；落库失败仅告警）；⑦`summary()` 运行中带 progress/queue_ahead、recent_done 带 progress/failures/error_kind、新增 last_run |
+| `src/stock_monitor/db.py` | D12 | 新表 `job_runs`（name/status/total/done/failed/failures JSON/result/error_kind/started_at/finished_at）；`init_db` executescript IF NOT EXISTS 自动建表（存量库下次服务启动生效） |
+| `src/stock_monitor/config.py` | D11+D13 | `llm_pool_size=2` / `quote_pool_size=2`（env LLM_POOL_SIZE/QUOTE_POOL_SIZE 可覆盖）；`llm_cost_est_min=0.01` / `llm_cost_est_max=0.02` 元/次（确认弹窗人民币估算；注释注明风险6：正式定价以 docs.bigmodel.cn 为准） |
+| `src/stock_monitor/scheduler.py` | D12+D13 | ①`DAILY_CYCLE_NAME="收盘日循环"` 稳定任务名 + `DAILY_CYCLE_RESOURCES=("llm","quote")`（日循环尾部 evaluate_pending 逐条拉 K 是行情大户——CB-3，同时占 quote 池，堵六缺口#5 抄底扫描×全量分析）；②`run_daily_cycle` 逐只 `jobs.report`（current_label 用自选股名称）+ 失败人话清单 + 结算前置"模拟盘结算与复盘评估"（daily_cycle_at 写键防半程逻辑不动，DECISION-5 有不回归测试）；③`after_close_job` 15:20 改 `jobs.submit(DAILY_CYCLE_NAME, …)`——与手动「跑一轮」同名互斥，在跑则本轮跳过（**堵缺口#6**）；④`bottom_full_scan_job` 声明 `("quote",)` |
+| `src/stock_monitor/scanner.py` | D12 | `analyze_top` 逐只 report（total/done/failed/current_label=股名）+ 失败人话清单 |
+| `src/stock_monitor/web/routes.py` | D11+D12+D13 | ①新 `POST /analyze/batch`（**注册在 `/analyze/{symbol}` 之前**防路径参数吞 "batch"，有护栏测试）：去重去空/必须全部在自选股内/未配置 LLM Key 拒绝（批量花真钱）；提交**一个**稳定名任务「批量分析」（CB-1 单任务而非 N 个），resources=("llm",)、exclusive=False（运行中再提交被指引排队而非拒绝）；提交 msg 带人民币估算"N×0.01~N×0.02 元（估算）"；②`_run_batch` 任务体：逐只 `analyze + handle_decision + trade_id 回写`（**buy 照常进模拟盘**、avoid 照常平仓）、**不夹带结算/复盘**（与「跑一轮」全流程语义区分，评估由 15:20 日循环兜底）、单只失败人话分类不中断、被单股占用的股记"该股正在单股分析中，本轮跳过"、结束返回"成功 N · 失败 M。失败：名单（人话原因）"；③单股 `/analyze/{symbol}`：resources ("llm",) + 同股登记（路由先查 symbol_owner 拒绝"正在批量分析中"，任务体内 try_acquire 兜住提交后窗口，finally 必释放）；④`/run/daily` 改用 DAILY_CYCLE_NAME 与 15:20 定时同名互斥；⑤`/scan/analyze` 稳定名「LLM精选」（**堵缺口#4**：原 `LLM精选{n}只` 内嵌 n 天然破坏同名互斥）+ llm 池 + 任务返回值改人话"精选完成：成功 X · 失败 Y"（原 toast 直显 dict）；⑥`/bottom/scan/full` 与 `bottom-analyze:{sym}` 分别声明 ("quote",)/("llm",)；⑦`_latest_analysis_map` SELECT 补 `strategy_version` 列（**顺手修复潜伏缺陷**：该查询此前漏带该列，`_row_group` 的 mock 剔除判断 `la.get("strategy_version") != "mock"` 恒真形同虚设；C1 默认勾选同口径依赖，一并修正）；⑧`_watchlist_rows` 新增 `analyzed_today`（非 mock 且 created_at≥今日）与 `batch_default`（有真实持仓 or 今日未分析——DECISION-11 智能默认）；⑨dashboard 上下文加 cost_min/cost_max |
+| `templates/dashboard.html` | D11 | ①自选股表加复选框列（表头 `check-all` 全选/全不选+半选态；行勾选 onchange recalcBatch；单元格 cell-check+data-label 进 A5 卡片）；②工具行（S3-9 按钮挪位）：批量表单（默认勾选规则一句话"今日未分析的优先 + 有持仓的全选（可自行增减）" + 「分析选中 N 只」动态计数、N=0 禁用）+「跑一轮：全量分析→结算→复盘」从添加表单 formaction 挪到**独立右侧位置**（全流程语义保留，title 注明全流程约数分钟）；③提交拦截确认："将发起 N 次 LLM 调用，约 X~Y 元（估算），单只 30~90 秒。本次分析：名单"（N-2 人民币）；取消 `stopImmediatePropagation` 不触发全局"处理中"禁用（取消不卡死按钮）；确认后构造 symbols 多值隐藏域提交；④「今日未分析」琥珀徽章突出（title 说明默认勾选规则）+ 每行"上次分析"时间前缀；⑤行内「分析」按钮挂 `js-analyze` 供运行中置灰 |
+| `templates/base.html` | D12+D11运行中置灰+批次一挂账 | ①jobs 条渲染结构化进度"3/8 · 当前：贵州茅台 · 失败 1"、排队"（排队中，前面还有 N 个任务/即将运行）"；②结束 toast：成功附失败清单人话明细；失败用 `error_kind` 分类词替代"详情见服务日志"；③**toast 悬停暂停自动消失**、移开 4s 后收（批次一 L4-4① 挂账兑现）；④`renderLastRun`：jobs 条下小字"上次批量/日循环：名 · 完成 · 成功 N/M · 失败 X（时间）"+「失败清单」折叠明细（D12 落库补看入口，全页可见；内容指纹不变不重建，防打断展开态）；⑤`updateAnalyzeBtns`：批量/单股分析任务运行中置灰行内「分析」与「批量分析」按钮（复用既有 pollJobs 4s 轮询，状态变化才动 DOM）；⑥input 监听排除 checkbox（勾选不触发填表保护扣通知） |
+| `templates/review.html` | D11 | 「评估最新结果」与「跑一轮：全量分析→结算→复盘」从 h2 标题行挪到独立操作行，文案与看板一致（title 注明与看板是同一稳定任务、重复提交会被互斥）——CB-1② 全站唯一收盘全流程主入口语义理顺 |
+| `tests/test_batch3_batch.py`（新增） | 全部 | 35 测：默认勾选标志（持仓/今日已分析/昨日/mock 不算 5 组合）+页面渲染（checked 属性/今日未分析徽章/上次分析/规则一句话）；批量端点（空/未知代码/未配 Key/稳定名+resources+exclusive kw 断言/去重计价 0.02~0.04/路由次序护栏/页面估算文案与跑一轮挪位护栏）；批量任务体（buy 照常 handle_decision+trade_id 回写+不含 settle/单只 429 失败不中断且不拼原始异常/同股占用跳过）；进度上报（线程外 no-op/任务线程 summary 与 /jobs/status 带进度失败清单）；job_runs 落库（批量 done 落库+last_run+status 接口/失败人话原因落库/无进度任务不落库/error 任务带分类）；人话分类映射 7 例；资源池（llm 池=1 真线程排队不拒绝+C 队列位次=1/quote 池独立/同名互斥仍拒/完成后信号量归还）；同股互斥（登记/非占用者不能释放/单股路由拒绝）；统一入口（after_close 走 submit 断言名/资源/函数体、非交易日跳过、手动同名、**定时×手动端到端不双跑**、抄底扫描双入口 quote 声明、精选稳定名）；日循环进度上报+daily_cycle_at 不回归；前端护栏 3 条 |
+| `tests/test_batch2_seg2.py` / `tests/test_bottom.py` | 适配 | jobs.submit mock lambda 加 `**kw`（4 处）；"LLM精选5只"断言改"LLM精选"+kw 断言（跟随稳定名新契约，非掩盖回归） |
+
+**pytest**：`uv run pytest -q` → **461 passed**（基线 426 + 新增 35，0 回退；4 处既有 mock 签名适配）；`import stock_monitor.main` OK。
+
+**8304 自测证据**（`DB_PATH=/tmp/batch3_selftest.db` 共享库隔离副本 + `SCHEDULER_ENABLED=false`，全程零 LLM、零共享库写入；收尾已 kill 8304 与全部 headless chrome；共享 DB 复核 watchlist=8 / cash=1,000,000 / bottom_watchlist=637 / settings 4 键原样 / job_runs 表未在共享库创建——表将由服务正常升级时 init_db 创建）：
+
+- **勾选交互（CDP harness 25/25 断言，真实 headless Chrome 渲染页面）**：初始 8/8 默认勾选（今日无分析 + 1 持仓），批量按钮可用文案"分析选中 8 只"、title 清空；表头全选点击→全不选（按钮禁用"分析选中 0 只"）→再点恢复全选；取消一只→半选 indeterminate；原生 confirm 由 CDP 应答"取消"→**不构造 symbols、不触发全局"处理中"禁用**（取消不卡死按钮）；stub confirm"确认"→symbols 多值隐藏域 8 个构造成功 + 事件继续传播（全局禁用生效）；`updateAnalyzeBtns(true)` 行内「分析」+批量按钮全部置灰、false 恢复；toast 悬停 1.2s 不消失、mouseleave 后 4.6s 消失；真实页面 `progressText` 输出 " 3/8 · 当前：贵州茅台 · 失败 1"。
+- **渲染与语法**：首个 `GET /` 1.58s；8 个 batch-check 全 checked、`今日未分析` 徽章 ×8、`上次分析` 时间 ×8、默认勾选规则一句话可见；`formaction` 0 处（跑一轮已挪出 add 表单）、`跑一轮：全量分析→结算→复盘` 在独立工具行；review 页跑一轮位于 `</h2>` 之后文案一致；dashboard/review/bottom 三页内联 JS `node --check` 全过（注：第一轮"语法错误"系自测管线 zsh `echo` 展开了字面 `\n` 的误报，curl 原样落盘复核排除）。
+- **批量端点真测（全部不触发 LLM）**：`symbols=999999` → 303 err「以下代码不在自选股中，已取消批量分析：999999」；`symbols=`（空）→ err「未勾选任何股票」；`600519+999999+600519` 混合 → err 且 job_runs 仍 0 行（校验在起任务之前，未产生任务）。
+- **job_runs 落库与补看端到端**：向隔离副本 job_runs 写入一条批量结果记录（成功 6/失败 2+人话失败原因）→ `GET /jobs/status` 返回 `last_run` 全字段 → headless 真实 4s 轮询渲染 `#last-run`：「上次批量/日循环：批量分析 · 完成 · 成功 6/8 · 失败 2（2026-09-15 04:27:00）」+「失败清单（2）」折叠明细（贵州茅台：接口限流…/五粮液：分析超时…）。真实批量任务的落库路径由单测覆盖（done 落库/失败人话/error 分类落库/无进度任务不落库 4 测）。
+- **全站回归**：/ /scan /bottom /paper /review /analyses /iterate /settings /jobs/status 全 200；服务日志 0 Traceback / 0 Internal Server Error。
+
+**验收自评（对照 DECISION-11/12/13 验收句）**：
+- **C1**：勾 3 只 1 次提交（多值 symbols → 单一「批量分析」任务）✓；默认勾选符合规则（今日未分析+有持仓优先、mock 不算、规则一句话可见、用户可改）✓ 单测 5 组合+页面实测；提交前见调用次数+金额估算（"约 X~Y 元（估算）"，估算常量 config 可调）✓ harness 实测；跑一轮挪出添加表单+review 同款理顺 ✓；无捆绑结算但 buy 照常 handle_decision 进模拟盘 ✓ 单测。
+- **C2**：进度与失败清单实时可见（"3/8 · 当前：谁 · 失败 N"/人话分类/不拼原始异常）✓ 单测+真实页面函数断言；结束后清单事后可查（job_runs 落库+/jobs/status last_run+页面补看入口）✓ 单测+真服务真轮询渲染；单只失败不中断整批 ✓。
+- **C3**：并发任务排队可见不双跑（llm 池=1 真线程排队测试+队列位次断言+前端"排队中，前面还有 N 个任务"渲染）✓；批量不含结算/复盘 ✓；同名互斥兜底（收盘日循环定时×手动、抄底全扫描）✓；六缺口：#1/#3 同股双跑由同股登记表双向堵（批量跳过+单股拒绝）、#2/#4 跨类进 llm 池排队+精选稳定名、#5 日循环声明 quote 池与抄底扫描排队、#6 15:20 定时改走 jobs.submit 与手动同名互斥（端到端单测：手动在跑时定时触发任务数不增）✓。
+- **设计说明（批量内并发形态）**：批量任务整体占 1 个 llm 池位、内部串行逐只（最简实现；LLM 池默认 2，批量运行时仍可并发 1 个单股分析/精选）；`exclusive=False` 使重复批量排队而非拒绝（DECISION-13"排队而非拒绝"），常态防重复点击由前端按钮置灰承担，两批并跑时的同股冲突由登记表兜底跳过、不会同股双跑。
+
+### 批次三修复记录（2026-09-15 05:30，开发；逐项关闭 L2C-1/L2C-3/L2C-4/L2C-5/L2C-6/L2C-7）
+
+**pytest：474 passed**（461 + L2C 新增 11 + L4C 收尾 2，0 回退）；`import stock_monitor.main` OK。8304 复验用隔离 DB 副本 + 黑洞 LLM 地址（`http://10.255.255.1:9`，调用在 TCP 连接即失败，**不触达任何真实 LLM**）制造可探针的长持锁窗口；收尾已 kill，共享 DB 复核 watchlist=8 / cash=1,000,000 / bottom_watchlist=637 / settings 4 键原样 / 今日 analyses 0 条（零写入）。
+
+| 评审编号 | 修复内容 | 复验证据 |
+|---|---|---|
+| L2C-1【P2·必须】 | 同股互斥登记补齐全部 5 个分析入口：①`scheduler.run_daily_cycle` 逐只 `try_acquire_symbol(sym, "收盘日循环")`/finally release，占用记失败"该股正由「X」分析，本轮跳过"（errors 计数保持 done+failed=total 闭合）；②`scanner.analyze_top` 同款（owner="LLM精选"）；③`routes.bottom_analyze` 路由前置 `symbol_owner` 拒绝 + 任务体内登记（owner="抄底评估"，冲突错误经分类归"任务冲突"）；单股路由 owner 改"单股分析"；④base.html 置灰判定补「收盘日循环」「LLM精选」名（日循环/精选也逐只分析，与其并发的行内分析会同股冲突，一并纳入置灰——比评审原话「补收盘日循环」多收同类的精选，理由同源） | **8304 内存探针复验（真服务真线程）**：`POST /run/daily` → /jobs/status 显示「收盘日循环 0/8 · 当前：贵州茅台」（真实结构化进度）→ 立即 `POST /analyze/600519` → **303 err「600519 正由「收盘日循环」分析，请稍候」被拒**（修复前 L2C 探针实证为被接受并发执行）；重复 `POST /run/daily` → err「收盘日循环已在进行中」；单测 `TestDailyCycleSymbolMutex`（日循环运行中 600519 被单股持有→跳过"正由「单股分析」分析"、000858 照常、锁 finally 释放）、`TestScanTopSymbolMutex`（精选同款）、`TestBottomAnalyzeSymbolMutex`（抄底评估路由持锁态拒绝文案） |
+| L2C-3【随 L2C-1 收敛】 | 跳过文案统一带实际占用者：「该股正由「批量分析/收盘日循环/LLM精选/单股分析」分析，本轮跳过」（原批量侧写死"正在单股分析中"失真）；单股/抄底路由拒绝文案同样带占用者 | 单测断言新文案（批量跳过/单股路由/抄底路由/日循环失败清单四处）；8304 探针 2 实测拒绝文案带「收盘日循环」 |
+| L2C-5【随 L2C-1 收敛】 | `classify_error` 新增冲突类：含"正由「/同股/分析冲突"→「任务冲突（该股已在其他任务中分析，稍后重试即可）」，不再落"模型或服务异常"；单股任务体内冲突 raise 的 RuntimeError 改为可归类格式"同股分析冲突：{sym} 正由「{owner}」分析" | 单测 `TestConflictClassification`（分类映射 + 真任务 error→recent_done.error_kind=「任务冲突」） |
+| L2C-4【P3】 | `jobs._run` 补 `except BaseException` 兜底：状态置 error（error=`类型: 消息`）、log.error 记录；资源池由既有 finally 归还，任务内同股锁由各自 finally 释放——不再有永久 running/同名锁死 | 单测 `TestBaseExceptionFallback`（fn raise SystemExit → status=error、error 含 SystemExit、find_running=None 可再提交、信号量非阻塞 acquire 成功=已归还） |
+| L2C-6【P3】 | 做T计划生成（review_plan）与事件确认（confirm_event）的 chat_llm 调用段纳入 llm 池：jobs 新增 `resource_slot(name)` 上下文管理器，intraday 经 `_jobs_slot()` 包装。**实现选择说明**：两处在 interval/cron 直调任务内不经 jobs.submit、无法走任务排队 UI，选**LLM 调用段细粒度包装信号量**而非整任务入池——watch_cycle 一轮大部分时间是盯价、tplan 逐股拉 K 都不是 LLM，整任务占池会超占并饿死分析类任务；池满时阻塞等待（个人工具可接受），与 jobs 任务共享同一 `llm_pool_size` 上限 | 单测 `TestIntradayLlmSlot`（行为面：probe 注入 chat_llm 内读信号量 `_value`=1 证槽被持有、调用后归还=2；护栏面：`with _jobs_slot():` 恰 2 处包裹两处 chat_llm） |
+| L4C-8【P3·L4 条件】 | 批量边界一句话：提交成功 msg 与 `_run_batch` 完成 result（=完成 toast + job_runs/last_run 结果）尾部追加「本批不含结算复盘；收盘全流程用「跑一轮」或等 15:20 日循环」——防误以为批量=闭环完成 | 单测 `TestBatchBoundaryNote`（msg 与 result 双断言）；8304 curl 实测 msg 全文「已提交批量分析 1 只（预估约 0.01~0.02 元，估算…）。本批不含结算复盘；收盘全流程用「跑一轮」或等 15:20 日循环」 |
+| L4C-5【P3·L4 条件】 | 排队防堆积：jobs 新增 `count_queued(name)`，analyze_batch 在已有同名批量 queued（队列深度≥1）时拒绝「已有批量任务排队中，请等它开跑」——「排队而非拒绝」的边界：第一个排队可以，防连点把同一批堆成串行长队 | 单测 `TestQueuedBatchReject`（池=1：首提排队 allowed/count=1/二提拒绝/开跑后可再提）；8304 curl（LLM_POOL_SIZE=1）实测 批量1 msg→批量2 msg（排队）→批量3 err「已有批量任务排队中」，/jobs/status 同屏 1 running+1 queued（含队列位次） |
+| L2C-7【P3】 | 失败清单加上限：jobs 新增 `MAX_FAILURES=20` + `_trim_failures`（超限截 20 条+尾部「其他：其余 N 条略」）；`_save_job_run` 落库与 `summary()` 下发（running/recent_done）统一走截断；failed **计数不截断**只有清单截断；recent_done 另保留原 10 条上限供 toast 防刷屏 | 单测 `TestFailureTrim`（25 条失败→落库 21 条含"其余 5 条略"、failed=25 不变、summary 下发 10 条；≤上限不补"其余"行） |
+
+**测试变更明细**：tests/test_batch3_batch.py +13（L2C 11 + L4C 收尾 2：TestBatchBoundaryNote、TestQueuedBatchReject；其中 +11 明细如下）（TestDailyCycleSymbolMutex 1、TestScanTopSymbolMutex 1、TestBottomAnalyzeSymbolMutex 1、TestBaseExceptionFallback 1、TestFailureTrim 2、TestConflictClassification 2、TestIntradayLlmSlot 3），另 2 个既有断言跟随新冲突文案（非掩盖回归：文案本身即 L2C-3 修复对象）。
+
+**8304 复验探针全记录**（黑洞地址制造长持锁窗口，全程零真实 LLM、零共享库写入）：探针1 /jobs/status 显示日循环真实进度「0/8 · 当前：贵州茅台」；探针2 日循环分析该股期间 `POST /analyze/600519` **被拒**「正由「收盘日循环」分析」——即 L2C 原探针场景翻转；探针3 重复 /run/daily 被同名互斥拒；探针4 `POST /bottom/analyze/600519` 实测返回"不在抄底观察名单"——时点上日循环已滚过该股（黑洞地址连接失败快，逐只持锁窗口约秒级），路由级拒绝由单测在持锁态下锁定（symbol_owner 检查在名单校验之前），如实登记不作假证；探针5 日循环运行中 `POST /analyze/batch` 排队而非拒绝，/jobs/status 同屏显示双任务进度（批量分析 0/1 · 收盘日循环 0/8，llm 池=2 并发）。dashboard/review 内联 JS node --check 复验 ALL OK。
+
+**交付状态**：批次三全部改动（含本修复）在工作区未 commit，待主控复核后统一提交。
 
 
 ## 7. 评审记录
@@ -947,6 +1004,120 @@
 
 —— A股用户，2026-09-15
 
+### REVIEW 批次三·L2 代码走查（2026-09-15，评审员L2C）
+
+> 对象：未提交工作区改动（基线 b644c27 之后）：11 个修改文件 + 1 个新增（`tests/test_batch3_batch.py`）。方法：全量 diff 溯源 + jobs.py/scheduler.py/scanner.py/routes.py 全文核读 + 三模板与 base.html 全局 submit「处理中」禁用/whenIdle/4s pollJobs 的叠加行为推演 + 35 个新测试全读 + 内存探针两枚（BaseException 行为、日循环×单股同股并发、批量连点）+ 复跑 `uv run pytest -q` = **461 passed**（与自测记录一致，0 回退）。只读评审：探针均为纯内存任务（未调 jobs.report → `_save_job_run` 在 get_db 之前早退），对共享 DB 零写入；复核 `data/stock.db` 的 job_runs 表存在且 **0 行**（IF NOT EXISTS 幂等 schema，无数据写入）。
+
+**发现（L2C-N：严重度 + file:line 证据 + 状态）**
+
+- **L2C-1【P2·必须修复】六缺口 #1/#2/#3 的「同股双跑」实际未堵——同股登记表只接了批量↔单股两个入口，开发自测记录「#1/#3 同股双跑由同股登记表双向堵」与实现不符**。`try_acquire_symbol/release_symbol` 全部调用点仅 routes.py:593/:608（批量）与 :664/:668/:678（单股）；`run_daily_cycle`（scheduler.py:50-101，逐只直接 analyzer.analyze）、`analyze_top`（scanner.py:269-297）、`bottom_analyze`（routes.py:1150-1174）三处都不登记。内存探针实证：模拟「收盘日循环」运行中提交 `analyze:600519` → **被接受并并发执行**。llm 池只把并发上限限到 2、挡不住同股重复：后果与立项动机同源——重复 analyses 行（§4.2 六缺口清单引用的 DB 同日重复实证即此形态）+ 双倍 LLM 真钱。前端还放大暴露面：置灰判定 `busy` 只认「批量分析」与 `analyze:` 前缀（base.html:261），「收盘日循环/LLM精选」运行时行内「分析」按钮（dashboard.html:224）不置灰，恰把用户往冲突口子上引。修法（约 10 行）：三处任务体逐只 `try_acquire_symbol`+`finally release`（占用记「跳过」进失败清单，照抄 _run_batch routes.py:592-596 形态；日循环优先），`busy` 判定加「收盘日循环」（可选加 LLM精选）。状态：**必须修复（阻塞放行）**。
+- **L2C-2【P3·仅登记】批量无服务端防洪水**：`exclusive=False`（routes.py:650）+ submit 无排队深度上限，探针 3 连点 → 3 个「批量分析」全部入队；llm 池=2 时前两批**并发**跑（各占 1 位）而非串行。单标签页被全局「处理中…」禁用（base.html:113-119）+按钮置灰（≤4s 轮询窗口）挡住；多标签可绕。开发边界已登记「属可接受形态」（§8 批次三条）、金额有限（8 只×0.01~0.02 元/批），维持登记；建议一行加固：同稳定名 queued 深度 ≥1 时给 err 提示。连带边角：summary() running 截 [:5]（jobs.py:278），刷出 >5 任务时最旧排队任务从状态条消失、busy 判定随之失真。
+- **L2C-3【P3·仅登记】批量跳过文案失真**：`_run_batch` 跳过原因写死「该股正在单股分析中」（routes.py:594），但 try_acquire 失败的另一种真实情形是**另一个批量任务**持有该股（owner=「批量分析」，双批并跑时成片出现）；按 owner 字符串分支提示即可。随 L2C-1 一并理顺。
+- **L2C-4【P3·仅登记】`_run` 只捕 `Exception`（jobs.py:89）**：fn 抛 BaseException（如 SystemExit）时任务状态永久停在 running——同名互斥（「收盘日循环」exclusive=True）将锁死到重启；且 finally 仍会 `_save_job_run`，落一条 status='running' 的终局行，renderLastRun 按 `status!=="done"` 显示「失败」。探针实证：SystemExit → status=running（信号量经 finally 已正常归还，无泄漏）。触发概率极低，建议 `except Exception` 外再收编 BaseException 为 error。
+- **L2C-5【P3·仅登记】classify_error 兜底类偏泛**：LLM 400、JSON 解析失败、单股任务同股冲突 RuntimeError（routes.py:669）均落「分析失败（模型或服务异常）」（探针核实三例）——服务端 log.exception（jobs.py:90）留全量可接受、test_categories:339 表明 JSON→其他是有意映射；但同股冲突显示为「模型异常」失真，随 L2C-1 改跳过语义后自然消掉大半。
+- **L2C-6【P3·仅登记】做T 的两个 LLM 调用点未纳入 llm 池——DECISION-13 提案括号内明确点名（「做T计划生成/事件确认走 LLM——intraday.py:187/340」），属溯源缺口**：`intraday_plan_job`（scheduler.py:124-141，09:25 逐持仓直调）与 `intraday_watch_job→watch_cycle`（:144-156，interval 直调）不经 jobs/池，与批量/日循环撞车时实际 LLM 并发=池上限+N。无双跑风险、时段错开概率低；建议随 L2C-1 一并补（tplan 改 jobs.submit 或直接 acquire 池信号量）。
+- **L2C-7【P3·仅登记】failures 无截断**：recent_done 截 [:10]（jobs.py:274）但 `_save_job_run` 落库（jobs.py:219）与 renderLastRun 渲染（base.html，全量 `<li>`）不截。8 只自选规模可控（<1KB）；批量将来扩到百只全败 ≈10KB JSON/100 条列表项。last_run 查询本身 O(1)（rowid DESC LIMIT 1，4s 一次单连接读）无效率问题；建议落库与渲染各截 20~50。
+- **L2C-8【P3·仅登记·横向】绕过 jobs/池的后台执行面全集**（记录边界，本批不扩 scope）：①`_warm_async` 的 ctx-warm 守护线程（routes.py:205）拉行情未声明 quote 池（批次二 L2B-3 同家族，已有单飞互斥）；②`/review/evaluate` 同步跑在 HTTP 线程（逐条拉 K 的行情大户不经 quote 池，B-4 先例）；③backfill CLI 独立进程（不受进程内信号量约束，可与页面任务并发）；④intraday interval 两处即 L2C-6。
+
+**核对通过项（正判定，均带证据）**
+
+- **jobs.py 两池与信号量**：sorted(resources) 固定顺序获取（jobs.py:78）+ 全站唯一双池任务只有日循环（llm+quote）→ 无环形等待面；release 在 finally 逆序（:95-96），Exception 路径实测信号量归还（探针 + test_pools_released_after_completion）；排队阻塞发生在任务自身守护线程（:72-80），HTTP 与 apscheduler 线程 submit 即返——15:20 触发遇池满时调度线程不阻塞、任务在自身线程排队，misfire 语义不变（服务不在场即丢，批次四 B1 范围）。每次任务新建线程（无线程池复用），thread-local job_id 无跨任务串号；嵌套 submit 的子任务在独立线程 report 各自任务互不污染（:81/:100-125）。exclusive=True 同名检查含 queued+running（:63），定时×手动双向成立。`_queue_ahead` 锁内统计（:177-182）、纯展示值，竞态仅显示误差。
+- **同股登记表（批量↔单股方向）**：登记/查询/释放全部在 _lock 内原子（jobs.py:146-165）、只允许占用者本人释放（:158）；批量 finally 必释放（routes.py:606-609）、单股任务体 finally 必释放（:677-679）——任务崩溃（Exception）不残留；登记表为进程内存，重启自清无永久锁死面。单股路由前置查（:664）+任务体兜底（:668）堵住提交后窗口，双向有测试（test_busy_symbol_skipped_with_reason / test_single_stock_route_rejects_when_batch_holds）。
+- **job_runs 落库容错**：锁内取数、锁外写库（不持锁做 IO，jobs.py:207-230）；整体 try/except+log.warning（:231-232），写库失败不拖垮任务线程；无进度任务早退不落库（:210-211，单股/旧任务语义保持）。
+- **路由**：/analyze/batch 注册先于 /analyze/{symbol}（routes.py:617 vs :654），护栏测试以捕获任务名判别、有效；symbols 校验（去重去空/全在自选/Key 检查）全部发生在 submit 之前——校验失败不产生任务；伪造直 POST 的可达面=自选股全集，与单股分析等权无放大。估算常量同源：confirm JS 的 COST_MIN/MAX 与服务端 msg 同出 config（dashboard.html:256 ← routes.py:486；routes.py:650-651），两侧文案一致「元（估算）」。/run/daily 稳定名切换无升级兼容问题：任务表为进程内存、部署即重启清空，旧名「全量分析→结算→复盘」全库 grep 0 残留。
+- **前端**：①勾选不算填表（base.html:134 `input:not([type=checkbox])`）——勾选不置 formDirty；批量提交走 submit 事件，文档级监听强制 `formDirty=false; runPending()`（:136）同步补放，表单导航本身不经 whenIdle——快速勾选后提交**不会**被 pendingFlush 吞（whenIdle 只扣 toast/插条类异步动作）。②confirm 取消 `stopImmediatePropagation`（dashboard.html:286）阻断冒泡→全局「处理中」禁用（base.html:113-119，注册在 document 冒泡段）不触发、按钮不卡死；确认分支正常冒泡→禁用生效→导航，单标签连点被物理挡住。③renderLastRun 动态字段全经 escJobs 转义、指纹不变不重建（保 details 展开态）；toast/进度条走 textContent；失败原因=服务端常量分类词、股名来自 watchlist 且经转义——XSS 面关闭。④置灰数据源=既有 4s pollJobs（base.html:284-285），状态变化才动 DOM；≤4s 陈旧窗口的多标签重复提交归入 L2C-2。
+- **`_latest_analysis_map` 补列判定：合理、非加戏**。核实 HEAD b644c27：原 SELECT 无 strategy_version（HEAD routes.py:109）而 `_row_group` 已引用该列判 mock（HEAD routes.py:56）→ `la.get(...) != "mock"` 恒真、mock 剔除形同虚设属实；本批 C1 的 analyzed_today/batch_default（routes.py:143-147）同口径依赖该列。开发已在 §8 主动申报；行为变化=「最新一条是 mock」的股从今日新决策组回其他组，修正方向正确。
+- **测试质量**：35 测全读（超出抽读 12 要求）。并发用例为真线程+Event 门+`_wait` 轮询（step=0.02，无固定 sleep 猜时序）——可靠；test_llm_pool_queues_not_rejects 的队列位次断言（池=1 下 ahead=1）数值确定不 flaky。六缺口端到端：#6 有真双跑阻止测试（test_scheduled_vs_manual_no_double_run：真线程占位+定时触发+`len(jobs._jobs)==1`）；#1/#3 只有批量↔单股方向断言——缺口未实现处亦无测试（正是 L2C-1 的盲区印证）。两处旧测试适配（test_batch2_seg2.py:444/:451、test_bottom.py 三处 `**kw`）为签名跟随+断言强化（新增 kw 断言），非掩盖回归。
+- **约束遵守**：pyproject.toml/uv.lock 未动=无新依赖；无真 LLM 新路径（_run_batch 复用 analyzer.analyze，测试与探针全离线）；批量不含 settle/evaluate（test_batch_analyzes_and_handles_decision_no_settle 断言 settled==[]）且 buy 照常 handle_decision+trade_id 回写（DB 断言）；中文注释风格一致；diff 范围核对——shared-worklog=开发自测记录（允许写入区），12 个文件全部可溯源到 DECISION-11/12/13 与批次一 L4 挂账（toast 悬停暂停=L4-4①、checkbox 排除填表保护=同族兑现）。
+
+**六缺口独立判定（逐条附证据）**
+
+| # | 缺口 | 判定 | 证据 |
+|---|---|---|---|
+| 1 | analyze:{sym} × 全量分析（日循环） | **未堵住** | 日循环不登记（scheduler.py:50-101 无 try_acquire_symbol）；探针实证日循环运行中 analyze:600519 被接受并发跑；前端置灰不覆盖（base.html:261）→ L2C-1 |
+| 2 | analyze:{sym} × LLM精选 | **未堵住** | analyze_top 不登记（scanner.py:269-297）；精选候选与自选可重叠；仅 llm 池限并发≤2 → L2C-1 |
+| 3 | analyze:{sym} × bottom-analyze:{sym} | **未堵住** | bottom_analyze 不登记（routes.py:1150-1174），同名互斥只防其自身（:1155）→ L2C-1 |
+| 4 | 精选 × 精选 | **堵住** | 稳定名「LLM精选」exclusive=True（routes.py:921），不同 n 不再产生新名；test_scan_analyze_stable_name_llm_pool |
+| 5 | 日循环 × 抄底全扫描（行情源） | **机制堵住、参数弱** | 双方声明 quote 池（scheduler.py:120/:185、routes.py:1144）；但池容量默认 2 → 两个行情大户仍可并发，「排队不并发」取决于调参（池=2 是 CB-3 自建议值，按已确认方案判成立；备案建议生产 env 调 1 或扫描让行） |
+| 6 | 15:20 定时 × 手动日循环 | **堵住** | after_close_job 改 submit 同稳定名互斥（scheduler.py:120-121），在跑/在排队都跳过；手动侧同名拒绝（routes.py:694-695）；端到端 test_scheduled_vs_manual_no_double_run 真线程验证不双跑 |
+
+**总结论：修复后放行。** 必须修复项 1 条：**L2C-1（P2，同股登记表补齐 run_daily_cycle / analyze_top / bottom_analyze 三处 + busy 置灰纳入「收盘日循环」，约 10 行；L2C-3/L2C-5 随该修自然收敛）**。仅登记：L2C-2、L2C-4、L2C-6（DECISION-13 提案点名的溯源缺口，建议随 L2C-1 同批顺手）、L2C-7、L2C-8。其余核对通过：jobs 重写的死锁面/信号量归还/线程模型/落库容错、路由次序与校验前置、前端交互链路（勾选/取消/置灰/转义）、测试可靠性均成立；六缺口 #4/#6 堵住、#5 机制就位参数偏松、#1/#2/#3 未堵（L2C-1 修复后闭环）。
+
+—— 评审员L2C，2026-09-15
+
+### REVIEW 批次三·L3 实测走查（2026-09-15 04:39–05:05，体验官L3C）
+
+> 对象：批次三未提交工作区改动（DECISION-11/12/13；与 L2C 独立并行）。方法：**真起服务**（`uvicorn --port 8304`，`SCHEDULER_ENABLED=false` 全程零 LLM、零任务提交——/jobs/status 收尾时仍 `running:[]`）+ 共享库只做安全操作（无效批次走校验拒绝路径；源码预读确认 /analyze/batch 校验在 jobs.submit 之前，routes.py:627-650）+ **headless Chrome（playwright chromium_headless_shell-1228）CDP 真实交互 harness**（`/tmp/l3c_harness.mjs`，Input.dispatchMouseEvent 真点击/真悬停、原生 confirm 经 javascriptDialogOpening 捕获、确认路径以 Fetch 域拦截合成 303 使 POST 不触服务端，**31/31 断言 PASS**）+ sqlite 只读对账 + 渲染后内联 JS `node --check`。8301 旧进程（PID 9028）未动。每条标注验证级别。
+
+**15 条判定一览：15 条全达标，无必须修复项（条13 的完整闭环以 L2C-1 修复为准，见该条标注）**。L3C-1~6=C1，L3C-7~10=C2，L3C-11~13=C3，L3C-14~15=回归与终态。
+
+- **L3C-1 勾选交互（全选/半选/反选/N=0/动态计数）✔**【运行时实测·CDP 真点】初始 8/8 默认勾选、按钮「分析选中 8 只」；真点表头全选→全不选（按钮禁用「分析选中 0 只」+title「先勾选要分析的股票」）→再点恢复 8/8；真点行级反选 1 只→表头 `indeterminate=true` 半选+计数「分析选中 7 只」；计数随每次勾选动态更新。状态：通过。
+- **L3C-2 默认勾选规则 ✔**【运行时实测+sqlite 对照；持仓分支单测级】SQL 对照：8 只最新分析均为 2026-09-14（今日=09-15）→ 全部「今日未分析」→ 预测默认勾选 8/8，DOM 实测一致（含持仓 600206）；规则一句话「默认勾选：今日未分析的优先 + 有持仓的全选（可自行增减）」在工具行渲染可见。今日 8 只全未分析，「有持仓优先」分支无法在场区分（持仓∩未分析重合）——该分支差异化场景（已分析今日但有持仓仍勾选）由单测 5 组合覆盖（test_batch3_batch.py 默认勾选标志组），标注单测级。状态：通过。
+- **L3C-3 提交确认框 ✔**【运行时实测·原生 confirm 全文捕获】真点提交（勾 3 只：誉衡药业/沃特股份/贵州茅台）→ 原生 confirm 弹出，消息全文：「将发起 3 次 LLM 调用，约 0.03~0.06 元（估算），单只 30~90 秒。\n\n本次分析：誉衡药业、沃特股份、贵州茅台\n\n确认开始？」——「3 次 LLM 调用」「约 X~Y 元（估算）」「单只 30~90 秒」三要素与勾选名单全命中（金额=3×config 估算常量）。**取消路径**：按钮保持可用、文案不变、未构造 symbols、零网络请求（stopImmediatePropagation 生效，取消不卡死按钮）。**确认路径**：构造 `symbols=002437&symbols=002886&symbols=600519` 三值 POST（Fetch 拦截合成 303，未触服务端零 LLM）。状态：通过。
+- **L3C-4 「今日未分析」徽章+上次分析 ✔**【运行时实测】徽章 ×8（两种形态：有历史分析带日期 title / 从未分析「未分析」态）、每行「上次分析 YYYY-MM-DD HH:MM」×8，与 DB 最新分析时间一致（如 600519→2026-09-14 15:32）。状态：通过。
+- **L3C-5 无效批次端点校验 ✔**【运行时实测·校验层；源码定级先证伪后动手】源码预读确认失败点在 analyze 之前（校验 routes.py:627-643 → submit :650，不触 analyzer）才放开实测。三态：`symbols=999999` → 303 err「以下代码不在自选股中，已取消批量分析：999999」；空 symbols → err「未勾选任何股票，已取消批量分析」；混合 `600519+999999+600519` → err 仅点名 999999 整批取消。三态均 job_runs 0 行、running=[]、黄条正常渲染。**去重逻辑（seen 集）无法服务端安全实测**（全有效代码批次=真 LLM 任务），标注代码级（routes.py:629-633）。状态：通过。
+- **L3C-6 「跑一轮」新位置+review 同款 ✔**【运行时实测 DOM】#batch-bar 独立工具行=批量表单（左）+/run/daily 表单（右）；添加自选表单内无跑一轮、看板页 `formaction` 0 处；title「全流程：全部自选分析 → 模拟盘结算 → 复盘评估（约数分钟）」。review.html：跑一轮与「评估最新结果」在 h2 外独立操作行、title 注明「与看板是同一任务，重复提交会被互斥」、formaction 0。状态：通过。
+- **L3C-7 jobs 条进度渲染 ✔**【结构级：真实页面函数+伪造载荷+node --check；真实任务运行时未触发（零 LLM 约束）】渲染后内联 JS 7 段 node --check 全过；真页面 pollJobs + 伪造 /jobs/status 载荷（字段与 jobs.summary() 契约逐一对应，jobs.py:252-278）→ 进度「批量分析 3/8 · 当前：贵州茅台 · 失败 1」、排队位次「收盘日循环（排队中，前面还有 1 个任务）」、queue_ahead=0「LLM精选（排队中，即将运行）」三断言全过；空态结构 `{"running":[],"recent_done":[],"last_run":null}`。状态：通过（附运行时标注）。
+- **L3C-8 job_runs 落库+补看 ✔**【运行时实测：真库记录→真 API→真 4s 轮询→真点击展开（假记录属允许的测试数据，测后已删）；落库写入路径单测级】`.schema job_runs` 字段齐全人话可读；INSERT 一条批量结果（成功 6/失败 2+人话原因）→ /jobs/status `last_run` 全字段返回（failures 反序列化）→ 真实轮询渲染 #last-run「上次批量/日循环：批量分析 · 完成 · 成功 6/8 · 失败 2（2026-09-15 04:27:00）」→ CDP 真点展开「失败清单（2）」两条人话明细 → DELETE 后 last_run 回 null。真实批量任务的落库写入由开发 4 单测覆盖（done/error/无进度不落库/失败人话）。附注：服务启动 init_db 在共享库创建 job_runs 空表（IF NOT EXISTS 加法迁移，开发自测记录已预告）——共享库唯一 schema 变化。状态：通过。
+- **L3C-9 失败人话分类 ✔**【代码级 grep+单测引用】classify_error 映射表在位（jobs.py:128-143，超时/限流429/行情缺失/未配置/其他兜底 5 分支）；单测 7 例（test_batch3_batch.py:334-340）。用户可见路径无原始异常拼接：toast 失败只读 `j.error_kind`（base.html:277，全模板唯一 `.error` 相邻命中即 error_kind）、失败清单只读 `f.reason`（base.html:239/:274）、模板 grep `str(e)`=0。新发现 L3C-N1（见下）。状态：通过。
+- **L3C-10 toast 悬停暂停 ✔**【运行时实测·CDP 真实鼠标】showToast 真实创建 → 真实移入 toast → 悬停 10s（>9s 自动消失时限）仍在 = 暂停生效；真实移出 → ~5s 后消失（mouseleave 4s+余量）。源码佐证 base.html:170-178。状态：通过。
+- **L3C-11 排队位次 ✔**【结构级（同 L3C-7 方法）+源码；真实并发现场未触发】queued 任务带 `queue_ahead`（jobs.py:266-267）；`_queue_ahead`=同池先行未结束任务数−池容量最小 0（jobs.py:168-184）；前端两级文案渲染真实函数断言通过（L3C-7 F2/F3）。唯一零 LLM 的重任务=抄底全市场扫描（3-6 分钟），遵守约束未跑真并发。状态：通过（附运行时标注）。
+- **L3C-12 定时双跑缺口 ✔**【代码级（SCHEDULER_ENABLED=false 起服务，日志「调度器未启用」1 命中）】after_close_job → `jobs.submit("收盘日循环", run_daily_cycle, resources=("llm","quote"))`（scheduler.py:111-121，非交易日跳过 ：118）；手动 /run/daily 同名提交（routes.py:694）→ exclusive 默认 True 同名互斥（jobs.py:61-64）。缺口#6 堵住。单测 test_after_close_submits_daily_cycle / test_after_close_skips_non_trade_date / test_scheduled_vs_manual_no_double_run 在位。状态：通过。
+- **L3C-13 同股互斥（批量↔单股双向）✔·附交叉印证**【代码级+单测引用；与 L2C-1 同源事实】批量内逐只 `try_acquire_symbol(sym,"批量分析")`（routes.py:593）+ finally 释放（:607-608）；单股路由前置查 `symbol_owner` 拒绝「正在批量分析中」（:664-665）+ 任务体内 try_acquire 兜提交后窗口（:668）+ finally 释放（:677-678）；release 仅占用者本人可执行（jobs.py:155-159）。任务书所指「批量内逐只与单股的双向登记」实测/源码均成立。**同源印证 L2C-1**：本走查 grep 亦显示 try_acquire 全部调用点仅此 5 处——日循环/精选/抄底分析路径未接登记表，同股防双跑的完整闭环以 L2C-1（P2 必须修复）修复为准。状态：通过（任务书范围）+ 引用 L2C-1。
+- **L3C-14 回归 ✔**【运行时实测】9 路由全 200（/ 0.25s·50,584B、/scan 3.66s、/bottom 12.7s 冷——L3B-27 已登记边界非本批回归、/paper 0.009s、/review 0.008s、/analyses 0.010s、/iterate 0.006s、/settings 0.004s、/jobs/status 0.001s）；服务日志 0 Traceback / 0 Internal Server Error。A2 行序不破坏：DOM 首行=600206（唯一持仓 row-holding），其余 added_at DESC（勾选列插第 0 列未动行序逻辑）；A5 卡片化不破坏：375px 截图 th 隐藏/行成块/「勾选」data-label 复选框在卡片顶部可达（/tmp/l3c_dash_375.png、/tmp/l3c_dash_375_table.png），桌面勾选列截图 /tmp/l3c_dash_1440.png。pytest 461 由主控复核，按任务书未重跑。状态：通过。
+- **L3C-15 DB 终态 ✔**【运行时实测】watchlist=8、cash=1,000,000.0（updated_at 2026-09-14 23:14:27 未变）、bottom_watchlist=637、analyses 总数 191（零新增=零 LLM 直接证据）、settings 4 键原样、job_runs=0（假记录已删）。状态：通过。
+
+**走查新发现**
+
+- **L3C-N1【P3·仅登记】**：/jobs/status 公开载荷仍带原始异常文本——`recent_done[].error`（jobs.py:277）与任务内部 `error=str(e)`（jobs.py:92）。前端只消费 error_kind 不读它（L3C-9 已核），当前无用户可见面；但公开端点持续输出原始异常+前端一旦误用即绕过人话分类，建议后续把 error 移出载荷或截断。不阻塞。
+- **L3C-N2【P3·观察·非回归】**：375px 截图恰逢 ctx 缓存冷启动，卡片「行情加载中…/加载中…」骨架态在手机上可读（批次二 swapWarmTable 8s 兜底既有行为，预热后恢复全量）。
+- **L3C-N3【P3·备案】**：「跑一轮」title「约数分钟」（全流程含结算复盘）与批量确认框「单只 30~90 秒」（纯单只 LLM）估算口径不同源，语义无矛盾；如需统一可在前者标注「含结算与复盘」。
+
+**本次操作对数据的影响申报**：服务 8304 以 SCHEDULER_ENABLED=false 起动，全程零 LLM、零任务提交（/jobs/status 终态 running:[]）；共享 DB 写入仅两项——init_db 创建 job_runs 空表（加法迁移）+ 1 条测试用 job_runs 记录插入后删除（终态 0 行）；三次无效批次 POST 均被校验层拒绝（无任务产生）；确认框「确认」路径的 POST 被 Fetch 域拦截未触服务端；watchlist/sim_account/settings/analyses 零变化。收尾：全部 headless chrome 已 kill，8304 已 kill，8301 旧进程（PID 9028）未动。harness 与快照：/tmp/l3c_harness.mjs、/tmp/l3c_lastrun.mjs、/tmp/l3c_dash_{1440,375,375_table}.png。
+
+**总结论：修复后放行**（与 L2C 结论一致）。本走查 15 条全达标、零残留：C1 勾选批量（确认框三要素/取消不卡死/默认勾选规则可见）与 C2 落库补看（真库→真轮询→真点击全链路）的用户侧行为扎实；无本 walkway 新增的必须修复项。**放行前置条件=关闭 L2C-1（P2，同股登记表补齐三处+置灰扩展）**——本走查源码事实与其互证；L3C-N1~N3 均 P3 仅登记。
+
+—— 体验官L3C，2026-09-15
+
+### 批次三·L2 复验（2026-09-15，评审员L2C；对照「批次三修复记录」6 项）
+
+> 方法与首轮同源：全量修复 diff 代码级复核 + **自有探针复跑**（隔离 DB 副本 `/tmp/l2c_reverify.db`：init_db 新建、仅插 2 只自选 + 1 只抄底名单，测后已删；`analyzer.analyze` 以内存 Event 门住制造长持锁窗口，**零网络零 LLM**）+ 复跑 `uv run pytest -q` = **472 passed**（核心文件 test_batch3_batch.py 单独跑 46 passed）。收尾复核共享 DB：watchlist=8 / job_runs=0 / 今日 analyses=0——零写入。探针脚本已删。
+
+| 项 | 判定 | 证据 |
+|---|---|---|
+| **L2C-1 主项（原探针场景翻转）** | **关闭（探针级）** | R1：日循环经 jobs.submit 运行、`symbol_owner("600519")=="收盘日循环"` 时 `routes.analyze("600519")` → 303 **`/?err=600519 正由「收盘日循环」分析，请稍候`**（首轮探针实证被接受并发跑，现已翻转）；R1-2 同轮未滚到的 000858 正常接受（无误拒）；R1-3 日循环完成后 `_sym_locks` 为空（finally 必释放）。R2：`analyze_top`（patch market_scan）持锁期间单股同股提交 → **`正由「LLM精选」分析` 被拒**。R3：bottom_analyze 路由持锁态（owner=收盘日循环，插名单行使检查可达）→ **`/bottom?err=…正由「收盘日循环」分析` 被拒**（与单测 TestBottomAnalyzeSymbolMutex 同场景独立复跑；`symbol_owner` 检查在名单校验之前，routes.py:1160-1162）。代码级：5 个分析入口（批量/日循环/精选/单股/抄底评估）全部 try_acquire+finally release；base.html:263-265 busy 置灰已含「收盘日循环」「LLM精选」 |
+| **L2C-3（跳过文案带占用者）** | **关闭（代码级+探针级）** | 批量 routes.py:594、日循环 scheduler.py:70、精选 scanner.py:282 三处跳过文案统一 `该股正由「{symbol_owner}」分析，本轮跳过`；单股/抄底路由拒绝文案同款（探针 R1/R2/R3 实测三条文案均带实际占用者）。小观察（不阻塞）：文案读 owner 与 try_acquire 失败之间非原子，极端时序下可能显示「正由「None」分析」——仅展示词，P3 备案 |
+| **L2C-5（冲突归类）** | **关闭（代码级）** | classify_error 首位新增冲突分支（含「正由「/同股/分析冲突」→「任务冲突（该股已在其他任务中分析，稍后重试即可）」），单股/抄底任务体内冲突 RuntimeError 改为可归类格式「同股分析冲突：{sym} 正由「{owner}」分析」；TestConflictClassification 2 测锁定映射+真任务 error_kind |
+| **L2C-4（BaseException 兜底）** | **关闭（探针级）** | R4 复跑首轮原探针：SystemExit → **status=error、error="SystemExit: 1"**（首轮实证为永久 running）、`find_running` 返回 None 同名可再提交（无锁死）、llm 信号量非阻塞 acquire 成功（已归还）；代码 `except BaseException`（jobs.py:94-98，log.error 记类型名）；与单测 TestBaseExceptionFallback 互证 |
+| **L2C-6（做T LLM 段入池）** | **关闭（代码级+探针级，附调度器影响判定）** | intraday.py 两处 chat_llm（review_plan/confirm_event）包进 `_jobs_slot()`→`jobs.resource_slot("llm")`，与 jobs.submit 任务共用同一 `_pools["llm"]` 信号量；探针 R5：池被 2 个 submit 任务占满时 `resource_slot` **阻塞等待、释放后进入**（共享上限实证）。**APScheduler 影响判定：设计成立，不拖垮调度器**——BackgroundScheduler 未改 executor（scheduler.py:205）= 默认 ThreadPoolExecutor(10)，注册 7 job、常态并发仅 3 个 interval；最坏 tplan+watch 两线程同时阻塞占 2/10 worker，其余 job 照常触发（阻塞发生在 job 运行体内、不占提交队列，无 misfire 传导）；阻塞时长上限=持有者任务时长（LLM 自身 180s 超时+有限重试，必然终结），无永久饥饿面；池 min=1 挡住 0 容量。代价仅"池满时做T计划/事件确认延后"——09:25 时段与日循环/批量（盘后为主）天然错开，可接受。登记观察：acquire 无 timeout，若未来调小池或多 worker 部署需重审 |
+| **L2C-7（截断 20 条）** | **关闭（代码级）** | `MAX_FAILURES=20`+`_trim_failures`（超限截 20+尾部「其他：其余 N 条略」）；`_save_job_run` 落库与 `summary()` 下发（running 下发 21 条、recent_done 再截 10 供 toast 防刷屏）统一走截断；`failed` 计数不截断；TestFailureTrim 2 测锁定（25 失败→落库 21 含"其余 5 条略"、failed=25、summary 10；≤上限不补"其余"行） |
+| **回归** | **通过** | `uv run pytest -q` = **472 passed**（461+11，0 回退）；test_batch3_batch.py 单独 46 passed；2 处既有断言改动为新冲突文案的语义跟随（文案本身即 L2C-3 修复对象，非掩盖回归） |
+
+**复验操作对数据的影响**：仅隔离副本 `/tmp/l2c_reverify.db`（测后删除）；共享 DB 零写入（探针全程不触 `data/stock.db`，收尾三查在证）；零 LLM/零网络。
+
+**复验结论：6 项全部关闭（L2C-1 探针级翻转、L2C-4 探针级翻转、L2C-6 含调度器影响判定通过；L2C-3/L2C-5/L2C-7 代码级+单测锁定）。L2C-2（批量防洪水）维持首轮"仅登记"不变。批次三 L2 走查闭环，可进 L4。**
+
+—— 评审员L2C（复验），2026-09-15
+
+### REVIEW 批次三·L4 红队挑战（2026-09-15，A股用户）
+
+> 立场：25 年股龄老股民，行使"我会不会用"否决权，逐条挑战 DECISION-11~13 交付物。方法：只读——通读批次三全量 diff（b644c27 之后）+ 独立复读 jobs.py 全文、routes.py（`_run_batch`/`/analyze/batch`/`/analyze/{symbol}`/`/run/daily`/`batch_default`）、dashboard.html（工具行/勾选/confirm/徽章）、base.html（进度条/toast 悬停/置灰/renderLastRun/pollJobs）、scheduler.py（15:20/09:25/17:00 时点与 run_daily_cycle 任务体）、intraday.py（L2C-6 池包装与盯价数据来源）、config.py（估算常量与池大小）+ 复用 L2C/L3C（含复验）已留实测证据不重复造数 + 对照 §4.4 我的历史条件（S3-8/S3-9/N-2/方向e 条件/N-4）逐条核销。未改任何业务文件、未起服务、未碰 DB。
+
+- **L4C-1 默认勾选（今日未分析+有持仓）：通过（有用）**。符合补漏心智：`batch_default = 有真实持仓 or 今日未分析`（routes.py:146，mock 不算已分析——顺手修的 strategy_version 列让这口径真生效）；我收盘后打开，漏的自动勾上，规则一句话在按钮旁可见（dashboard.html:150），「今日未分析」徽章+上次分析时间让我能核对"它为什么被勾"。全选重跑：默认勾满时点表头一次=全不选、再点=全选，一键改选顺；只跑 2 只=点表头清空+点 2 行共 3 击，没超我的 3 击底线；手机卡片勾选列在顶部可达（L3C-14）。两条备注（不阻塞）：① 默认态只在页面渲染时算，跑完一批后**当前页**勾选不自动收敛，重跑得自己改勾（8 只规模无所谓）；② 改完勾选点导航再回来会回到默认——confirm 名单是最后闸门，可接受。
+- **L4C-2 人民币估算「约 X~Y 元（估算）」：通过（有用），登记 1 条**。这数我信不信不重要，它让我敢点全选——这就是 N-2 的目的；8 只全跑一毛六，估算差一倍也是几毛。来历查实：config.py:45-46 是拍的两个常量（0.01~0.02 元/次），注释自认"正式定价以 docs.bigmodel.cn 为准"——不是从我的 key 实时算的；标了"估算"+config 可改，我认。文案不啰嗦：一次 confirm 换我不怕批量，「N 次调用+钱+单只 30~90 秒+名单」四要素正好（L3C-3 真弹窗全文核对过）。**登记（不阻塞）**：N-2 后半句"这个月花了多少钱"仍无入口，月度累计成本待后续。
+- **L4C-3 进度条「3/8 · 当前：贵州茅台 · 失败 1」：通过（有用）**。我要的三件事——第几只、现在谁、谁失败了——全在，4 秒一刷，跑着不用干等。我还想要的两样：① 预计剩多久——confirm 里"单只 30~90 秒"给了我口算的料（剩 N 只×30~90 秒），不弹也行；② 每只结论出来一个蹦一个——决策徽章局部上屏链路已有（L3B-8），失败的不即时蹦、等结束清单，可接受；真实任务下徽章 ≤10s 上屏沿用既有登记，本批不欠新债。
+- **L4C-4 失败清单人话分类+落库补看：通过（有用），登记 1 条**。比"详情见服务日志"强在：我不知道服务日志在哪、怎么看；现在"接口限流（429，建议分批分析、稍后再试）/分析超时（可稍后重试）/任务冲突"直接告诉我**谁、为什么、该干嘛**，每个词都是人话（429 我懂，抢行情数据时见过）。关页面也不怕错过：job_runs 落库+任务条下"上次批量/日循环…失败清单（N）"折叠补看（L3C-8 真链路实测）。**登记（不阻塞）**：失败的没有"一键重试"。下一批默认勾选会帮我——失败=今天没写成分析记录→仍算"今日未分析"→重开页面自动勾上；但当前页直接再点是全量重跑（成功的也再花一遍钱，confirm 名单能看出来）。8 只规模手动改勾 3 击能解决，"失败清单旁一键重试"登记为后续项。
+- **L4C-5 排队而非拒绝：有条件通过（有用，没取消是硬伤）**。排队比拒绝强：我以前被同名互斥拒绝只觉得"又让我重试"，现在"已排队，前面还有 1 个任务"让我知道系统接了活、第几个轮到我，我能等。等的时候页面能干别的：轮询只置灰分析类按钮，看行情/记持仓/看复盘都不挡（勾选还专门排除在填表保护外）。**确认没有取消**（jobs.py 全文无取消入口）——点错的批量只能看着它跑完花完钱；8 只几毛钱我忍得了，但没有排队深度上限（L2C-2：多标签可叠 N 批、前两批还并发），jobs 条 running 截 [:5]（jobs.py:313），叠多了最旧的排队任务从状态条消失——看不见的排队才叫"人肉调度器"负担。**条件（随 L2C-2 已有建议一并做，不阻塞本批）**：同稳定名 queued 深度 ≥1 时给 err 提示（一行）；"取消排队任务"不强制、登记即可。
+- **L4C-6 按钮置灰：通过（保护，不算限制过宽）**。手快双击两下：没事——confirm 第一道闸，同名互斥+同股登记第二道，L2C-1 修复（复验探针级翻转）后五入口全登记，不会双跑双花钱。置灰确实把"批量跑时单点别的股"也挡了——池里其实还剩 1 个位（llm=2 批量占 1），技术上能并发；但我不吃亏：批量跑的十几分钟我本该看结果而不是再点单，title 写了原因；收盘日循环置灰十来分钟那会儿它本来就把 8 只全跑一遍，单点没意义——这个"过宽"挡的是没有价值的事。一条口径备注（不阻塞）：置灰只罩看板（js-analyze 仅 dashboard.html:224），抄底/扫描页分析按钮不置灰、点了会真排队（几分钟后才跑）——行为无害但两页口径不一致，第一次遇到会愣一下。
+- **L4C-7 「跑一轮」挪位：通过（有用）**。老位置在添加输入框旁，S3-9 我真踩过（输代码想分析这只、误点全量跑十几分钟）；新位置独立工具行右侧+文案"跑一轮：全量分析→结算→复盘"+title"约数分钟"自解释，看板/复盘双页一致（L3C-6 实测，formaction 0 残留）。比老位置更好找，不是更难找；现在闭着眼也不会把它当"分析这一只"。
+- **L4C-8 批量不夹带结算复盘：有条件通过（语义对，文案差一句）**。我的理解链路核对无误：批量=逐只分析+buy/avoid 照常进模拟盘（单测断言 settled==[] 且 buy 有 trade_id 回写）→ 结算复盘=当天 15:20 日循环自动做，或我手动「跑一轮」；15:20 已跑过、我盘后再批量补的，评估次日 15:20 补上——链路本身没有"丢了"的情形。**坑在一处**：15:20 服务不在场（S1-4 断档 19 个交易日的老病，B1 才兜）+ 我收盘后手动批量 → 完成 toast 只说"批量分析完成：成功 N · 失败 M"，一个字不提结算复盘没做——我会以为闭环了，实际模拟盘没结、决策没评估；提交 msg（routes.py:653）、confirm（dashboard.html:284）、完成 toast 三处均无"本批不含结算复盘"字样，全靠我自己记得两者语义区别。**条件（一行文案，随批或随 B1）**：批量提交 msg 或完成结果补一句"本批不含结算复盘；收盘全流程请用「跑一轮」或等 15:20"。B1 补跑落地后此条自动消。
+- **L4C-9 反向"修 A 坏 B"（池上限=2 拖慢老路径）：通过（不算更难用，前提守纪律），登记 1 条**。我最怕的做T时效先查实：盘中盯价/触发判定本身不占任何池（watch_cycle 走 batch_spot 直连行情，intraday.py:377-385），只有两处 LLM 调用段入 llm 池（intraday.py:200/:354，L2C-6 细粒度包装，理由正当——盯价大部分时间不是 LLM）；正常盘中形态（盯价+我偶发单点一只）池=2 绰绰有余，做T提醒不会慢。风险形态只有一种：盘中开大批量+再点精选把池占满，做T事件确认会阻塞等待——L2C 复验已给调度器影响判定（worker 池 10 占 2、LLM 自身 180s 超时必然终结、无永久饥饿），极端情形顶多延后不丢失；规避在我自己手里：盘中不开大批量（补漏本来就是盘后干）。单股/精选/抄底从"无限并发（换来的是互相打 429）"变"最多 2 并发+排队可见"——我宁可排队也不要互踩限流，以前第三只单点偶尔 429 失败重来，现在慢几秒但一次成。17:00 抄底全扫描与 15:20 日循环时段天然错开，quote 池=2 对体感无差。**登记（不阻塞）**：resource_slot acquire 无 timeout（L2C 复验已登记同条，我背书"观察项"定位）。
+- **L4C-10 最扎心复查（用我的场景走一遍打分）**：**S3-8（逐只点+无进度）真解，9/10**——勾 N 只 1 次提交 ✓、进度"3/8 · 当前：谁 · 失败 N" ✓、失败清单人话+落库补看 ✓，扣 1 分：失败无一键重试（L4C-4 登记）。**S3-9（跑一轮藏添加框）真解，9.5/10**——独立工具行+全流程文案+双页一致，误触形态根除。**N-2（成本黑箱）解了大半，8/10**——"这一次多少钱"每次提交前必见；"这个月花了多少"仍无（L4C-2 登记）；数字是拍的常量非 key 实价，标"估算"我认。**N-4（人肉调度器）本批不欠债但没解，6/10**——批量后结算复盘仍靠 15:20 自动或我记着手动跑一轮；服务在场的日子无事，服务不在场的日子批量补完我可能以为闭环了（L4C-8 的坑，一句文案能堵一半，根子归 B1 到期验收）。
+
+**总结论：放行，无否决项。** 2 条有条件通过（不阻塞本批提交，到期验收）：① **L4C-5** 排队无取消+无深度上限——随 L2C-2 已有建议做"同稳定名 queued 深度 ≥1 时 err 提示"一行加固，随下批；② **L4C-8** 批量提交 msg 或完成结果补一句"本批不含结算复盘；收盘全流程请用「跑一轮」或等 15:20"——一行文案，随批或随 B1（B1 落地后自动消）。2 条登记不阻塞：月度成本累计（N-2 后半句）、resource_slot acquire 无 timeout（与 L2C 复验登记同条）。这批改动踩在我每天真用的路径上（补漏分析/收盘流程/做T时效），逐项用我的话讲得清它改了什么；方向 e 当初我提的两个硬条件（提交前明示次数与钱、进度细到当前谁+失败清单）都兑现了。
+
+—— A股用户，2026-09-15
+
 ## 8. 遗留问题与风险
 
 - 2026-09-14 19:20 主控：走查端口约定——体验官A 用 8301、体验官B 用 8302（避免冲突）；走查禁止真 LLM 调用（页面 mock 按钮除外，`--mock` 回填零 token）；两服务共用同一 SQLite，写操作仅限页面手动按钮（任务书允许用来制造体验数据）。
@@ -999,3 +1170,21 @@
 - **门禁结论**：L1（pytest 426 passed，批次一基线 328 无回退）+ L2B（修复后放行）+ L3B（复验：L2B-1 浏览器级关闭；L3B-R1 scan 回跳透传小修包关闭）+ L4B（放行无否决，4 条到期条件全部在小修包兑现：盘前窗口/平铺截断 107KB/成份股加自选/非交易日态）→ **批次二交付**。
 - 主控复核小修包：_page_back 泛化被 scan_analyze 复用、非交易日态单测、平铺截断 107KB 保序首行=全场最深、成份股加自选端到端（测后恢复 watchlist=8）。
 - 挂账移交批次三：C2 完成失败清单落库、失败原因人话分类（"详情见服务日志"对用户黑箱）；批次四：/bottom 冷启动骨架（L4B-10）、iterate.decide 绿条（L2-7）、门槛行硬编码 v1（L2B-4，随 B3）。
+
+### 批次三实现中发现的边界与新风险（2026-09-15 05:05，开发，供 L2~L4 核对）
+
+- **资源池为单进程内存信号量**：与 jobs 既有内存语义一致，uvicorn 若多 worker 部署互斥失效（当前单机单进程，README 同口径）；服务重启丢任务语义保持——job_runs 只记结果不用于恢复，重启后 last_run 仍可读（落库在 DB）但 running/queued 全清。
+- **批量 exclusive=False 的边界**：同名「批量分析」允许排队共存（DECISION-13 排队而非拒绝的直接推论）；前端按钮置灰防的是常态重复点击，多标签页场景会真排队——两批并跑时同股由登记表兜底跳过（记"该股正在单股分析中，本轮跳过"进失败清单），不会同股双跑，但第二批可能大面积"跳过"，属可接受形态。
+- **同股互斥是进程内存登记**：与 jobs 同生命周期；单股任务异常路径经 finally 必释放，服务重启自动清空，无死锁残留面。
+- **classify_error 按异常文本特征词分类**：极端情况下消息含关键词（如恰含"行情"）可能归入略偏的类别——只影响展示词，服务端日志保留完整异常（jobs._run 新增 log.exception）。
+- **_latest_analysis_map 补 strategy_version 列属行为修复**：看板行序分组（_row_group）此前会把"最新一条是 mock"的股计入"今日新决策"组（判断恒真形同虚设）；修复后该类股回到"其他"组，且 C1 默认勾选口径（mock 不算今日已分析）真正生效。已列明供评审知悉，非加戏（C1 依赖该口径）。
+- **进度上报依赖任务线程 thread-local**：run_daily_cycle/analyze_top 若被脚本绕过 jobs 直接调用，report 自动跳过——流程不受影响、仅无进度（旧测试兼容即依赖此语义）。
+- **真 LLM 全链路联调未实跑**（零 LLM 约束）：进度条随真实分析推进、15:20 定时与手动真实并发的现场表现，由单测（真线程+Event）+真实页面函数断言兜底；建议与批次二登记的"决策徽章局部上屏 ≤10s"一并在后续真实使用中观察一次。
+- 批次一 L4 挂账中 C2 范围三项已兑现：完成/失败清单落库补看、失败原因人话分类、toast 悬停暂停；无新增跨批挂账。
+- 自测期间对共享 DB **零写入**（服务用隔离副本，未点任何真实分析按钮、无任务提交；999999 等无效批次走只读拒绝路径）；合成 job_runs 记录只写入 /tmp 副本，测后副本已删。8301 旧进程（PID 9028）未动。
+
+### 批次三收尾（2026-09-15 10:30，主控）
+
+- **门禁结论**：L1（pytest 474 passed，批次二基线 426 无回退）+ L2C（修复后放行 → L2C-1 同股登记三处缺口修复，复验探针级翻转 6/6 关闭）+ L3C（15 条全达标）+ L4C（放行无否决，2 条有条件通过的条件已兑现：批量边界一句话/排队防堆积）→ **批次三交付**。
+- 六缺口终判：#1/#2/#3 同股登记全入口（探针实证翻转）、#4 精选稳定名、#5 日循环占双池、#6 定时走 submit——全部关闭。
+- 挂账移交批次四：B1 到期验收（N-4 批量后结算复盘兜底）、/bottom 冷启动骨架（L4B-10）、iterate.decide 绿条（L2-7）、门槛行硬编码 v1（L2B-4 随 B3）、resource_slot acquire 无 timeout（观察项）、月度成本累计（N-2 后半句，未立项）。

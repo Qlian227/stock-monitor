@@ -22,6 +22,19 @@ from .indicators import indicators_snapshot
 
 log = logging.getLogger(__name__)
 
+
+def _jobs_slot():
+    """LLM 调用段占用全局 llm 资源池（DECISION-13/CB-3，L2C-6）。
+
+    做T计划生成/事件确认不经 jobs.submit（interval/cron 直调），无法走任务的资源排队，
+    故在 LLM 调用段细粒度包装信号量：与批量/日循环/精选等分析任务共享同一并发上限；
+    池满时阻塞等待。不在整任务上包装的原因：watch_cycle 一轮大部分时间是盯价、
+    tplan 逐股拉 K 都不是 LLM，整任务占池会超占并饿死分析类任务。
+    """
+    from . import jobs
+
+    return jobs.resource_slot("llm")
+
 MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
@@ -184,7 +197,8 @@ def review_plan(plan: dict, hist=None) -> dict:
         "（low 须低于现价且低于成本，high 须高于现价且高于成本，防止立即触发）。"
     )
     try:
-        reply = analyzer.chat_llm(REVIEW_SYSTEM, user, temperature=0.2)
+        with _jobs_slot():  # L2C-6：LLM 调用段入全局 llm 池
+            reply = analyzer.chat_llm(REVIEW_SYSTEM, user, temperature=0.2)
         parsed = json.loads(reply.strip().removeprefix("```json").removesuffix("```").strip())
         suitable = bool(parsed["suitable"])
         reason = str(parsed.get("reason", "")).strip() or "（无点评）"
@@ -337,7 +351,8 @@ def confirm_event(event: dict, plan: dict, symbol: str) -> tuple[int | None, str
         "请结合真假拉升/破位与量能判断此刻执行该做T动作是否合适。"
     )
     try:
-        reply = analyzer.chat_llm(CONFIRM_SYSTEM, user, temperature=0.2)
+        with _jobs_slot():  # L2C-6：LLM 调用段入全局 llm 池
+            reply = analyzer.chat_llm(CONFIRM_SYSTEM, user, temperature=0.2)
         parsed = json.loads(reply.strip().removeprefix("```json").removesuffix("```").strip())
         confirmed = bool(parsed["confirmed"])
         reason = str(parsed.get("reason", "")).strip() or "（无理由）"

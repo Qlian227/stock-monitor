@@ -252,8 +252,12 @@ def market_scan(limit_per_style: int = 15) -> dict:
 
 
 def analyze_top(n: int = 5) -> dict:
-    """对三风格候选轮转取前 n 只跑 LLM 精选（各用各的风格策略模板）；buy 信号进模拟盘。"""
-    from . import analyzer
+    """对三风格候选轮转取前 n 只跑 LLM 精选（各用各的风格策略模板）；buy 信号进模拟盘。
+
+    DECISION-12：逐只进度经 jobs.report 上报（第几只/当前谁/失败清单人话分类），
+    前端任务条实时可见；不在任务线程中调用时上报自动跳过。
+    """
+    from . import analyzer, jobs
     from .paper import engine
 
     scan = market_scan()
@@ -268,8 +272,19 @@ def analyze_top(n: int = 5) -> dict:
     picks = picks[:n]
 
     results = {"analyzed": 0, "errors": 0, "decisions": []}
+    failures: list[dict] = []
+    jobs.report(total=len(picks), done=0, failed=0, current_label="", failures=failures)
     for c in picks:
         symbol = c["symbol"]
+        label = c["name"] or symbol
+        jobs.report(current_label=label)
+        # 同股互斥（L2C-1）：精选逐只也登记，与批量/单股/日循环双向防同股双跑；占用则跳过
+        if not jobs.try_acquire_symbol(symbol, "LLM精选"):
+            results["errors"] += 1
+            failures.append({"symbol": symbol, "name": label,
+                             "reason": f"该股正由「{jobs.symbol_owner(symbol)}」分析，本轮跳过"})
+            jobs.report(done=results["analyzed"], failed=results["errors"], failures=failures)
+            continue
         try:
             record = analyzer.analyze(symbol, strategy_version=c["strategy"])
             trade_id = engine.handle_decision(record)
@@ -286,4 +301,9 @@ def analyze_top(n: int = 5) -> dict:
         except Exception as e:
             log.exception("扫描精选失败 %s: %s", symbol, e)
             results["errors"] += 1
+            failures.append({"symbol": symbol, "name": label,
+                             "reason": jobs.classify_error(str(e))})
+        finally:
+            jobs.release_symbol(symbol, "LLM精选")
+        jobs.report(done=results["analyzed"], failed=results["errors"], failures=failures)
     return results

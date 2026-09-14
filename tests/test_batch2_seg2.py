@@ -441,14 +441,15 @@ class TestFormActionsCarryQuery:
         """L3B-R1：精选 POST 处理器透传 query——表单 action 带了 sort/dir，处理器不能丢。"""
         captured = {}
         monkeypatch.setattr(routes.jobs, "submit",
-                            lambda name, fn: captured.update(name=name) or "job1")
+                            lambda name, fn, **kw: captured.update(name=name, kw=kw) or "job1")
         monkeypatch.setattr(routes.analyzer, "llm_config", lambda: {"api_key": "k"})
         r = client.post("/scan/analyze", params={"sort": "pct_change", "dir": "asc"},
                         data={"n": "5"}, follow_redirects=False)
         assert r.status_code == 303
         loc = r.headers["location"]
         assert "sort=pct_change" in loc and "dir=asc" in loc and "msg=" in loc
-        assert captured["name"] == "LLM精选5只"
+        assert captured["name"] == "LLM精选"  # DECISION-13：稳定任务名（不再内嵌 n）
+        assert captured["kw"] == {"resources": ("llm",)}
 
     def test_scan_analyze_form_carries_sort(self, tmp_db, monkeypatch):
         """横向同根因（L2B-1）：/scan 精选 POST 表单同样透传当前排序。"""

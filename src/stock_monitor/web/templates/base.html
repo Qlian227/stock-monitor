@@ -130,7 +130,8 @@ function inputBusy() {
   return focusInInput() || formDirty;  // 轮询推迟要同时看焦点与 dirty
 }
 document.addEventListener("input", (e) => {
-  if (e.target && e.target.matches && e.target.matches("input, textarea, select")) formDirty = true;
+  // 复选框（批量分析勾选）不算"填表中"——勾选不该扣住后台完成通知（DECISION-11）
+  if (e.target && e.target.matches && e.target.matches("input:not([type=checkbox]), textarea, select")) formDirty = true;
 });
 document.addEventListener("submit", () => { formDirty = false; runPending(); });
 // 重置也是出路：reset 按钮清空表单即解除排队
@@ -164,14 +165,17 @@ function runPending() {
   pendingSince = 0;
   updatePendingHint();
 }
-// —— toast：后台任务完成/失败顶部提示，自动消失（9 秒，批次一 L4-4① 挂账：4.5s 偏短），
-// 多条堆叠逐条展示不覆盖
+// —— toast：后台任务完成/失败顶部提示，自动消失（9 秒），多条堆叠逐条展示不覆盖；
+// 悬停暂停自动消失，移开后停留 4 秒再收（批次三挂账：失败清单需要时间看）
 function showToast(text, ok) {
   const box = document.createElement("div");
   box.className = "toast" + (ok ? "" : " toast-err");
   box.textContent = text;
   document.getElementById("toasts").appendChild(box);
-  setTimeout(() => box.remove(), 9000);
+  let timer = setTimeout(removeBox, 9000);
+  function removeBox() { clearTimeout(timer); if (box.parentNode) box.remove(); }
+  box.addEventListener("mouseenter", () => clearTimeout(timer));
+  box.addEventListener("mouseleave", () => { clearTimeout(timer); timer = setTimeout(removeBox, 4000); });
 }
 // 通知被填表保护扣住时，在任务条旁给一行小字，让"有通知在等"可见（批次一 L4-5 挂账）
 function updatePendingHint() {
@@ -186,9 +190,57 @@ function updatePendingHint() {
     el.textContent = "";
   }
 }
-// 后台任务进度：运行中在提示条原地刷新；完成改 toast 局部提示，不再整页导航
-//（滚动位置/填表内容不再丢；逐任务匹配，多任务并发完成不会引用错结果）
+// 后台任务进度：运行中在提示条原地刷新（结构化进度「3/8 · 当前：谁 · 失败 N」、
+// 排队位次「排队中，前面还有 N 个任务」——DECISION-12/13）；完成改 toast 局部提示，
+// 失败原因用人话分类（error_kind），批量结束附失败清单，不再说"详情见服务日志"。
 let seenDone = null;
+let analyzeBusy = null;  // 上一次的分析类任务占用态；变化才动按钮，避免每 4 秒白动 DOM
+function escJobs(s) {
+  return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+}
+function progressText(j) {
+  const p = j.progress;
+  if (!p) return "";
+  let t = " " + (p.done || 0) + "/" + (p.total || 0);
+  if (p.current_label) t += " · 当前：" + p.current_label;
+  if (p.failed) t += " · 失败 " + p.failed;
+  return t;
+}
+// 批量/日循环运行中：行内「分析」与「批量分析」按钮置灰防重复（DECISION-11，用既有 jobs 轮询）
+function updateAnalyzeBtns(busy) {
+  window.analysisBusy = busy;
+  document.querySelectorAll("button.js-analyze").forEach(b => {
+    b.disabled = busy;
+    b.title = busy ? "有分析任务进行中（排队执行），完成后再点" : "";
+  });
+  if (typeof recalcBatch === "function") recalcBatch();  // 批量按钮计数/置灰状态同步
+}
+function renderLastRun(lr) {
+  let el = document.getElementById("last-run");
+  if (!lr) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "last-run";
+    el.className = "muted";
+    el.style.cssText = "font-size:12px;margin:-6px 0 10px";
+    const bar = document.getElementById("jobs-bar");
+    bar.parentNode.insertBefore(el, bar.nextSibling);
+  }
+  const fp = JSON.stringify(lr);
+  if (el.dataset.fp === fp) return;  // 无变化不重建（失败清单 details 展开态不被打断）
+  el.dataset.fp = fp;
+  let html = "上次批量/日循环：" + escJobs(lr.name) + " · " + (lr.status === "done" ? "完成" : "失败")
+    + " · 成功 " + (lr.done || 0) + "/" + (lr.total || 0)
+    + (lr.failed ? " · 失败 " + lr.failed : "") + "（" + escJobs(lr.finished_at || "") + "）";
+  const fl = Array.isArray(lr.failures) ? lr.failures : [];
+  if (fl.length) {
+    html += '<details style="margin-top:2px"><summary style="cursor:pointer">失败清单（' + fl.length + '）</summary>'
+          + '<ul style="margin:4px 0;padding-left:18px">'
+          + fl.map(f => "<li>" + escJobs(f.name || f.symbol) + "：" + escJobs(f.reason || "") + "</li>").join("")
+          + "</ul></details>";
+  }
+  el.innerHTML = html;
+}
 async function pollJobs() {
   try {
     const res = await fetch("/jobs/status");
@@ -197,20 +249,37 @@ async function pollJobs() {
     if (bar) {
       if (s.running && s.running.length) {
         bar.style.display = "";
-        bar.textContent = "⏳ 后台进行中: " + s.running.map(j => j.name).join("、");
+        bar.textContent = "⏳ 后台任务: " + s.running.map(j =>
+          j.status === "queued"
+            ? j.name + "（排队中" + (j.queue_ahead ? "，前面还有 " + j.queue_ahead + " 个任务" : "，即将运行") + "）"
+            : j.name + progressText(j)
+        ).join("；");
       } else {
         bar.style.display = "none";
       }
     }
+    // 分析类任务（批量/单股/收盘日循环/精选）运行中置灰分析入口（L2C-1：日循环也逐只分析，
+    // 与其并发的行内分析会同股冲突，一并纳入置灰）
+    const busy = !!(s.running || []).some(j =>
+      j.name === "批量分析" || j.name === "收盘日循环" || j.name === "LLM精选"
+      || (j.name || "").startsWith("analyze:"));
+    if (busy !== analyzeBusy) { analyzeBusy = busy; updateAnalyzeBtns(busy); }
+    renderLastRun(s.last_run);
     const done = {};
     for (const j of s.recent_done || []) done[j.name + "@" + j.finished] = j;
     if (seenDone === null) { seenDone = done; return; }  // 首次载入只记录，不弹历史任务
     for (const [k, j] of Object.entries(done)) {
       if (seenDone[k]) continue;
       const ok = j.status !== "error";
-      // 失败不拼服务端原始异常（可能是堆栈/异常名），给人话，细节看服务日志
-      const text = ok ? "✅ 任务完成: " + j.name + (j.result ? " —— " + j.result : "")
-                      : "❌ 任务失败: " + j.name + " —— 详情见服务日志";
+      let text;
+      if (ok) {
+        text = "✅ 任务完成: " + j.name + (j.result ? " —— " + j.result : "");
+        const fl = (j.progress && j.progress.failures) || [];
+        if (fl.length) text += "。失败：" + fl.map(f => (f.name || f.symbol) + "（" + f.reason + "）").join("；");
+      } else {
+        // 失败原因人话分类（DECISION-12），不拼原始异常；服务端日志仍留全量堆栈
+        text = "❌ 任务失败: " + j.name + " —— " + (j.error_kind || "详见服务日志");
+      }
       whenIdle(() => showToast(text, ok));
     }
     seenDone = done;

@@ -4,11 +4,18 @@ from datetime import datetime, time as dtime
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from . import cache, trading_days
+from . import cache, jobs, trading_days
 from .config import get_settings
 from .db import dumps, get_db, set_setting, today
 
 log = logging.getLogger(__name__)
+
+# 收盘日循环的稳定任务名（DECISION-13）：定时 15:20 与手动「跑一轮」共用，同名互斥
+# 堵根因六缺口#6（原先定时直调 run_daily_cycle 完全绕过任务互斥，可与手动并发双跑）。
+DAILY_CYCLE_NAME = "收盘日循环"
+# 日循环资源声明：逐只 LLM 分析占 llm 池；尾部 evaluate_pending 对全部 pending 逐条
+# 拉 K 线（CB-3：K 线大户）+ 与抄底全市场扫描抢行情源（六缺口#5），故同时占 quote 池。
+DAILY_CYCLE_RESOURCES = ("llm", "quote")
 
 
 def is_trading_now() -> bool:
@@ -41,15 +48,33 @@ def warm_cache_job() -> None:
 
 
 def run_daily_cycle() -> dict:
-    """一轮完整收盘流程：全自选分析 → 决策处理 → 模拟盘结算 → 复盘评估。"""
+    """一轮完整收盘流程：全自选分析 → 决策处理 → 模拟盘结算 → 复盘评估。
+
+    DECISION-12：逐只进度经 jobs.report 上报（第几只/当前谁/失败清单），前端任务条
+    实时可见；不在任务线程中调用（直接调用/旧测试）时上报自动跳过。
+    """
     from . import analyzer
     from .paper import engine
     from .review import evaluator
 
     with get_db() as db:
-        symbols = [r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall()]
+        rows = db.execute("SELECT symbol, name FROM watchlist").fetchall()
+    names = {r["symbol"]: (r["name"] or r["symbol"]) for r in rows}
+    symbols = list(names)
     results = {"analyzed": 0, "errors": 0, "symbols": len(symbols)}
+    failures: list[dict] = []
+    jobs.report(total=len(symbols), done=0, failed=0, current_label="", failures=failures)
     for symbol in symbols:
+        label = names.get(symbol, symbol)
+        jobs.report(current_label=label)
+        # 同股互斥（L2C-1）：日循环逐只也登记，与批量/单股/精选/抄底评估双向防同股双跑；
+        # 被占用的股记"跳过"人话原因，不中断整轮。
+        if not jobs.try_acquire_symbol(symbol, "收盘日循环"):
+            results["errors"] += 1
+            failures.append({"symbol": symbol, "name": label,
+                             "reason": f"该股正由「{jobs.symbol_owner(symbol)}」分析，本轮跳过"})
+            jobs.report(done=results["analyzed"], failed=results["errors"], failures=failures)
+            continue
         try:
             record = analyzer.analyze(symbol)
             trade_id = engine.handle_decision(record)
@@ -60,6 +85,12 @@ def run_daily_cycle() -> dict:
         except Exception as e:
             log.exception("日循环分析失败 %s: %s", symbol, e)
             results["errors"] += 1
+            failures.append({"symbol": symbol, "name": label,
+                             "reason": jobs.classify_error(str(e))})
+        finally:
+            jobs.release_symbol(symbol, "收盘日循环")
+        jobs.report(done=results["analyzed"], failed=results["errors"], failures=failures)
+    jobs.report(current_label="模拟盘结算与复盘评估")
     results.update(engine.settle())
     results["evaluated"] = evaluator.evaluate_pending()
     from . import intraday
@@ -89,9 +120,16 @@ def run_daily_cycle() -> dict:
 
 
 def after_close_job() -> None:
+    """交易日 15:20 收盘日循环（DECISION-13）：改经 jobs.submit 走统一任务入口。
+
+    堵根因六缺口#6：原先直调 run_daily_cycle 完全绕过任务互斥，15:19 手动点的
+    全量可与定时轮并发双跑（重复 analyses + 重复结算）。现在定时与手动共用稳定名
+    DAILY_CYCLE_NAME 同名互斥（在跑则本轮跳过）；资源声明 llm+quote 与其他任务排队。
+    """
     if not trading_days.is_trade_date(today()):
         return
-    run_daily_cycle()
+    if jobs.submit(DAILY_CYCLE_NAME, run_daily_cycle, resources=DAILY_CYCLE_RESOURCES) is None:
+        log.info("定时收盘日循环：同名任务已在进行（多半手动触发过），本轮跳过")
 
 
 def intraday_plan_job() -> None:
@@ -144,17 +182,18 @@ def bottom_full_scan_job() -> None:
     """交易日 17:00：抄底观察名单全市场扫描（进池/流转/出池，约 3~6 分钟）。
 
     放在 15:20 日循环之后，避免与全自选 LLM 分析抢行情源与 LLM 配额。
-    走 jobs.submit 与页面手动扫描同名互斥，防止 16:58 的手动扫描还在跑时并发再来一轮。
+    走 jobs.submit 与页面手动扫描同名互斥，防止 16:58 的手动扫描还在跑时并发再来一轮；
+    声明 quote 池（DECISION-13：全清单逐只拉 K 线是行情大户，不占 LLM 池）。
     """
     if not trading_days.is_trade_date(today()):
         return
-    from . import bottom, jobs
+    from . import bottom
 
     def task():
         counts = bottom.full_scan()
         return f"定时全市场扫描完成：新入池 {counts['entered']}、状态流转 {counts['transitions']}、出池 {counts['exited']}"
 
-    if jobs.submit("抄底全市场扫描", task) is None:
+    if jobs.submit("抄底全市场扫描", task, resources=("quote",)) is None:
         log.info("定时抄底全市场扫描：上一轮仍在进行，本轮跳过")
 
 

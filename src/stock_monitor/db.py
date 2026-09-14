@@ -7,6 +7,7 @@
 - sim_trades         模拟成交/持仓
 - decision_outcomes  决策 T+N 结果跟踪
 - bottom_watchlist   抄底观察名单（粘性状态机：阴跌中/已现止跌/收复MA20/已出池）
+- job_runs           批量/日循环类任务的结果存档（进度+失败清单，页面晚开可补看；只记结果不用于恢复）
 """
 import json
 import sqlite3
@@ -118,6 +119,19 @@ CREATE TABLE IF NOT EXISTS bottom_watchlist (
     exit_reason TEXT,                      -- 仅 exited 非空：涨离击球区
     stats       TEXT,                      -- JSON：kline_stats + price/pct_change 展示字段
     updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,             -- 任务稳定名（如 批量分析 / 收盘日循环）
+    status      TEXT NOT NULL,             -- done / error
+    total       INTEGER NOT NULL DEFAULT 0,   -- 计划逐只数
+    done        INTEGER NOT NULL DEFAULT 0,   -- 成功数
+    failed      INTEGER NOT NULL DEFAULT 0,   -- 失败数（含同股跳过）
+    failures    TEXT,                      -- JSON [{symbol, name, reason}]（reason 为人话分类）
+    result      TEXT,                      -- 任务结果汇总文本
+    error_kind  TEXT,                      -- status=error 时的人话分类（DECISION-12）
+    started_at  TEXT,
+    finished_at TEXT
 );
 CREATE TABLE IF NOT EXISTS iteration_proposals (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,

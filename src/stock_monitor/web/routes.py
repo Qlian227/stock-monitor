@@ -102,11 +102,16 @@ def _tech_summary(ind: dict | None) -> tuple[str, str, str]:
 
 def _latest_analysis_map() -> dict[str, dict]:
     """各 symbol 最新一条分析（看板「最新决策」列与 /quotes 轮询共用同一查询，
-    保证 data-fp 指纹一致，局部上屏不误判）。"""
+    保证 data-fp 指纹一致，局部上屏不误判）。
+
+    strategy_version 供"今日已分析"判定剔除 mock（DECISION-1 口径；此前查询漏带该列，
+    mock 剔除判断形同虚设——本批 C1 默认勾选依赖该口径，一并修正）。
+    """
     with get_db() as db:
         return {
             r["symbol"]: dict(r) for r in db.execute(
-                """SELECT symbol, id, decision, confidence, holder_action, entry_trigger, created_at
+                """SELECT symbol, id, decision, confidence, holder_action, entry_trigger,
+                          created_at, strategy_version
                    FROM analyses a
                    WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY symbol)"""
             ).fetchall()
@@ -134,6 +139,11 @@ def _watchlist_rows() -> tuple[list[dict], bool]:
         row = {**w, **(ctx or {}), "latest_analysis": latest_map.get(w["symbol"])}
         row["tech"], row["tech_title"], row["tech_cls"] = _tech_summary(row.get("indicators"))
         row["row_cls"] = ROW_CLS[_row_group(row)]
+        # 批量分析默认勾选（DECISION-11）：今日未分析者优先 + 有真实持仓优先；
+        # 规则随页面一句话说明，用户可自行增减。mock 分析不算"今日已分析"（口径同 DECISION-1）。
+        la = row.get("latest_analysis")
+        row["analyzed_today"] = bool(la and la["created_at"] >= today() and la.get("strategy_version") != "mock")
+        row["batch_default"] = bool(row.get("cost_price") and row.get("quantity")) or not row["analyzed_today"]
         rows.append(row)
     if cold:
         _warm_async(cold)
@@ -461,6 +471,7 @@ def dashboard(request: Request, err: str | None = None, msg: str | None = None, 
         log.warning("市场概览失败: %s", e)
         overview = {"china": [], "overseas": [], "usdcny": None}
     rows, ctx_loading = _watchlist_rows()
+    settings = get_settings()
     return templates.TemplateResponse(
         request, "dashboard.html",
         {
@@ -471,6 +482,8 @@ def dashboard(request: Request, err: str | None = None, msg: str | None = None, 
             "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE,
             "t_events": intraday.today_events(), "t_event_label": intraday.EVENT_LABEL,
             "llm_ok": bool(analyzer.llm_config()["api_key"]),
+            # 批量分析成本估算常量（DECISION-11：「约 X~Y 元（估算）」，仅估算展示）
+            "cost_min": settings.llm_cost_est_min, "cost_max": settings.llm_cost_est_max,
         },
     )
 
@@ -563,34 +576,133 @@ def intraday_events():
     )
 
 
+def _run_batch(symbols: list[str], names: dict[str, str]) -> str:
+    """批量分析任务体（DECISION-11）：逐只复用单股分析逻辑（analyze + handle_decision
+    + trade_id 回写），buy 照常进模拟盘、avoid 照常平仓；单只失败记录人话原因不中断
+    整批；不夹带结算/复盘（与「跑一轮」全流程语义区分，评估由 15:20 日循环兜底）。
+
+    进度经 jobs.report 上报（DECISION-12）；同股防双跑：逐只先抢 jobs 同股互斥登记，
+    被单股分析占用的股记为「跳过」并给出原因，不中断。
+    """
+    done = 0
+    failures: list[dict] = []
+    jobs.report(total=len(symbols), done=0, failed=0, current_label="", failures=failures)
+    for sym in symbols:
+        label = names.get(sym, sym)
+        jobs.report(current_label=label)
+        if not jobs.try_acquire_symbol(sym, "批量分析"):
+            # L2C-3/L2C-5：跳过文案带实际占用者（可能是日循环/精选/单股），不再只说"单股分析"
+            failures.append({"symbol": sym, "name": label,
+                             "reason": f"该股正由「{jobs.symbol_owner(sym)}」分析，本轮跳过"})
+            jobs.report(done=done, failed=len(failures), failures=failures)
+            continue
+        try:
+            record = analyzer.analyze(sym)
+            trade_id = engine.handle_decision(record)
+            if trade_id:
+                with get_db() as db:
+                    db.execute("UPDATE analyses SET trade_id = ? WHERE id = ?", (trade_id, record["id"]))
+            done += 1
+        except Exception as e:
+            log.exception("批量分析失败 %s: %s", sym, e)
+            failures.append({"symbol": sym, "name": label, "reason": jobs.classify_error(str(e))})
+        finally:
+            jobs.release_symbol(sym, "批量分析")
+        jobs.report(done=done, failed=len(failures), failures=failures)
+    text = f"批量分析完成：成功 {done} · 失败 {len(failures)}"
+    if failures:
+        detail = "；".join(f"{f['name']}（{f['reason']}）" for f in failures[:5])
+        text += "。失败：" + detail + ("…" if len(failures) > 5 else "")
+    # L4C-8：防止误以为批量=闭环完成——完成汇报里明示本批边界与收盘全流程入口
+    text += "。本批不含结算复盘；收盘全流程用「跑一轮」或等 15:20 日循环"
+    return text
+
+
+@router.post("/analyze/batch")
+def analyze_batch(request: Request, symbols: list[str] = Form(...)):
+    """批量分析（DECISION-11）：勾选的 N 只提交为**一个**稳定名任务「批量分析」，
+    内部逐只跑（见 _run_batch），不是 N 个独立任务——进度/互斥对象都只有 1 个（CB-1）。
+
+    参数校验：去重去空后必须全部在自选股内；未配置 LLM Key 拒绝（批量要花真钱）。
+    重复提交不拒绝而是排队（DECISION-13：exclusive=False，走 llm 池排队 +
+    队列位次可见）；但已有同名批量在排队时再提交拒绝（L4C-5：第一个排队可以，
+    防连点把同一批堆成串行长队）。同股防双跑由 _run_batch 内的同股互斥登记兜底。
+    注意路由注册须在 /analyze/{symbol} 之前，否则 "batch" 会被路径参数吞掉。
+    """
+    syms: list[str] = []
+    seen: set[str] = set()
+    for s in symbols:
+        s = s.strip()
+        if s and s not in seen:
+            seen.add(s)
+            syms.append(s)
+    if not syms:
+        return _redirect("/", err="未勾选任何股票，已取消批量分析")
+    with get_db() as db:
+        known = {r["symbol"]: (r["name"] or r["symbol"])
+                 for r in db.execute("SELECT symbol, name FROM watchlist").fetchall()}
+    unknown = [s for s in syms if s not in known]
+    if unknown:
+        return _redirect("/", err=f"以下代码不在自选股中，已取消批量分析：{'、'.join(unknown)}")
+    if not analyzer.llm_config()["api_key"]:
+        return _redirect("/", err="未配置 LLM API Key，请到「设置」页填写后再批量分析")
+    est = get_settings()
+    cost = f"{len(syms) * est.llm_cost_est_min:.2f}~{len(syms) * est.llm_cost_est_max:.2f}"
+
+    def task():
+        return _run_batch(syms, known)
+
+    if jobs.count_queued("批量分析"):  # L4C-5：已有同名排队→拒绝，防连点堆积串行长队
+        return _redirect("/", err="已有批量任务排队中，请等它开跑")
+    jobs.submit("批量分析", task, resources=("llm",), exclusive=False)
+    return _redirect("/", msg=f"已提交批量分析 {len(syms)} 只（预估约 {cost} 元，估算；进度见顶部任务条）"
+                              "。本批不含结算复盘；收盘全流程用「跑一轮」或等 15:20 日循环")
+
+
 @router.post("/analyze/{symbol}")
 def analyze(symbol: str, request: Request):
-    """提交后台分析：立即返回，看板轮询进度，完成后顶部通知展示结果。"""
+    """提交后台分析：立即返回，看板轮询进度，完成后顶部通知展示结果。
+
+    资源声明 llm 池（DECISION-13）；同股防双跑（L2C-1）：除同名任务互斥外，与批量/
+    日循环/精选/抄底评估共享 jobs 同股互斥登记（被占时拒绝提交，任务体内再登记一次
+    兜住提交后窗口）。
+    """
     if jobs.find_running(f"analyze:{symbol}"):
         return _redirect("/", err=f"{symbol} 已在分析中，请稍候")
     symbol = symbol.strip()
+    if jobs.symbol_owner(symbol):
+        return _redirect("/", err=f"{symbol} 正由「{jobs.symbol_owner(symbol)}」分析，请稍候")
 
     def task():
-        record = analyzer.analyze(symbol)
-        trade_id = engine.handle_decision(record)
-        if trade_id:
-            with get_db() as db:
-                db.execute("UPDATE analyses SET trade_id = ? WHERE id = ?", (trade_id, record["id"]))
-        return f"{record['name']} {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
+        if not jobs.try_acquire_symbol(symbol, "单股分析"):
+            raise RuntimeError(f"同股分析冲突：{symbol} 正由「{jobs.symbol_owner(symbol)}」分析")
+        try:
+            record = analyzer.analyze(symbol)
+            trade_id = engine.handle_decision(record)
+            if trade_id:
+                with get_db() as db:
+                    db.execute("UPDATE analyses SET trade_id = ? WHERE id = ?", (trade_id, record["id"]))
+            return f"{record['name']} {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
+        finally:
+            jobs.release_symbol(symbol, "单股分析")
 
-    if jobs.submit(f"analyze:{symbol}", task) is None:
+    if jobs.submit(f"analyze:{symbol}", task, resources=("llm",)) is None:
         return _redirect("/", err=f"{symbol} 已在分析中，请稍候")
     return _redirect("/", msg=f"已提交 {symbol} 分析，正在后台运行（完成后顶部通知）")
 
 
 @router.post("/run/daily")
 def run_daily(request: Request):
-    """后台跑一轮收盘流程：全自选分析 → 结算 → 复盘。"""
-    from ..scheduler import run_daily_cycle
+    """后台跑一轮收盘流程：全自选分析 → 结算 → 复盘（全流程语义，与批量分析区分）。
 
-    if jobs.submit("全量分析→结算→复盘", run_daily_cycle) is None:
-        return _redirect("/", err="全量分析已在进行中")
-    return _redirect("/", msg="已提交全量分析，正在后台运行（完成后顶部通知）")
+    与 15:20 定时共用稳定名「收盘日循环」，同名互斥——定时与手动不再可能双跑
+    （DECISION-13 堵缺口#6）；资源声明 llm+quote（日循环尾部的批量评估是 K 线大户）。
+    """
+    from ..scheduler import DAILY_CYCLE_NAME, DAILY_CYCLE_RESOURCES, run_daily_cycle
+
+    if jobs.submit(DAILY_CYCLE_NAME, run_daily_cycle, resources=DAILY_CYCLE_RESOURCES) is None:
+        return _redirect("/", err="收盘日循环已在进行中（定时 15:20 或手动触发过）")
+    return _redirect("/", msg="已提交收盘日循环（分析→结算→复盘），正在后台运行（完成后顶部通知）")
 
 
 @router.get("/analyses", response_class=HTMLResponse)
@@ -809,7 +921,13 @@ def scan(request: Request, err: str | None = None, msg: str | None = None,
 def scan_analyze(request: Request, n: int = Form(5)):
     from ..scanner import analyze_top
 
-    if jobs.submit(f"LLM精选{n}只", lambda: analyze_top(n)) is None:
+    def task():
+        r = analyze_top(n)
+        return f"精选完成：成功 {r['analyzed']} · 失败 {r['errors']}"
+
+    # 稳定任务名（DECISION-13 堵缺口#4：原名内嵌 n，不同 n 即不同名可并发抢 LLM 配额）；
+    # 资源声明 llm 池
+    if jobs.submit("LLM精选", task, resources=("llm",)) is None:
         return _redirect(_page_back(request, "/scan"), err="精选任务已在进行中")
     return _redirect(_page_back(request, "/scan"), msg=f"已提交精选前 {n} 只，后台运行中（完成后顶部通知）")
 
@@ -1032,19 +1150,25 @@ def bottom_full_scan(request: Request):
         return (f"全市场扫描完成：清单 {r['universe']} 只、K线成功 {r['kline_ok']}（失败 {r['kline_failed']}），"
                 f"新入池 {r['entered']}、状态流转 {r['transitions']}、出池 {r['exited']}")
 
-    if jobs.submit("抄底全市场扫描", task) is None:
+    if jobs.submit("抄底全市场扫描", task, resources=("quote",)) is None:
         return _redirect(_bottom_back(request), err="全市场扫描已在进行中")
     return _redirect(_bottom_back(request), msg="已提交全市场扫描（约3-5分钟），完成后顶部通知")
 
 
 @router.post("/bottom/analyze/{symbol}")
 def bottom_analyze(symbol: str, request: Request):
-    """提交单股抄底评估：只出分析与建议，不进模拟盘（复盘页自动跟踪 T+5 验证）。"""
+    """提交单股抄底评估：只出分析与建议，不进模拟盘（复盘页自动跟踪 T+5 验证）。
+
+    同股防双跑（L2C-1）：除同名任务互斥外，与批量/日循环/精选/单股共享同股互斥登记。
+    """
     from .. import bottom as bottom_mod
 
     symbol = symbol.strip()
     if jobs.find_running(f"bottom-analyze:{symbol}"):
         return _redirect(_bottom_back(request), err=f"{symbol} 已在分析中，请稍候")
+    if jobs.symbol_owner(symbol):
+        return _redirect(_bottom_back(request),
+                         err=f"{symbol} 正由「{jobs.symbol_owner(symbol)}」分析，请稍候")
     if not analyzer.llm_config()["api_key"]:
         return _redirect(_bottom_back(request), err="未配置 LLM API Key，请到「设置」页填写")
     with get_db() as db:
@@ -1056,12 +1180,18 @@ def bottom_analyze(symbol: str, request: Request):
                          err=f"{row['name']} 已出池（{bottom_mod.EXIT_REASON}），不再提供抄底评估")
 
     def task():
-        # 用最新 K 线重算证据：页面缓存最长 1 小时，旧值会与实时【技术指标】段矛盾
-        ev = bottom_mod.analyze_evidence(symbol)
-        record = analyzer.analyze(symbol, strategy_version="bottom", extra_evidence=ev)
-        return f"{record['name']} 抄底评估: {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
+        # 同股互斥登记（L2C-1）：兜住路由检查之后的提交窗口
+        if not jobs.try_acquire_symbol(symbol, "抄底评估"):
+            raise RuntimeError(f"同股分析冲突：{symbol} 正由「{jobs.symbol_owner(symbol)}」分析")
+        try:
+            # 用最新 K 线重算证据：页面缓存最长 1 小时，旧值会与实时【技术指标】段矛盾
+            ev = bottom_mod.analyze_evidence(symbol)
+            record = analyzer.analyze(symbol, strategy_version="bottom", extra_evidence=ev)
+            return f"{record['name']} 抄底评估: {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
+        finally:
+            jobs.release_symbol(symbol, "抄底评估")
 
-    if jobs.submit(f"bottom-analyze:{symbol}", task) is None:
+    if jobs.submit(f"bottom-analyze:{symbol}", task, resources=("llm",)) is None:
         return _redirect(_bottom_back(request), err=f"{symbol} 已在分析中，请稍候")
     return _redirect(_bottom_back(request), msg=f"已提交 {symbol} 抄底评估，正在后台运行（完成后顶部通知）")
 
