@@ -324,12 +324,22 @@ _ROW_DEFAULTS = {"price": None, "pct_change": 0.0, "drop_5d": 0.0, "drop_20d": 0
                  "zt_20d": 0, "vol_note": "—"}
 
 
-def watch_rows() -> list[dict]:
-    """页面渲染行：在池成员按 状态优先级 + 20日跌幅（最深在前）排序，stats JSON 摊平。"""
+def watch_rows(statuses: list[str] | None = None) -> list[dict]:
+    """页面渲染行：stats JSON 摊平，按 状态优先级 + 20日跌幅（最深在前）排序。
+
+    statuses=None（默认）返回全部在池成员（status != 'exited'）；也可传白名单状态子集
+    （DECISION-7 分组懒加载 /bottom/group 用，含 'exited' 查已出池留档）。
+    """
+    if statuses:
+        sql = f"SELECT symbol, name, status, industry, first_seen, last_seen, stats \
+                FROM bottom_watchlist WHERE status IN ({','.join('?' * len(statuses))})"
+        params = tuple(statuses)
+    else:
+        sql = "SELECT symbol, name, status, industry, first_seen, last_seen, stats \
+               FROM bottom_watchlist WHERE status != 'exited'"
+        params = ()
     with get_db() as db:
-        rows = [dict(r) for r in db.execute(
-            """SELECT symbol, name, status, industry, first_seen, last_seen, stats
-               FROM bottom_watchlist WHERE status != 'exited'""").fetchall()]
+        rows = [dict(r) for r in db.execute(sql, params).fetchall()]
     out = []
     for r in rows:
         st = loads(r.pop("stats")) or {}

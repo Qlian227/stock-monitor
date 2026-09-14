@@ -67,7 +67,8 @@ class TestDashboardRender:
                                  "holder_action": "", "entry_trigger": "站稳MA20",
                                  "created_at": "2026-09-11 15:20:00"}},
         ])
-        assert "触发：" not in html  # 仅 buy 决策显示买入触发
+        assert "触发：" not in html.split("<script>")[0]  # 仅 buy 决策显示买入触发（页面标记部分；
+        # <script> 里的 decCellHTML 含同款文案常量供局部上屏复用，排除——同 test_intraday tbar 断言先例）
 
     def test_halted_mark(self):
         html = self._render([
@@ -109,7 +110,8 @@ class TestWatchlistRows:
                    VALUES ('600519', '贵州茅台', 'avoid', 0.72, '[]', '[]', 's', 'v1', '{}', 'exit', '', '2026-09-11 15:20:00')""",
             )
         monkeypatch.setattr(routes, "_ctx", lambda symbol: {"symbol": symbol, "spot": None, "indicators": None})
-        rows = routes._watchlist_rows()
+        monkeypatch.setattr(routes, "_warm_async", lambda symbols: None)  # 不起后台线程
+        rows, _ = routes._watchlist_rows()
         la = rows[0]["latest_analysis"]
         assert la["holder_action"] == "exit" and la["entry_trigger"] == ""
 

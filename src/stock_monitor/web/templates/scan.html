@@ -2,6 +2,12 @@
 {% block title %}市场扫描{% endblock %}
 {% block body %}
 
+<style>
+  /* 折叠卡（DECISION-8）：观望/回避池与「靠不靠谱」默认收起只显标题+计数摘要 */
+  details.fold > summary { cursor: pointer; font-size: 16px; font-weight: 600; margin: 2px 0 6px; }
+  details.fold > summary .muted { font-weight: 400; font-size: 12px; }
+</style>
+
 <div class="card">
   <div class="strip">
     {% for i in overview.china %}
@@ -15,19 +21,43 @@
   </div>
 </div>
 
+<div class="card" id="board-explorer">
+  <h2>板块查询 <span class="muted" style="font-weight:400;font-size:12px">（全部行业/概念板块，任意板块可查——不限当日强势；成份股按当日涨跌排序，默认前 30 只，可展开）</span></h2>
+  <select id="board-pick" style="min-width:240px;max-width:100%">
+    <option value="">— 选择板块（共 {{ board_options|length }} 个）—</option>
+    {% for b in board_options %}
+    <option value="{{ b.code }}">{{ b.name }}{% if b.pct_change is number %}（{{ '%+.2f'|format(b.pct_change) }}%）{% endif %}</option>
+    {% endfor %}
+  </select>
+  <span id="board-status" class="muted"></span>
+  <div id="board-view" style="margin-top:10px">
+    <div class="table-wrap">
+    <table class="dense m-cardize" id="board-table" style="display:none">
+      <tr><th>代码</th><th>名称</th><th>现价</th><th>今日</th><th>主力净流入</th><th>操作</th></tr>
+      <tbody id="board-body"></tbody>
+    </table>
+    </div>
+    <p style="margin:8px 0 0"><button class="btn" id="board-more" style="display:none"></button></p>
+  </div>
+</div>
+
 <div class="card">
-  <h2>今日强势板块 Top 8 <span class="muted" style="font-weight:400;font-size:12px">（行业+概念，资金聚焦方向）</span></h2>
+  <h2>今日强势板块 Top 8 <span class="muted" style="font-weight:400;font-size:12px">（行业+概念，资金聚焦方向；点板块名可查成份股）</span></h2>
   <div class="strip">
     {% for b in top_boards %}
-      <span>{{ b.name }} <span class="{{ 'up' if b.pct_change > 0 else 'down' if b.pct_change < 0 else 'muted' }}">{{ '%+.2f'|format(b.pct_change) }}%</span>
+      <span><a href="#" onclick="pickBoard('{{ b.code }}');return false" title="点开查看该板块成份股表现">{{ b.name }}</a> <span class="{{ 'up' if b.pct_change > 0 else 'down' if b.pct_change < 0 else 'muted' }}">{{ '%+.2f'|format(b.pct_change) }}%</span>
         <span class="muted">{{ b.up_count }}涨/{{ b.down_count }}跌</span></span>
     {% else %}<span class="muted">加载中</span>{% endfor %}
   </div>
 </div>
 
 {% if stats_rows and stats_rows[0].n_analyses %}
-<div class="card">
-  <h2>这套方法靠不靠谱？（模拟盘实测数据）</h2>
+{# 「这套方法靠不靠谱」默认折叠（DECISION-8）：不占首屏黄金位，标题带关键数字摘要 #}
+<details class="card fold">
+  <summary>这套方法靠不靠谱？（模拟盘实测数据）
+    {% set s0 = stats_rows[0] %}
+    <span class="muted">策略 {{ s0.strategy_version }}：buy 命中率 {{ '%.0f'|format(s0.hit_rate_t5) ~ '%' if s0.hit_rate_t5 is not none else '暂无' }}（样本 {{ s0.buy_with_t5 }} 次）· 点开看全部策略成绩单</span>
+  </summary>
   <div class="strip">
     {% for s in stats_rows %}
       <span>策略 {{ s.strategy_version }}：buy 决策 T+5 上涨命中率
@@ -39,7 +69,7 @@
     {% endfor %}
   </div>
   <p class="muted" style="margin-bottom:0">样本会随每个交易日自动积累（见「复盘」页）。样本小于 20 次时仅供参考。</p>
-</div>
+</details>
 {% endif %}
 
 <div class="card">
@@ -48,9 +78,29 @@
   </h2>
   <p class="muted" style="margin-top:0">
     分层结论 = 规则粗筛（零成本）+ LLM 精选确认。「适合买候选」按三种风格分档（题材动量/白马趋势/超跌反弹，各档不同门槛与策略模板），
-    <b>候选 ≠ 适合买</b>——是否可买以 LLM 精选结论为准，且每条结论都被模拟盘跟踪验证（上方命中率是历史成绩单）。
+    <b>候选 ≠ 适合买</b>——是否可买以 LLM 精选结论为准，且每条结论都被模拟盘跟踪验证（折叠卡「靠不靠谱」是历史成绩单）。
   </p>
-  <form method="post" action="/scan/analyze" style="margin-bottom:10px">
+  {# 候选排序（DECISION-8）：与抄底页同一套服务端 query 参数/白名单（A3 复用），下拉+表头双控件 #}
+  <form method="get" action="/scan" class="sort-bar">
+    <label>候选排序：
+      <select name="sort" onchange="this.form.submit()">
+        <option value="" {% if not sort_key %}selected{% endif %}>默认（按风格命中强度）</option>
+        <option value="pct_change" {% if sort_key == 'pct_change' %}selected{% endif %}>今日涨跌幅</option>
+        <option value="price" {% if sort_key == 'price' %}selected{% endif %}>现价</option>
+      </select>
+    </label>
+    {% if sort_key %}
+    <label>方向：
+      <select name="dir" onchange="this.form.submit()">
+        <option value="asc" {% if sort_dir == 'asc' %}selected{% endif %}>{{ dir_labels[0] }}</option>
+        <option value="desc" {% if sort_dir == 'desc' %}selected{% endif %}>{{ dir_labels[1] }}</option>
+      </select>
+    </label>
+    <a class="muted" href="/scan">恢复默认排序</a>
+    {% endif %}
+    <noscript><button class="btn" type="submit">应用排序</button></noscript>
+  </form>
+  <form method="post" action="/scan/analyze{% if scan_qs %}?{{ scan_qs }}{% endif %}" style="margin:10px 0">
     <button class="btn btn-primary" type="submit" name="n" value="5">LLM 精选 5 只（三风格轮转）</button>
     <button class="btn" type="submit" name="n" value="10">精选 10 只（约 6 分钟）</button>
     <span class="muted">各用各的风格策略模板 · buy 信号按建议仓位进模拟盘（受单票/板块/总仓位约束）</span>
@@ -61,18 +111,18 @@
     <span class="muted" style="font-weight:400;font-size:12px">（{{ st.rule }} · 命中 {{ st.candidates|length }} 只 · 策略模板 {{ st.strategy }}.md）</span>
   </h3>
   <div class="table-wrap">
-  <table>
-    <tr><th>代码</th><th>名称</th><th>现价</th><th>今日</th><th>入选信号（证据链）</th><th>分析结论</th></tr>
+  <table class="m-cardize">
+    <tr><th>代码</th><th>名称</th><th><a class="th-sort" href="{{ th_links['price'].href }}">现价{{ th_links['price'].mark }}</a></th><th><a class="th-sort" href="{{ th_links['pct_change'].href }}">今日{{ th_links['pct_change'].mark }}</a></th><th>入选信号（证据链）</th><th>分析结论</th></tr>
     {% for c in st.candidates %}
     <tr>
-      <td>{{ c.symbol }}</td>
-      <td>{{ c.name }}</td>
-      <td><b>{{ c.price }}</b></td>
-      <td class="{{ 'up' if c.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(c.pct_change) }}%</td>
-      <td style="white-space:normal" class="muted">
+      <td data-label="代码">{{ c.symbol }}</td>
+      <td data-label="名称">{{ c.name }}</td>
+      <td data-label="现价"><b>{{ c.price }}</b></td>
+      <td data-label="今日" class="{{ 'up' if c.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(c.pct_change) }}%</td>
+      <td data-label="入选信号" style="white-space:normal" class="muted">
         {% for reason in c.reasons %}{{ reason }}{% if not loop.last %}；{% endif %}{% endfor %}
       </td>
-      <td>
+      <td data-label="分析结论">
         {% for r in today_results if r.symbol == c.symbol %}
           <a href="/analysis/{{ r.id }}" style="text-decoration:none">
             <span class="badge {{ r.decision }}">{{ badge[r.decision] }} {{ '%.0f'|format((r.confidence or 0) * 100) }}%</span>
@@ -92,59 +142,63 @@
   {% endfor %}
 </div>
 
-<div class="card">
-  <h2>观望池 <span class="muted" style="font-weight:400;font-size:12px">（活跃有资金但未达任何风格门槛）</span></h2>
+{% if scan.watch_pool %}
+<details class="card fold">
+  <summary>观望池（{{ scan.watch_pool|length }} 只）<span class="muted"> 活跃有资金但未达任何风格门槛 · 点开查看</span></summary>
   <div class="table-wrap">
-  <table>
+  <table class="m-cardize">
     <tr><th>代码</th><th>名称</th><th>现价</th><th>今日</th><th>观望原因</th></tr>
     {% for c in scan.watch_pool %}
     <tr>
-      <td>{{ c.symbol }}</td>
-      <td>{{ c.name }}</td>
-      <td><b>{{ c.price }}</b></td>
-      <td class="{{ 'up' if c.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(c.pct_change) }}%</td>
-      <td style="white-space:normal" class="muted">
+      <td data-label="代码">{{ c.symbol }}</td>
+      <td data-label="名称">{{ c.name }}</td>
+      <td data-label="现价"><b>{{ c.price }}</b></td>
+      <td data-label="今日" class="{{ 'up' if c.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(c.pct_change) }}%</td>
+      <td data-label="观望原因" style="white-space:normal" class="muted">
         {% for reason in c.reasons %}{{ reason }}{% if not loop.last %}；{% endif %}{% endfor %}
       </td>
     </tr>
-    {% else %}<tr><td colspan="5" class="muted">无</td></tr>{% endfor %}
+    {% endfor %}
   </table>
   </div>
-</div>
+</details>
+{% endif %}
 
-<div class="card">
-  <h2>回避池 <span class="muted" style="font-weight:400;font-size:12px">（硬伤信号，证据链说话）</span></h2>
+{% if scan.avoid_pool %}
+<details class="card fold">
+  <summary>回避池（{{ scan.avoid_pool|length }} 只）<span class="muted"> 硬伤信号，证据链说话 · 点开查看</span></summary>
   <div class="table-wrap">
-  <table>
+  <table class="m-cardize">
     <tr><th>代码</th><th>名称</th><th>现价</th><th>今日</th><th>回避原因</th></tr>
     {% for c in scan.avoid_pool %}
     <tr>
-      <td>{{ c.symbol }}</td>
-      <td>{{ c.name }}</td>
-      <td><b>{{ c.price }}</b></td>
-      <td class="{{ 'up' if c.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(c.pct_change) }}%</td>
-      <td style="white-space:normal" class="muted">
+      <td data-label="代码">{{ c.symbol }}</td>
+      <td data-label="名称">{{ c.name }}</td>
+      <td data-label="现价"><b>{{ c.price }}</b></td>
+      <td data-label="今日" class="{{ 'up' if c.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(c.pct_change) }}%</td>
+      <td data-label="回避原因" style="white-space:normal" class="muted">
         {% for reason in c.reasons %}{{ reason }}{% if not loop.last %}；{% endif %}{% endfor %}
       </td>
     </tr>
-    {% else %}<tr><td colspan="5" class="muted">无</td></tr>{% endfor %}
+    {% endfor %}
   </table>
   </div>
-</div>
+</details>
+{% endif %}
 
 {% if today_results %}
 <div class="card">
   <h2>今日分析记录（含精选产出）</h2>
   <div class="table-wrap">
-  <table>
+  <table class="m-cardize">
     <tr><th>时间</th><th>代码</th><th>名称</th><th>决策</th><th>置信度</th><th>核心理由</th><th></th></tr>
     {% for r in today_results %}
     <tr>
-      <td class="muted">{{ r.created_at[:16] }}</td>
-      <td>{{ r.symbol }}</td><td>{{ r.name }}</td>
-      <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
-      <td>{{ '%.0f'|format((r.confidence or 0) * 100) }}%</td>
-      <td class="muted" style="white-space:normal">
+      <td data-label="时间" class="muted">{{ r.created_at[:16] }}</td>
+      <td data-label="代码">{{ r.symbol }}</td><td data-label="名称">{{ r.name }}</td>
+      <td data-label="决策"><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
+      <td data-label="置信度">{{ '%.0f'|format((r.confidence or 0) * 100) }}%</td>
+      <td data-label="核心理由" class="muted" style="white-space:normal">
         {% for reason in r.reasons %}· {{ reason }}{% if not loop.last %}；{% endif %}{% endfor %}
       </td>
       <td><a href="/analysis/{{ r.id }}">详情</a></td>
@@ -154,4 +208,63 @@
   </div>
 </div>
 {% endif %}
+
+<script>
+// —— 板块查询（DECISION-8 全量板块选择器）：任意板块可查，成份股经 /board/{code}
+//（TTL 缓存、行情源故障给人话错误）拉取后前端渲染；默认前 30 只，可展开全部。
+const MORE_N = 30;
+const WL_SET = new Set({{ watch_symbols | tojson }});  // 已自选集合（L4B-3）：成份股行内标注
+const bpick = document.getElementById("board-pick");
+const escHTML = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const clsOf = v => (v === null || v === undefined) ? "muted" : v > 0 ? "up" : v < 0 ? "down" : "muted";
+const fmtPct = v => (v === null || v === undefined) ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(2) + "%";
+const fmtNet = v => {
+  if (v === null || v === undefined) return "—";
+  const a = Math.abs(v);
+  return (v < 0 ? "-" : "") + (a >= 1e8 ? (a / 1e8).toFixed(2) + "亿" : a >= 1e4 ? (a / 1e4).toFixed(0) + "万" : a.toFixed(0));
+};
+async function loadBoard(code) {
+  const status = document.getElementById("board-status");
+  const table = document.getElementById("board-table");
+  const body = document.getElementById("board-body");
+  const moreBtn = document.getElementById("board-more");
+  if (!code) { table.style.display = "none"; moreBtn.style.display = "none"; body.innerHTML = ""; status.textContent = ""; return; }
+  status.textContent = "加载中…";
+  try {
+    const d = await (await fetch("/board/" + encodeURIComponent(code))).json();
+    if (!d.ok) { status.textContent = d.error || "加载失败"; return; }
+    body.innerHTML = d.rows.map((r, i) =>
+      `<tr${i >= MORE_N ? ' class="bd-more" hidden' : ''}>`
+      + `<td data-label="代码" class="mono">${escHTML(r.symbol)}</td>`
+      + `<td data-label="名称">${escHTML(r.name)}</td>`
+      + `<td data-label="现价"><b>${r.price === null || r.price === undefined ? "—" : Number(r.price).toFixed(2)}</b></td>`
+      + `<td data-label="今日" class="${clsOf(r.pct_change)}">${fmtPct(r.pct_change)}</td>`
+      + `<td data-label="主力净流入" class="${clsOf(r.main_net)}">${fmtNet(r.main_net)}</td>`
+      + `<td data-label="操作">${WL_SET.has(escHTML(r.symbol))
+          ? '<span class="muted">已自选</span>'
+          : `<form class="inline" method="post" action="/watchlist/add"><input type="hidden" name="symbol" value="${escHTML(r.symbol)}"><button class="btn" type="submit" style="padding:2px 8px;font-size:11px">加自选</button></form>`}</td></tr>`).join("");
+    table.style.display = "";
+    const hidden = d.rows.length - MORE_N;
+    if (hidden > 0) {
+      moreBtn.style.display = "";
+      moreBtn.textContent = `展开全部（还有 ${hidden} 只）`;
+      moreBtn.onclick = () => {
+        document.querySelectorAll("#board-body .bd-more").forEach(el => { el.hidden = false; });
+        moreBtn.style.display = "none";
+      };
+    } else {
+      moreBtn.style.display = "none";
+    }
+    status.textContent = `共 ${d.rows.length} 只（按当日涨跌排序，停牌无价股不含）`;
+  } catch (e) {
+    status.textContent = "加载失败（行情源异常），请稍后再试";
+  }
+}
+bpick.addEventListener("change", () => loadBoard(bpick.value));
+function pickBoard(code) {
+  bpick.value = code;
+  loadBoard(code);
+  document.getElementById("board-explorer").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+</script>
 {% endblock %}

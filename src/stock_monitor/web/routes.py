@@ -1,14 +1,16 @@
 """Web 路由：看板 / 扫描 / 决策 / 模拟盘 / 复盘 / 设置。"""
 import logging
+import re
+import threading
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from .. import analyzer, cache, intraday, jobs
 from ..config import get_settings
 from ..datasource import em, market
-from ..db import get_db, set_setting
+from ..db import get_db, get_setting, loads, set_setting, today
 from ..paper import engine
 from ..review import evaluator, stats
 
@@ -39,50 +41,431 @@ def _ctx(symbol: str) -> dict:
     return cache.cached(f"ctx:{symbol}", ttl, lambda: market.stock_context(symbol))
 
 
-def _watchlist_rows() -> list[dict]:
-    from concurrent.futures import ThreadPoolExecutor
+# —— A2 自选股行序（DECISION-6）：有真实持仓 > 今日已有新决策 > 今日异动 > 其他。
+# 「今日异动」定义写死（可解释，不搞隐藏口径）：|今日涨跌幅| ≥ 3% 或 量比 ≥ 2。
+ACTIVE_PCT = 3.0
+ACTIVE_VOLUME_RATIO = 2.0
+ROW_CLS = {0: "row-holding", 1: "row-today", 2: "row-active", 3: "row-other"}
 
+
+def _row_group(row: dict) -> int:
+    """行序分组键（0 最高）。组内次序由既有 added_at DESC 顺序经稳定排序保留。"""
+    if row.get("cost_price") and row.get("quantity"):
+        return 0
+    la = row.get("latest_analysis")
+    if la and la["created_at"] >= today() and la.get("strategy_version") != "mock":
+        return 1
+    spot, ind = row.get("spot") or {}, row.get("indicators") or {}
+    pct, vr = spot.get("pct_change"), ind.get("volume_ratio")
+    if (pct is not None and abs(pct) >= ACTIVE_PCT) or (vr is not None and vr >= ACTIVE_VOLUME_RATIO):
+        return 2
+    return 3
+
+
+def _tech_summary(ind: dict | None) -> tuple[str, str, str]:
+    """技术面一句话结论（DECISION-6，替代 5日/均线/MACD/RSI/量比 五列裸数字）。
+
+    规则：均线多头且（MACD 金叉或红柱）=转强；空头且（死叉或绿柱）=转弱；其余=震荡。
+    结论格式如「转强 · 金叉 · RSI38」；原始数值进 title 提示。指标缺失 =（"—", "", "muted"）。
+    单点指标快照算不出价格-指标背离，不做「背离」承诺（TA-6）。
+    """
+    if not ind:
+        return "—", "", "muted"
+    bull = bool(ind.get("ma_bullish"))
+    cross = ind.get("macd_cross")
+    hist = ind.get("macd_hist")
+    if bull and (cross == "golden" or (hist is not None and hist > 0)):
+        trend, cls = "转强", "up"
+    elif not bull and (cross == "dead" or (hist is not None and hist < 0)):
+        trend, cls = "转弱", "down"
+    else:
+        trend, cls = "震荡", "muted"
+    parts = [trend]
+    if cross == "golden":
+        parts.append("金叉")
+    elif cross == "dead":
+        parts.append("死叉")
+    if ind.get("rsi14") is not None:
+        parts.append(f"RSI{round(ind['rsi14'])}")
+
+    def _fmt(v, suffix=""):
+        return "—" if v is None else f"{v}{suffix}"
+
+    def _fmt_signed(v, suffix=""):
+        return "—" if v is None else f"{v:+}{suffix}"
+
+    title = (f"5日 {_fmt_signed(ind.get('pct_change_5d'), '%')} · 均线{'多头' if bull else '空头'}"
+             f" · MACD柱 {_fmt(ind.get('macd_hist'))} · RSI14 {_fmt(ind.get('rsi14'))}"
+             f" · 量比 {_fmt(ind.get('volume_ratio'))}")
+    return " · ".join(parts), title, cls
+
+
+def _latest_analysis_map() -> dict[str, dict]:
+    """各 symbol 最新一条分析（看板「最新决策」列与 /quotes 轮询共用同一查询，
+    保证 data-fp 指纹一致，局部上屏不误判）。"""
     with get_db() as db:
-        watch = [dict(r) for r in db.execute("SELECT * FROM watchlist ORDER BY added_at DESC").fetchall()]
-        latest_map = {
+        return {
             r["symbol"]: dict(r) for r in db.execute(
                 """SELECT symbol, id, decision, confidence, holder_action, entry_trigger, created_at
                    FROM analyses a
                    WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY symbol)"""
             ).fetchall()
         }
-    # 个股上下文互相独立，并行抓取（冷缓存时串行会明显变慢）
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        ctxs = list(pool.map(lambda w: _ctx(w["symbol"]), watch))
-    rows = []
-    for w, ctx in zip(watch, ctxs):
-        row = {**w, **ctx, "latest_analysis": latest_map.get(w["symbol"])}
+
+
+def _watchlist_rows() -> tuple[list[dict], bool]:
+    """看板自选股行，返回 (rows, ctx_loading)。
+
+    行序（DECISION-6）：有真实持仓 > 今日已有新决策 > 今日异动 > 其他（异动定义见
+    ACTIVE_PCT/ACTIVE_VOLUME_RATIO 注释）；组内保持添加时间倒序。
+    冷启动（DECISION-10）：不阻塞等待行情——只取缓存中已就绪的上下文（cache.peek），
+    未命中的行先出骨架（spot/indicators 为 None，页面显示「行情加载中…」），同时后台
+    线程预热，由 5 秒行情轮询与一次性局部表格刷新接上。单股上下文失败已由 stock_context
+    内部逐项降级，这里不再二次包装。
+    """
+    with get_db() as db:
+        watch = [dict(r) for r in db.execute("SELECT * FROM watchlist ORDER BY added_at DESC").fetchall()]
+    latest_map = _latest_analysis_map()
+    rows, cold = [], []
+    for w in watch:
+        ctx = cache.peek(f"ctx:{w['symbol']}")
+        if ctx is None:
+            cold.append(w["symbol"])
+        row = {**w, **(ctx or {}), "latest_analysis": latest_map.get(w["symbol"])}
+        row["tech"], row["tech_title"], row["tech_cls"] = _tech_summary(row.get("indicators"))
+        row["row_cls"] = ROW_CLS[_row_group(row)]
         rows.append(row)
-    return rows
+    if cold:
+        _warm_async(cold)
+    rows.sort(key=_row_group)  # 稳定排序：组内保持 added_at DESC
+    return rows, bool(cold)
+
+
+# —— A6 冷启动预热（DECISION-10）：启动（lifespan）与调度器 warm 任务共用的入口；
+# 请求路径上的骨架兜底也走 _warm_async（同一时刻仅一个预热线程，防并发页面重复拉行情）。
+_warm_lock = threading.Lock()
+_warm_active = False
+
+
+def warm_dashboard_cache(symbols: list[str] | None = None) -> dict:
+    """逐只重建自选股上下文缓存（先失效再重建 =「过期前主动预热」），并顺带热市场概览。
+
+    单只失败计数降级不中断（容错）；返回成功/失败计数供测试与日志。
+    """
+    if symbols is None:
+        with get_db() as db:
+            symbols = [r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall()]
+    ok = fail = 0
+    for s in symbols:
+        try:
+            cache.invalidate(f"ctx:{s}")
+            _ctx(s)
+            ok += 1
+        except Exception as e:
+            fail += 1
+            log.warning("预热 %s 失败: %s", s, e)
+    try:
+        market.market_overview()  # 指数条与 ctx 共享子缓存，一并焐热
+    except Exception as e:
+        log.warning("预热市场概览失败: %s", e)
+    log.info("自选股上下文预热完成：%d 成功 / %d 失败", ok, fail)
+    return {"ok": ok, "fail": fail, "total": len(symbols)}
+
+
+def _warm_async(symbols: list[str] | None = None) -> None:
+    """后台线程预热（不阻塞页面响应）；同一时刻仅一个预热线程。
+
+    服务启动（main.lifespan）、调度器 warm 任务与请求路径骨架兜底共用本入口，
+    symbols=None 表示预热全部自选。
+    """
+    global _warm_active
+    with _warm_lock:
+        if _warm_active:
+            return
+        _warm_active = True
+
+    def _run():
+        global _warm_active
+        try:
+            warm_dashboard_cache(symbols)
+        finally:
+            with _warm_lock:
+                _warm_active = False
+
+    threading.Thread(target=_run, daemon=True, name="ctx-warm").start()
+
+
+def _today_brief(now_dt=None) -> dict:
+    """A1 今日要点区聚合（DECISION-5）：看板顶部只放今日真事，旧时间戳不冒充今日。
+
+    - 日循环状态三态读 settings 键 daily_cycle_at（scheduler.run_daily_cycle 完成时写入）：
+      今日已跑 / 今日未跑（含 15:20 自动执行提示）/ 暂无执行记录（不显示误导性的"未知"）。
+    - 盘前态（L4B-1：工作日 now<09:25 即按盘前渲染，不依赖日历当日确认——is_trade_date
+      要等 09:15 集合竞价才有当日数据，8:50 打开不能落成"今日未跑"警报）：昨日决策摘要
+      （持仓股逐只列决策+结论）与做T计划 09:25 生成；不显示"今日新决策/结算"等盘前
+      不存在的内容（N-1 教训）。
+    - 非交易日态（L4B-4）：日历确认非交易日且已出盘前窗口（周末全天/节假日 09:25 后）
+      → cycle 显示"今日非交易日"，不出"未跑"警报、不渲染"可点分析"邀请。
+    - 逐项容错：任何单项查询失败置空并记日志，不阻断整个区块。
+    """
+    from datetime import datetime, time as dtime
+
+    from .. import trading_days
+
+    now_dt = now_dt or datetime.now()
+    tday = today()
+    brief: dict = {
+        "today": tday, "premarket": False, "calendar_confirmed": False, "non_trading": False,
+        "cycle": None, "settle_text": None,
+        "n_today": 0, "n_buy": 0, "buys": [], "threshold": None,
+        "empty_note": None, "yesterday": None, "tplan_note": "今日做T计划将于 09:25 自动生成（持仓股）",
+    }
+    confirmed = False
+    try:
+        confirmed = bool(trading_days.is_trade_date(tday))
+    except Exception as e:
+        log.warning("今日要点·交易日判定失败: %s", e)
+    brief["calendar_confirmed"] = confirmed
+    brief["premarket"] = now_dt.weekday() < 5 and now_dt.time() < dtime(9, 25)
+    brief["non_trading"] = not confirmed and not brief["premarket"]
+    if brief["premarket"]:
+        if confirmed:
+            brief["tplan_note"] = "今日做T计划将于 09:25 自动生成（持仓股）"
+        else:
+            brief["tplan_note"] = "今日做T计划将于 09:25 自动生成（持仓股；今日是否交易日以日历确认为准）"
+        # 昨日决策摘要：最近一个有分析记录的交易日（不含 mock，口径同 DECISION-1）；
+        # 持仓股逐只列决策+一句话结论（L4B-1：纯计数看不出"我的票昨天怎么说"）
+        try:
+            with get_db() as db:
+                row = db.execute(
+                    """SELECT MAX(substr(created_at, 1, 10)) AS d FROM analyses
+                       WHERE strategy_version != 'mock' AND substr(created_at, 1, 10) < ?""",
+                    (tday,)).fetchone()
+                day_rows = []
+                holding_syms: set[str] = set()
+                if row and row["d"]:
+                    day_rows = [dict(r) for r in db.execute(
+                        """SELECT id, symbol, name, decision, confidence, summary, created_at
+                           FROM analyses
+                           WHERE strategy_version != 'mock' AND substr(created_at, 1, 10) = ?
+                           ORDER BY id""", (row["d"],)).fetchall()]
+                    holding_syms = {r["symbol"] for r in db.execute(
+                        """SELECT symbol FROM watchlist
+                           WHERE cost_price IS NOT NULL AND quantity IS NOT NULL""").fetchall()}
+            if day_rows:
+                latest: dict[str, dict] = {}
+                for r in day_rows:  # id 升序遍历，同股留最新一条
+                    latest[r["symbol"]] = r
+                holdings = []
+                for r in latest.values():
+                    if r["symbol"] not in holding_syms:
+                        continue
+                    r = dict(r)
+                    text = r["summary"] or ""
+                    r["summary"] = text[:60] + ("…" if len(text) > 60 else "")
+                    holdings.append(r)
+                holdings.sort(key=lambda r: r["symbol"])
+                brief["yesterday"] = {
+                    "date": day_rows[0]["created_at"][:10], "n": len(day_rows),
+                    "buys": sum(1 for r in day_rows if r["decision"] == "buy"),
+                    "holdings": holdings,
+                }
+        except Exception as e:
+            log.warning("今日要点·昨日摘要查询失败: %s", e)
+    # 日循环状态三态（今天 15:20 定时与手动「跑一轮」共用写键，读侧只认当日记录）
+    try:
+        raw = get_setting("daily_cycle_at")
+        data = loads(raw) if raw else None
+        if data and data.get("date") == tday:
+            brief["cycle"] = {"state": "run", **data}
+            parts = []
+            if data.get("settle_filled"):
+                parts.append(f"成交待买 {data['settle_filled']}")
+            if data.get("settle_closed"):
+                parts.append(f"平仓 {data['settle_closed']}")
+            if data.get("settle_skipped"):
+                parts.append(f"顺延 {data['settle_skipped']}")
+            brief["settle_text"] = "今日结算：" + (" · ".join(parts) if parts else "无变化")
+        elif data:
+            brief["cycle"] = {"state": "not_run", "last_date": data.get("date"), "last_time": data.get("time")}
+        else:
+            brief["cycle"] = {"state": "missing"}
+    except Exception as e:
+        log.warning("今日要点·日循环状态读取失败: %s", e)
+        brief["cycle"] = {"state": "missing"}
+    # 非交易日（L4B-4）："未跑/暂无记录"都不算警报——日循环本就不在非交易日执行
+    if brief["non_trading"] and brief["cycle"] and brief["cycle"]["state"] != "run":
+        brief["cycle"] = {"state": "non_trading"}
+    if not brief["premarket"]:
+        try:
+            with get_db() as db:
+                today_rows = [dict(r) for r in db.execute(
+                    """SELECT id, symbol, name, decision, confidence, holder_action, reasons, created_at
+                       FROM analyses
+                       WHERE created_at >= ? AND strategy_version != 'mock' ORDER BY id DESC""",
+                    (tday,)).fetchall()]
+            for r in today_rows:
+                try:
+                    r["reasons"] = (loads(r["reasons"]) or [])[:2]  # 一句话理由取前 1~2 条
+                except Exception:
+                    r["reasons"] = []
+            brief["n_today"] = len(today_rows)
+            brief["buys"] = [r for r in today_rows if r["decision"] == "buy"]
+            brief["n_buy"] = len(brief["buys"])
+        except Exception as e:
+            log.warning("今日要点·今日决策查询失败: %s", e)
+        # 迭代门槛进度（只读展示，口径保持现状，批次四 B3 才改口径）
+        try:
+            from .. import iterate
+
+            th = iterate.threshold_status("v1")
+            brief["threshold"] = {
+                "span": th["days_span"], "days_total": iterate.MIN_TRADE_DAYS,
+                "tracked": th["n_tracked_buys"], "tracked_total": iterate.MIN_TRACKED_DECISIONS,
+            }
+        except Exception as e:
+            log.warning("今日要点·门槛进度读取失败: %s", e)
+        # 空仓解释（S3-7/L4-6）：今日有分析但模拟盘今日无新开仓时，主动说清为什么
+        if brief["n_today"]:
+            try:
+                with get_db() as db:
+                    row = db.execute(
+                        """SELECT COUNT(*) AS opens,
+                                  COALESCE(SUM(status = 'pending_entry'), 0) AS pending
+                           FROM sim_trades
+                           WHERE created_at >= ? AND strategy_version != 'mock'
+                             AND status IN ('pending_entry', 'open')""",
+                        (tday,)).fetchone()
+                opens, pending = row["opens"], row["pending"]
+                if opens == 0:
+                    if brief["n_buy"] == 0:
+                        brief["empty_note"] = f"今日无新开仓：{brief['n_today']} 条决策中 0 条 buy"
+                    else:
+                        # buy 全部被模拟盘拒绝（handle_decision 返回空：已有持仓/组合约束/
+                        # 资金不足）——不得承诺"待成交"（L2B-2：永不兑现的承诺）
+                        brief["empty_note"] = (f"今日 {brief['n_buy']} 条 buy 均未进入模拟盘"
+                                               "（已有持仓/组合约束/资金不足等被拒），明细见「模拟盘」页")
+                elif pending:
+                    # 只有真实存在待成交登记单时才承诺成交（opens>0 且 pending=0 = 已成交开仓，无需解释）
+                    brief["empty_note"] = f"今日 {brief['n_buy']} 条 buy 已登记，待下一交易日开盘价成交"
+            except Exception as e:
+                log.warning("今日要点·开仓查询失败: %s", e)
+    return brief
 
 
 def _redirect(url: str, err: str | None = None, msg: str | None = None) -> RedirectResponse:
     from urllib.parse import quote
 
+    sep = "&" if "?" in url else "?"  # url 可能已带透传的排序 query（_bottom_back），此时用 &
     if err:
-        url = f"{url}?err={quote(err)}"
+        url = f"{url}{sep}err={quote(err)}"
     elif msg:
-        url = f"{url}?msg={quote(msg)}"
+        url = f"{url}{sep}msg={quote(msg)}"
     return RedirectResponse(url, status_code=303)
+
+
+def _page_back(request: Request, base: str) -> str:
+    """回跳地址：透传当前 query（剔除 err/msg）。
+
+    排序/筛选状态以服务端 query 参数为唯一事实源（TA-9）——POST 表单 action 已带
+    query（L2B-1），处理器回跳经本函数保形；刷新/回退同样不丢。
+    """
+    from urllib.parse import urlencode
+
+    keep = {k: v for k, v in request.query_params.items() if k not in ("err", "msg")}
+    return f"{base}?{urlencode(keep)}" if keep else base
+
+
+def _bottom_back(request: Request) -> str:
+    """/bottom 回跳地址（见 _page_back）。"""
+    return _page_back(request, "/bottom")
+
+
+# —— A3/A4 服务端排序（DECISION-7/8）：query 参数白名单校验防注入，非法值回退默认。
+# key → 行字段名；抄底名单与扫描候选各有一套字段。方向缺省取每键最有用的方向
+# （如近20日跌幅默认升序=最深优先、连续未涨默认降序=最久优先）。
+BOTTOM_SORT_FIELDS = {
+    "near20_pct": "drop_20d",     # 近20日跌幅
+    "stall_days": "consec_down",  # 连续未涨天数
+    "ma20_bias": "bias_ma20",     # MA20乖离
+    "drawdown": "drawdown_80d",   # 80日回撤
+}
+SCAN_SORT_FIELDS = {"pct_change": "pct_change", "price": "price"}
+PER_KEY_DEFAULT_DIR = {"near20_pct": "asc", "stall_days": "desc", "ma20_bias": "asc",
+                       "drawdown": "asc", "pct_change": "desc", "price": "desc"}
+# 方向下拉的人话标签：(asc, desc)。注意回撤/跌幅存的是负值，"最深"=数值最小=升序
+SORT_DIR_LABELS = {
+    "near20_pct": ("跌幅最深优先", "跌幅最浅优先"),
+    "stall_days": ("最少优先", "最久优先"),
+    "ma20_bias": ("最低优先", "最高优先"),
+    "drawdown": ("回撤最深优先", "回撤最浅优先"),
+    "pct_change": ("涨幅最高优先", "跌幅最深优先"),
+    "price": ("股价最高优先", "股价最低优先"),
+}
+# 懒加载分页（L4B-2：保序截断，第 1 行仍是答案；631 行全渲染手机不可接受）
+FLAT_PAGE = 50   # 平铺排序视图首屏行数
+GROUP_PAGE = 100  # 分组/平铺「加载更多」每页行数
+
+
+def parse_sort(sort: str | None, direction: str | None, fields: dict) -> tuple[str, str] | None:
+    """排序 query 参数白名单校验（A3/A4 共用）。非法/缺省返回 None（=不排序的默认视图）。"""
+    if not sort or sort not in fields:
+        return None
+    d = direction if direction in ("asc", "desc") else PER_KEY_DEFAULT_DIR[sort]
+    return sort, d
+
+
+def sort_rows(rows: list[dict], key: str, direction: str, fields: dict) -> list[dict]:
+    """按白名单字段全场平铺排序（展示层纯函数；字段值缺失按 0，watch_rows 已有默认值兜底）。"""
+    field = fields[key]
+    return sorted(
+        rows,
+        key=lambda r: r.get(field) if r.get(field) is not None else 0.0,
+        reverse=(direction == "desc"),
+    )
+
+
+def _sort_th_links(sort_key: str | None, sort_dir: str | None, base: str, fields: dict) -> dict:
+    """表头排序链接：当前列=点击反向切换（带 ▲▼ 标记）；其他列=该键默认方向。"""
+    links = {}
+    for key in fields:
+        if sort_key == key:
+            d = "desc" if sort_dir == "asc" else "asc"
+            links[key] = {"href": f"{base}?sort={key}&dir={d}",
+                          "mark": "▲" if sort_dir == "asc" else "▼"}
+        else:
+            links[key] = {"href": f"{base}?sort={key}&dir={PER_KEY_DEFAULT_DIR[key]}", "mark": ""}
+    return links
+
+
+def _board_options(boards: dict) -> list[dict]:
+    """板块选择器选项：有当日涨幅的按涨幅降序排前，无数据的排后（同组按名称）。"""
+    rows = [dict(b, name=n) for n, b in boards.items()]
+    rows.sort(key=lambda b: (
+        -(b["pct_change"]) if isinstance(b.get("pct_change"), (int, float)) else 9999.0,
+        b["name"],
+    ))
+    return rows
 
 
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, err: str | None = None, msg: str | None = None, mock: int = 0):
-    """看板。?mock=1 切换「含测试数据」视图（DECISION-1：KPI 默认只算真实交易）。"""
+    """看板。?mock=1 切换「含测试数据」视图（DECISION-1：KPI 默认只算真实交易）。
+
+    今日要点区（DECISION-5）为纯 DB 聚合，始终渲染；行情上下文未就绪时表格先出
+    骨架、后台预热补上（DECISION-10），页面不再阻塞等待行情源。
+    """
     try:
         overview = market.market_overview()
     except Exception as e:
         log.warning("市场概览失败: %s", e)
         overview = {"china": [], "overseas": [], "usdcny": None}
+    rows, ctx_loading = _watchlist_rows()
     return templates.TemplateResponse(
         request, "dashboard.html",
         {
-            "overview": overview, "rows": _watchlist_rows(),
+            "overview": overview, "rows": rows, "ctx_loading": ctx_loading,
+            "brief": _today_brief(),
             "account": engine.account_summary(include_mock=bool(mock)), "err": err, "msg": msg,
             "show_mock": bool(mock),
             "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE,
@@ -265,13 +648,22 @@ def paper_settle(request: Request):
 
 @router.get("/review", response_class=HTMLResponse)
 def review(request: Request, err: str | None = None, msg: str | None = None, mock: int = 0):
-    """复盘。?mock=1 切换「含测试数据」视图（DECISION-1：对比表默认剔除 mock）。"""
+    """复盘。?mock=1 切换「含测试数据」视图（DECISION-1：对比表默认剔除 mock）。
+
+    has_mock：库里已无 mock 数据时不再渲染「含测试数据」开关（批次一 L4-1① 挂账，
+    避免白点一次进去和默认视图一模一样）。
+    """
+    with get_db() as db:
+        has_mock = db.execute(
+            """SELECT (SELECT COUNT(*) FROM analyses WHERE strategy_version = 'mock')
+                    + (SELECT COUNT(*) FROM sim_trades WHERE strategy_version = 'mock')"""
+        ).fetchone()[0] > 0
     return templates.TemplateResponse(
         request, "review.html",
         {"stats_rows": stats.strategy_stats(include_mock=bool(mock)), "rows": evaluator.review_rows(100),
          "tstats": intraday.t1_stats(), "trows": intraday.event_rows(50),
          "t_event_label": intraday.EVENT_LABEL, "badge": DECISION_BADGE,
-         "err": err, "msg": msg, "show_mock": bool(mock)},
+         "err": err, "msg": msg, "show_mock": bool(mock), "has_mock": has_mock},
     )
 
 
@@ -326,14 +718,19 @@ def _mask_key(key: str | None) -> str:
 
 @router.get("/quotes")
 def quotes():
-    """自选股实时价格（轮询接口，4 秒缓存）。"""
+    """自选股实时价格 + 各股最新决策摘要（轮询接口，行情 4 秒缓存，决策实时读库）。
+
+    decisions 供看板把分析完成后的新决策徽章局部上屏（DECISION-6 / 批次一 L4-7①
+    挂账）：任务完成 toast 说"完成了"的同时，5 秒轮询顺带把该行徽章换新，无需整页刷新。
+    """
     from datetime import datetime
 
     with get_db() as db:
         symbols = [r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall()]
     data = cache.cached("quotes", 4, lambda: em.batch_spot(symbols))
     return JSONResponse(
-        {"quotes": data, "time": datetime.now().strftime("%H:%M:%S")}
+        {"quotes": data, "decisions": _latest_analysis_map(),
+         "time": datetime.now().strftime("%H:%M:%S")}
     )
 
 
@@ -348,12 +745,14 @@ def quotes_refresh():
         symbols = [r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall()]
     data = em.batch_spot(symbols)
     return JSONResponse(
-        {"quotes": data, "time": datetime.now().strftime("%H:%M:%S")}
+        {"quotes": data, "decisions": _latest_analysis_map(),
+         "time": datetime.now().strftime("%H:%M:%S")}
     )
 
 
 @router.get("/scan", response_class=HTMLResponse)
-def scan(request: Request, err: str | None = None, msg: str | None = None):
+def scan(request: Request, err: str | None = None, msg: str | None = None,
+         sort: str | None = None, direction: str | None = Query(None, alias="dir")):
     from ..scanner import market_scan
 
     overview = market.market_overview()
@@ -363,6 +762,14 @@ def scan(request: Request, err: str | None = None, msg: str | None = None):
         key=lambda b: -b["pct_change"],
     )[:8]
     scan_data = cache.cached("scan_candidates", 300, market_scan)
+    # 候选表排序（DECISION-8）：与抄底页同一套服务端参数/白名单（A3 复用）；
+    # 不排序时保持 scanner 原序（按各风格命中强度），浅拷贝不写回共享缓存
+    sk = parse_sort(sort, direction, SCAN_SORT_FIELDS)
+    if sk:
+        scan_data = {**scan_data, "styles": [
+            {**st, "candidates": sort_rows(st["candidates"], sk[0], sk[1], SCAN_SORT_FIELDS)}
+            for st in scan_data["styles"]
+        ]}
     # 今日已精选的分析结果（含理由，供扫描页展示证据链）
     from ..db import loads
 
@@ -377,6 +784,9 @@ def scan(request: Request, err: str | None = None, msg: str | None = None):
             today_rows.append(row)
     # 策略历史表现锚点（可靠性参考）
     stats_rows = stats.strategy_stats()
+    # 已自选集合（L4B-3）：板块成份股行内「加自选」按钮对已自选股显示"已自选"标注
+    with get_db() as db:
+        watch_symbols = sorted(r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall())
     return templates.TemplateResponse(
         request, "scan.html",
         {
@@ -384,6 +794,13 @@ def scan(request: Request, err: str | None = None, msg: str | None = None):
             "scan": scan_data, "today_results": today_rows,
             "stats_rows": stats_rows,
             "badge": DECISION_BADGE, "err": err, "msg": msg,
+            "sort_key": sk[0] if sk else "", "sort_dir": sk[1] if sk else "",
+            "dir_labels": SORT_DIR_LABELS[sk[0]] if sk else ("涨幅最高优先", "跌幅最深优先"),
+            "th_links": _sort_th_links(sk[0] if sk else None, sk[1] if sk else None, "/scan", SCAN_SORT_FIELDS),
+            "board_options": _board_options(boards),
+            "watch_symbols": watch_symbols,
+            # 表单 action 透传当前排序（L2B-1 同根因横向：精选 POST 后回 /scan 不丢排序）
+            "scan_qs": f"sort={sk[0]}&dir={sk[1]}" if sk else "",
         },
     )
 
@@ -393,13 +810,57 @@ def scan_analyze(request: Request, n: int = Form(5)):
     from ..scanner import analyze_top
 
     if jobs.submit(f"LLM精选{n}只", lambda: analyze_top(n)) is None:
-        return _redirect("/scan", err="精选任务已在进行中")
-    return _redirect("/scan", msg=f"已提交精选前 {n} 只，后台运行中（完成后顶部通知）")
+        return _redirect(_page_back(request, "/scan"), err="精选任务已在进行中")
+    return _redirect(_page_back(request, "/scan"), msg=f"已提交精选前 {n} 只，后台运行中（完成后顶部通知）")
+
+
+# 板块代码形态（东财行业/概念板块统一 BK+数字）；用于 /board/{code} 白名单校验防注入
+_BOARD_CODE_RE = re.compile(r"^BK\d{4,6}$")
+
+
+@router.get("/boards")
+def boards_list():
+    """全部板块清单（行业+概念），板块选择器数据接口（DECISION-8）。
+
+    与 /scan 页共用同一 TTL 缓存（cache key=boards，120 秒）；行情源故障降级为
+    ok=False + 人话错误，不抛 500。
+    """
+    try:
+        boards = cache.cached("boards", 120, em.all_boards)
+    except Exception as e:
+        log.warning("板块清单拉取失败: %s", e)
+        return JSONResponse({"ok": False, "error": "板块清单拉取失败（行情源异常），请稍后再试", "boards": []})
+    return JSONResponse({"ok": True, "boards": _board_options(boards)})
+
+
+@router.get("/board/{code}")
+def board_constituents_view(code: str):
+    """板块成份股行情表现（DECISION-8 全量板块选择器）：任意板块可查，不限当日强势。
+
+    数据源 em.board_constituents（按当日涨跌幅降序，pz=100 单页上限一次拉全），
+    TTL 缓存 120 秒；code 白名单（BK+数字）防注入；行情源故障返回人话错误不抛 500。
+    """
+    code = code.strip().upper()
+    if not _BOARD_CODE_RE.fullmatch(code):
+        return JSONResponse({"ok": False, "error": "板块代码格式无效"})
+    try:
+        rows = cache.cached(f"board:cons:{code}", 120, lambda: em.board_constituents(code, limit=100))
+    except Exception as e:
+        log.warning("板块成份股拉取失败 %s: %s", code, e)
+        return JSONResponse({"ok": False, "error": "板块成份股拉取失败（行情源异常），请稍后再试"})
+    return JSONResponse({"ok": True, "code": code, "rows": rows})
 
 
 @router.get("/bottom", response_class=HTMLResponse)
-def bottom(request: Request, err: str | None = None, msg: str | None = None):
-    """抄底观察名单：粘性状态机（阴跌中→已现止跌→收复MA20→出池），进池后不因转涨丢失。"""
+def bottom(request: Request, err: str | None = None, msg: str | None = None,
+           sort: str | None = None, direction: str | None = Query(None, alias="dir")):
+    """抄底观察名单：粘性状态机（阴跌中→已现止跌→收复MA20→出池），进池后不因转涨丢失。
+
+    视图（DECISION-7）：默认 = 全场按近20日跌幅（最深在前）的「重点前 20」，修复 A-06
+    组内榜一误导（全场最深必在第 1 行）；其余按状态分组折叠、真懒加载（默认页不渲染
+    600+ 行，展开才拉 /bottom/group）。带合法 sort 参数 = 全场数据平铺排序（状态分组
+    不生效——TA-8：排序语义必须全场一致）。query 参数是排序状态唯一事实源（TA-9）。
+    """
     from .. import bottom as bottom_mod
     from ..db import get_setting
 
@@ -415,6 +876,24 @@ def bottom(request: Request, err: str | None = None, msg: str | None = None):
     # 渲染前浅拷贝：不把展示字段写进共享缓存对象
     rows = [{**r, "analysis": latest.get(r["symbol"])} for r in rows]
     boards = bottom_mod.board_map() if rows else {}  # 空名单不发板块清单请求
+    sk = parse_sort(sort, direction, BOTTOM_SORT_FIELDS)
+    flat = sk is not None
+    group_counts = None
+    flat_more = None
+    if flat:
+        rows = sort_rows(rows, sk[0], sk[1], BOTTOM_SORT_FIELDS)
+        flat_total = len(rows)
+        rows = rows[:FLAT_PAGE]  # L4B-2：保序截断（第 1 行仍是答案），其余走「加载更多」懒加载
+        if flat_total > FLAT_PAGE:
+            flat_more = {"status": "all", "sort": sk[0], "dir": sk[1], "exclude": "",
+                         "offset": FLAT_PAGE, "remaining": flat_total - FLAT_PAGE}
+    else:
+        # 默认重点视图：全场近20日跌幅升序（最深在前），前 20 单列，其余进状态分组
+        rows.sort(key=lambda r: r["drop_20d"] or 0.0)
+        rest = rows[20:]
+        group_counts = {st: sum(1 for r in rest if r["status"] == st)
+                        for st in ("falling", "stabilizing", "recovered")}
+        rows = rows[:20]
     return templates.TemplateResponse(
         request, "bottom.html",
         {"rows": rows, "refresh": refresh, "exited_n": bottom_mod.exited_count(),
@@ -422,7 +901,79 @@ def bottom(request: Request, err: str | None = None, msg: str | None = None):
          "status_label": bottom_mod.STATUS_LABEL, "today_rows": bottom_mod.today_records(),
          "boards": boards,
          "badge": DECISION_BADGE, "llm_ok": bool(analyzer.llm_config()["api_key"]),
-         "err": err, "msg": msg},
+         "err": err, "msg": msg,
+         "flat": flat, "sort_key": sk[0] if sk else "", "sort_dir": sk[1] if sk else "",
+         "dir_labels": SORT_DIR_LABELS[sk[0]] if sk else SORT_DIR_LABELS["near20_pct"],
+         "th_links": _sort_th_links(sk[0] if sk else None, sk[1] if sk else None,
+                                    "/bottom", BOTTOM_SORT_FIELDS),
+         "group_counts": group_counts, "flat_total": flat_total if flat else 0,
+         "flat_more": flat_more,
+         # 表单 action 透传当前排序（L2B-1：浏览器表单提交不自动带页面 query）；
+         # 只含 sort/dir，不含一次性 err/msg
+         "bottom_qs": f"sort={sk[0]}&dir={sk[1]}" if sk else ""},
+    )
+
+
+@router.get("/bottom/group", response_class=HTMLResponse)
+def bottom_group(request: Request, status: str = "", sort: str | None = None,
+                 direction: str | None = Query(None, alias="dir"), exclude: str = "",
+                 offset: str = "0"):
+    """分组/平铺余量懒加载（DECISION-7 + L4B-2）：每页 GROUP_PAGE 行、保序截断（第 1 行
+    仍是答案），剩余经片段尾部「加载更多」按钮翻页。
+
+    返回 HTML 片段（<tr> 列表，前端插入 tbody）。status 白名单，"all"=全场平铺余量
+    （排序视图加载更多）；exclude=已在重点区展示的代码（防与重点 20 重复）；排序沿用
+    与主表同一套白名单参数（缺省近20日跌幅升序）；offset 非法回 0。
+    """
+    from .. import bottom as bottom_mod
+
+    if status == "all":
+        try:
+            rows = bottom_mod.watch_rows()
+        except Exception as e:
+            log.warning("抄底平铺余量加载失败: %s", e)
+            return HTMLResponse('<tr><td colspan="7" class="muted">加载失败，点击重试</td></tr>')
+    elif status in bottom_mod.STATUS_LABEL:
+        try:
+            rows = bottom_mod.watch_rows(statuses=[status])
+        except Exception as e:
+            log.warning("抄底分组 %s 加载失败: %s", status, e)
+            return HTMLResponse('<tr><td colspan="7" class="muted">加载失败，收起后再展开可重试</td></tr>')
+    else:
+        return HTMLResponse('<tr><td colspan="7" class="muted">未知的状态分组</td></tr>')
+    sk_raw = parse_sort(sort, direction, BOTTOM_SORT_FIELDS)
+    sk = sk_raw or ("near20_pct", "asc")
+    rows = sort_rows(rows, sk[0], sk[1], BOTTOM_SORT_FIELDS)
+    # 片段内分析表单只透传请求里显式带的 sort/dir（默认视图的分组 fetch 不带 → 保持裸
+    # 路径，避免提交后把用户从分组视图拽到平铺视图）
+    qs = f"sort={sk_raw[0]}&dir={sk_raw[1]}" if sk_raw else ""
+    if exclude:
+        ex = {s.strip() for s in exclude.split(",") if re.fullmatch(r"[0-9A-Za-z]{4,6}", s.strip())}
+        rows = [r for r in rows if r["symbol"] not in ex]
+    try:
+        offset = max(int(offset), 0)
+    except ValueError:
+        offset = 0  # 容错降级：非法 offset 回首页，不抛 422
+    total = len(rows)
+    page = rows[offset:offset + GROUP_PAGE]
+    if not page:
+        if offset == 0:
+            tip = "观察名单为空" if status == "all" else "本组股票已全部在重点前 20 中展示"
+            return HTMLResponse(f'<tr><td colspan="7" class="muted">{tip}</td></tr>')
+        return HTMLResponse('<tr><td colspan="7" class="muted">没有更多了</td></tr>')
+    latest = bottom_mod.latest_analyses([r["symbol"] for r in page])
+    page = [{**r, "analysis": latest.get(r["symbol"])} for r in page]
+    boards = bottom_mod.board_map() if page else {}
+    remaining = total - offset - len(page)
+    more = None
+    if remaining > 0:
+        more = {"status": status, "sort": sk[0], "dir": sk[1], "exclude": exclude,
+                "offset": offset + len(page), "remaining": remaining}
+    return templates.TemplateResponse(
+        request, "_bottom_rows.html",
+        {"rows": page, "boards": boards, "status_label": bottom_mod.STATUS_LABEL,
+         "badge": DECISION_BADGE, "llm_ok": bool(analyzer.llm_config()["api_key"]),
+         "qs": qs, "more": more},
     )
 
 
@@ -441,21 +992,34 @@ def bottom_sector(symbol: str):
 
 @router.post("/bottom/watch")
 def bottom_watch_add(request: Request, symbol: str = Form(...)):
-    """手动点名加入观察：不受进池三门槛限制，只需在深跌区（近20日跌幅≤-8%）。"""
+    """手动点名加入观察：不受进池三门槛限制，只需在深跌区（近20日跌幅≤-8%）。
+
+    无效代码拦截与 /watchlist/add 同款（批次一 L4-3 挂账）：格式校验 + 行情源必须
+    真实返回名称，拒绝文案说人话，不拼原始异常。
+    """
     from .. import bottom as bottom_mod
     from ..datasource import stock as ds
 
     symbol = symbol.strip()
     try:
         symbol, _ = ds.normalize_symbol(symbol)
+    except ValueError:
+        return _redirect(_bottom_back(request), err=f"代码格式无效：{symbol}（应为 6 位数字，如 600519）")
+    try:
         name = ds.fetch_name(symbol)
+    except Exception as e:
+        log.warning("加入观察拉取行情失败 %s: %s", symbol, e)
+        return _redirect(_bottom_back(request), err=f"行情源暂时不可用，未能确认 {symbol}，请稍后重试")
+    if not name.strip() or name.strip() == symbol:  # 名称缺失回退为代码本身 = 行情源查无此股
+        return _redirect(_bottom_back(request), err=f"代码无效或行情源查无此股：{symbol}，未添加")
+    try:
         ok, text = bottom_mod.watch_add(symbol, name)
     except Exception as e:
         log.warning("加入观察失败 %s: %s", symbol, e)
-        return _redirect("/bottom", err=f"加入观察失败：行情源暂时不可用，未能确认 {symbol}")
+        return _redirect(_bottom_back(request), err=f"加入观察失败：行情源暂时不可用，未能确认 {symbol}")
     if ok:
-        return _redirect("/bottom", msg=text)
-    return _redirect("/bottom", err=text)
+        return _redirect(_bottom_back(request), msg=text)
+    return _redirect(_bottom_back(request), err=text)
 
 
 @router.post("/bottom/scan/full")
@@ -469,8 +1033,8 @@ def bottom_full_scan(request: Request):
                 f"新入池 {r['entered']}、状态流转 {r['transitions']}、出池 {r['exited']}")
 
     if jobs.submit("抄底全市场扫描", task) is None:
-        return _redirect("/bottom", err="全市场扫描已在进行中")
-    return _redirect("/bottom", msg="已提交全市场扫描（约3-5分钟），完成后顶部通知")
+        return _redirect(_bottom_back(request), err="全市场扫描已在进行中")
+    return _redirect(_bottom_back(request), msg="已提交全市场扫描（约3-5分钟），完成后顶部通知")
 
 
 @router.post("/bottom/analyze/{symbol}")
@@ -480,15 +1044,16 @@ def bottom_analyze(symbol: str, request: Request):
 
     symbol = symbol.strip()
     if jobs.find_running(f"bottom-analyze:{symbol}"):
-        return _redirect("/bottom", err=f"{symbol} 已在分析中，请稍候")
+        return _redirect(_bottom_back(request), err=f"{symbol} 已在分析中，请稍候")
     if not analyzer.llm_config()["api_key"]:
-        return _redirect("/bottom", err="未配置 LLM API Key，请到「设置」页填写")
+        return _redirect(_bottom_back(request), err="未配置 LLM API Key，请到「设置」页填写")
     with get_db() as db:
         row = db.execute("SELECT name, status FROM bottom_watchlist WHERE symbol = ?", (symbol,)).fetchone()
     if row is None:
-        return _redirect("/bottom", err=f"{symbol} 不在抄底观察名单（可在页面下方手动加入观察后再评估）")
+        return _redirect(_bottom_back(request), err=f"{symbol} 不在抄底观察名单（可在页面下方手动加入观察后再评估）")
     if row["status"] == "exited":
-        return _redirect("/bottom", err=f"{row['name']} 已出池（{bottom_mod.EXIT_REASON}），不再提供抄底评估")
+        return _redirect(_bottom_back(request),
+                         err=f"{row['name']} 已出池（{bottom_mod.EXIT_REASON}），不再提供抄底评估")
 
     def task():
         # 用最新 K 线重算证据：页面缓存最长 1 小时，旧值会与实时【技术指标】段矛盾
@@ -497,8 +1062,8 @@ def bottom_analyze(symbol: str, request: Request):
         return f"{record['name']} 抄底评估: {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
 
     if jobs.submit(f"bottom-analyze:{symbol}", task) is None:
-        return _redirect("/bottom", err=f"{symbol} 已在分析中，请稍候")
-    return _redirect("/bottom", msg=f"已提交 {symbol} 抄底评估，正在后台运行（完成后顶部通知）")
+        return _redirect(_bottom_back(request), err=f"{symbol} 已在分析中，请稍候")
+    return _redirect(_bottom_back(request), msg=f"已提交 {symbol} 抄底评估，正在后台运行（完成后顶部通知）")
 
 
 @router.get("/settings", response_class=HTMLResponse)

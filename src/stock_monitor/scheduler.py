@@ -6,7 +6,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from . import cache, trading_days
 from .config import get_settings
-from .db import get_db, today
+from .db import dumps, get_db, set_setting, today
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +26,18 @@ def refresh_quotes() -> None:
     cache.invalidate("ctx:")
     cache.invalidate("idx_spot:")
     log.info("盘中刷新：行情缓存已失效")
+
+
+def warm_cache_job() -> None:
+    """按 refresh_minutes 节奏预热自选股上下文缓存（DECISION-10）。
+
+    ctx 缓存 TTL = refresh_minutes×60，本任务先到期先重建，用户常态命中热缓存，
+    看板冷启动从十几秒降到秒级；走 _warm_async 同一单飞互斥入口（L2B-3：与启动预热/
+    请求路径骨架兜底共用，任意时刻仅一个预热线程，不并发双拉行情源）。
+    """
+    from .web.routes import _warm_async
+
+    _warm_async(None)
 
 
 def run_daily_cycle() -> dict:
@@ -53,6 +65,25 @@ def run_daily_cycle() -> dict:
     from . import intraday
 
     results["t1_evaluated"] = intraday.evaluate_events_t1()
+    # DECISION-5：日循环完成即写心跳键 daily_cycle_at（看板"今日要点"展示用）。
+    # 手动「跑一轮」与定时 15:20 共用本函数，写入天然统一。防半程设计：仅在整轮
+    # 跑完后写入；中途异常（结算/评估抛错）则不写，看板如实显示"今日未跑"；
+    # 逐只分析的失败已计入 errors 字段，仍算"完成（带失败）"。
+    try:
+        set_setting("daily_cycle_at", dumps({
+            "date": today(),
+            "time": datetime.now().strftime("%H:%M"),
+            "analyzed": results["analyzed"],
+            "errors": results["errors"],
+            "symbols": results["symbols"],
+            "settle_filled": results.get("filled", 0),
+            "settle_closed": results.get("closed", 0),
+            "settle_skipped": results.get("skipped", 0),
+            "evaluated": results.get("evaluated", 0),
+            "t1_evaluated": results.get("t1_evaluated", 0),
+        }))
+    except Exception:
+        log.exception("daily_cycle_at 写入失败（日循环本身已完成）")
     log.info("日循环完成: %s", results)
     return results
 
@@ -134,12 +165,13 @@ def start_scheduler() -> BackgroundScheduler | None:
         return None
     sched = BackgroundScheduler(timezone="Asia/Shanghai")
     sched.add_job(refresh_quotes, "interval", minutes=settings.refresh_minutes, id="refresh")
+    sched.add_job(warm_cache_job, "interval", minutes=settings.refresh_minutes, id="warm")
     sched.add_job(after_close_job, "cron", day_of_week="mon-fri", hour=15, minute=20, id="daily_cycle")
     sched.add_job(intraday_plan_job, "cron", day_of_week="mon-fri", hour=9, minute=25, id="tplan")
     sched.add_job(intraday_watch_job, "interval", minutes=settings.refresh_minutes, id="twatch")
     sched.add_job(intraday_expire_job, "cron", day_of_week="mon-fri", hour=15, minute=5, id="texpire")
     sched.add_job(bottom_full_scan_job, "cron", day_of_week="mon-fri", hour=17, minute=0, id="bottom_full_scan")
     sched.start()
-    log.info("调度器已启动：每 %d 分钟盘中刷新与做T盯价，09:25 生成做T计划，15:05 计划过期，15:20 收盘流程，17:00 抄底全市场扫描",
+    log.info("调度器已启动：每 %d 分钟盘中刷新、做T盯价与自选股缓存预热，09:25 生成做T计划，15:05 计划过期，15:20 收盘流程，17:00 抄底全市场扫描",
              settings.refresh_minutes)
     return sched

@@ -10,7 +10,7 @@
     <tr>
       <td class="muted">{{ r.created_at[:16] }}</td>
       <td>{{ r.symbol }}</td>
-      <td>{{ r.name }}</td>
+      <td>{{ r.name }}{% if r.strategy_version == 'mock' %} <span class="badge st-recovered" style="font-size:11px">测试</span>{% endif %}</td>
       <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
       <td>{{ '%.0f'|format((r.confidence or 0) * 100) }}%</td>
       <td>{{ r.base_close if r.base_close else '-' }}</td>

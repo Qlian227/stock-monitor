@@ -536,6 +536,8 @@
 | Phase 0 确认清单 HTML | 已完成·老板已勾选（2026-09-14 21:15：18 项立项，D3/D5/D6 非默认） | 主控 | docs/phase0-v2-确认清单.html |
 | Phase 1 分批实现 | 已解锁·**等老板下令开工**（先不用实现） | 开发(待派发) | — |
 | Phase 1 批次一 · T 信任地基（DECISION-1~4） | 已完成开发与自测（2026-09-14 23:28，未 commit，待主控收尾提交；L2~L4 评审未跑） | 开发 | 见 §7 批次一自测记录 |
+| Phase 1 批次二第一段 · DECISION-5/6/10 + 批次一挂账兑现 | 已完成开发与自测（2026-09-15 01:50，未 commit，待 L2~L4；第二段 A3/A4/A5 未动） | 开发 | 见 §7 批次二第一段自测记录 |
+| Phase 1 批次二第二段 · DECISION-7/8/9（A3 抄底重点化 / A4 扫描+板块选择器 / A5 移动端） | 已完成开发与自测（2026-09-15 02:20，未 commit，待 L2~L4） | 开发 | 见 §7 批次二第二段自测记录 |
 
 ### 批次一自测记录（2026-09-14 23:28，开发）
 
@@ -577,6 +579,100 @@
 - `POST /watchlist/add symbol=999999` → 303 `/?err=代码无效或行情源查无此股：999999，未添加`，DB 0 行；`symbol=000001`（真行情源）→ 303 `/` 正常入库「平安银行」（自测后已用页面删除入口清掉，自选回到 8 只）。
 - `POST /paper/settle` → 303 `/paper?msg=结算完成：无变化`（msg 绿条通道）；`POST /review/evaluate` → 303 `/review?msg=已评估 78 条决策、0 条做T事件`。
 - `/` 页面 `location.reload` 0 处，`formDirty/whenIdle/renderTBar` 前端代码齐备；8303 进程已 kill。
+
+### 批次二第一段自测记录（2026-09-15 01:50，开发；DECISION-5/6/10 + 批次一挂账）
+
+**改动文件清单（对应 DECISION）**
+
+| 文件 | DECISION | 内容 |
+|---|---|---|
+| `src/stock_monitor/scheduler.py` | D5+D10 | `run_daily_cycle` 完成时写 settings 键 `daily_cycle_at`（JSON：date/time/analyzed/errors/symbols/settle_filled/settle_closed/settle_skipped/evaluated/t1_evaluated；手动「跑一轮」与定时 15:20 共用该函数天然统一）。防半程设计：**仅在整轮跑完后写入**，中途异常（结算/评估抛错）不写→看板如实显示"今日未跑"；逐只分析失败计入 errors 仍算"完成（带失败）"；写键自身失败只记日志不炸任务。新增 `warm_cache_job` 按 refresh_minutes 节奏预热（挂入现有 refresh 间隔） |
+| `src/stock_monitor/main.py` | D10 | lifespan 起后台预热：调 `routes._warm_async(None)`（内部守护线程，不阻塞 serve 就绪——CB-4 教训；与请求路径预热共用单飞标志） |
+| `src/stock_monitor/web/routes.py` | D5+D6+D10+挂账1/3 | ①`_today_brief()` A1 聚合（日循环三态读 daily_cycle_at / 盘前态=交易日且 now<09:25 只出昨日决策摘要+做T计划 09:25 提示 / 今日新决策含 buy 单列带 reasons[:2]+holder_action+详情链接+真实时间戳（剔 mock）/ 结算人话摘要 / 门槛进度只读 `iterate.threshold_status('v1')`（口径数字取 MIN 常量不硬编码）/ 空仓解释（今日有分析+无新开仓：0 buy→"今日无新开仓：N 条决策中 0 条 buy"，有 buy→"待下一交易日开盘价成交"）；逐项 try/except 降级不阻断）。②`_watchlist_rows()` 重构：不再阻塞等行情——`cache.peek` 取已就绪上下文，未命中行置 None 出骨架并触发 `_warm_async`；行序=持仓>今日新决策(mock 不算)>今日异动>其他（异动定义写死常量 `ACTIVE_PCT=3.0`/`ACTIVE_VOLUME_RATIO=2.0` 注释可解释，稳定排序组内保持 added_at DESC）；`_tech_summary` 纯函数（多头且金叉或红柱=转强，空头且死叉或绿柱=转弱，其余=震荡，缺失=「—」；原始数值进 title；不承诺"背离"）。③`/quotes`、`/quotes/refresh` 带 `decisions`（与看板同款 `_latest_analysis_map` 查询，保证 data-fp 指纹一致）。④`bottom_watch_add` 补 T3 同款拦截（格式/查无此股/源故障三态人话）。⑤`review()` 增 `has_mock`（analyses+sim_trades 里的 mock 计数） |
+| `src/stock_monitor/web/templates/dashboard.html` | D5+D6+D10+挂账2 | ①`<title>` 独立"自选看板 · stock-monitor"。②今日要点区块（id=today-brief，置于做T提醒条之后、市场概览条之前；三态/盘前分支见 routes）。③自选股表 13 列→**9 列**（5日/均线/MACD/RSI/量比 合成「技术面」一列，title 带明细）；行语义 class row-holding/row-today/row-active/row-other + 单元格 cell-* class，模板顶注释说明供 A5/C1 复用；删除按钮 margin-left:12px 与「分析」拉开；cell-decision 带 `data-fp`（analysis id 指纹）。④骨架态：`data-loading="1"` + 行内"行情加载中…"（今日要点/名称/决策/持仓列不受影响照常渲染）+ `swapWarmTable` 一次性局部刷新（8s 后 fetch 同页仅替换表格，最多 3 次，whenIdle 保护+撞上填表顺延）。⑤`applyQuotes` 扩展：/quotes 的 decisions 指纹变化时 `decCellHTML` 重建该行决策徽章（与模板渲染同构、escText 转义），无整页刷新。⑥KPI mock 标签（挂账2） |
+| `src/stock_monitor/web/templates/base.html` | 挂账5 | toast 4.5s→**9s**；`whenIdle` 增积压兜底（`pendingSince` 时间戳：积压 >3 条或扣住 >60s 强制 `runPending()`）；jobs 条旁 `#pending-hint` 小字"有 N 条通知等您离开输入框后显示"（排队/放行时 `updatePendingHint()` 刷新） |
+| `src/stock_monitor/web/templates/paper.html` | 挂账2 | KPI 标签 `总盈亏（含测试数据/仅真实交易）` 随视图切换；mock 视图说明行改"以上 KPI 口径含 mock…"（原"不进以上 KPI"与 mock 视图矛盾） |
+| `src/stock_monitor/web/templates/review.html` | 挂账3 | 「含测试数据」开关改 `{% elif has_mock %}` 条件渲染（无 mock 不再白点一次） |
+| `src/stock_monitor/web/templates/analyses.html` | 挂账4 | mock 决策行名称后加「测试」徽章（strategy_version 已在 review_rows 返回，routes 无需改） |
+| `tests/test_batch2_dashboard.py`（新增） | 全部 | 46 测：daily_cycle_at 写键（完成写/逐只失败计 errors 仍写/中途崩溃不写）、_today_brief 三态+盘前态+空仓解释两种文案+mock 剔除+理由截断+门槛常量、行序纯函数（组序/3%与2%边界/mock 不算今日）、技术面结论 7 例（含"空头金叉=震荡"防轻许转强）、冷启动骨架+预热成功/容错/后台线程、/quotes decisions 载荷、挂账1 三态拦截+不拼异常、挂账2/3/4 渲染断言、挂账5 模板护栏、看板整页 run 态渲染（settle 人话） |
+| `tests/test_bottom.py` / `tests/test_user_view.py` | 适配 | bottom 无效代码用例改断言新契约"代码格式无效"（拦截前移）；_watchlist_rows 返回 tuple 适配 + 「触发：」负断言排除 `<script>` 段（decCellHTML 含同款文案常量，沿用 test_intraday tbar 断言先例） |
+
+**pytest**：`uv run pytest -q` → **374 passed**（基线 328 + 新增 46，0 回退）；`import stock_monitor.main` OK。
+
+**8304 起服务 curl 证据**（SCHEDULER_ENABLED=false，零 LLM；收尾已 kill，watchlist=8、bottom_watchlist=637、sim_account cash=1,000,000、settings 无 daily_cycle_at 键——无数据残留）：
+
+- **A6 冷启动（验收 ≤3s 达标）**：服务启动后首个 `GET /` = **1.50s / 1.58s**（骨架态：8 只"行情加载中…"+今日要点区/决策徽章/持仓列照常先出，对照走查基线 21.2s）；预热日志"自选股上下文预热完成：8 成功 / 0 失败"（单条，单飞生效）；热加载 **0.21~0.25s** 全量渲染。
+- **A1 今日要点**：01:2x 实测渲染"暂无日循环执行记录"+"今日暂无新决策（可点行内「分析」…）"——missing 态如实显示、无"未知"字样；run/not_run/盘前三态由单测锁定（含 settle 人话"今日结算：成交待买 1 · 平仓 2"整页断言）。
+- **A2**：行序实测 600206（唯一真实持仓）第 1 行（原排最后）；技术面列 9 行结论（"转弱 · RSI47"等，title 带原始数值）；`row-holding`×1/`row-other`×7、`data-fp`×8；`/quotes` 返回 decisions 载荷（symbol/id/decision/confidence/holder_action/entry_trigger/created_at）。
+- **挂账1**：`POST /bottom/watch symbol=999999` → 303 `/bottom?err=代码无效或行情源查无此股：999999，未添加`；`symbol=abc123` → `err=代码格式无效：abc123（应为 6 位数字，如 600519）`；bottom_watchlist 637 不变（0 入库）。
+- **挂账2**：`/?mock=1`、`/paper?mock=1` 渲染"总盈亏（含测试数据）"+"以上 KPI 口径含 mock 测试交易（7 笔 · 已实现盈亏 +11,823）"；默认视图"总盈亏（仅真实交易）"且无该说明行。
+- **挂账3**：`/review`（库有 mock）开关在；`?mock=1` 显示"退出测试数据视图"。
+- **挂账4**：`/analyses` 渲染 `>测试</span>` 徽章 ×95（=mock 行数，真实行无徽章）。
+- **挂账5**：base.html 护栏测试（9000/60000/pendingFlush.length>3/pending-hint/文案）；渲染页 2 段内联脚本 `node --check` OK。
+- 全站回归：/ /scan /bottom /paper /review /analyses /iterate /settings 全 200。
+
+**验收自评**：A1 三态/盘前/空仓解释——单测全覆盖+页面实测 missing 态，旧时间戳不冒充今日（每条带真实 created_at、剔 mock）；A2 行序——纯函数边界含 3%/2% 含等号、组内稳定排序，新决策局部上屏链路（/quotes decisions + data-fp 指纹 + decCellHTML）单测+JS 语法覆盖，**真实 LLM 任务下的 ≤10s 上屏未实跑**（零 LLM 约束，见 §8）；A6 冷启动 1.5s≤3s 达标、预热容错（fail 计数不中断）有单测。
+
+### 批次二第二段自测记录（2026-09-15 02:20，开发；DECISION-7/8/9）
+
+**改动文件清单（对应 DECISION）**
+
+| 文件 | DECISION | 内容 |
+|---|---|---|
+| `src/stock_monitor/web/routes.py` | D7+D8+D9 | ①排序基建（A3/A4 共用一套）：`BOTTOM_SORT_FIELDS`/`SCAN_SORT_FIELDS` 白名单（near20_pct→drop_20d / stall_days→consec_down / ma20_bias→bias_ma20 / drawdown→drawdown_80d；scan=pct_change/price）、`PER_KEY_DEFAULT_DIR`（每键最有用方向；回撤/跌幅存负值，"最深"=升序）、`parse_sort`（白名单外回退 None=默认视图，不抛错不注入）、`sort_rows`（全场平铺纯函数）、`_sort_th_links`（当前列点击反向+▲▼）、`SORT_DIR_LABELS`（方向人话标签）；query 键名用 FastAPI `Query(alias="dir")` 对齐规范 `/bottom?sort=&dir=`。②`/bottom` 重写：默认=全场按近20日跌幅升序的重点前 20（**全场最深必在第 1 行，修复 A-06 组内榜一误导**）+其余按状态分组折叠（真懒加载）；带合法 sort=全场平铺（分组不生效，TA-8）；`/bottom/group` 新增懒加载接口（status 白名单+exclude 去重+同套排序+容错降级，返回 tr 片段）。③`/scan` 接 sort/dir（复用同套 parse_sort/sort_rows，浅拷贝不写回共享缓存）+板块选项 `board_options`（按当日涨幅降序）。④新增 `/boards`（全板块清单，共用 scan 的 boards TTL 缓存 120s）与 `/board/{code}`（em.board_constituents 现成接口，limit=100 一次拉全，TTL 120s，code 白名单 `^BK\d{4,6}$` 防注入，行情源故障=ok False+人话）。⑤`_bottom_back()`：/bottom 三个 POST（watch/full-scan/analyze）回跳透传 sort/dir（TA-9，err/msg 剔除）；`_redirect` 兼容 url 已带 query（& 连接）。⑥`import re` |
+| `src/stock_monitor/bottom.py` | D7 | `watch_rows()` 展示层扩展：可选 `statuses` 白名单参数（分组懒加载查单状态/已出池留档），默认行为不变（status != 'exited' + 原排序）；SQL 参数化无注入面 |
+| `src/stock_monitor/web/templates/_bottom_rows.html`（新增） | D7+D9 | 行片段宏（默认页主表与 /bottom/group 片段**同一渲染**，防两处漂移）：每股=主行 tr.b-row（核心 6 列+操作：代码/名称/现价/近20日跌幅/连续未涨/状态+分析按钮）+展开详情行 tr.b-extra（今日/10日涨次/MA20乖离/80日回撤/板块弹窗/量能/抄底评估徽章/进池）；语义 class cell-* + data-label 供 A5；只输出 tr 不含表格骨架 |
+| `src/stock_monitor/web/templates/bottom.html` | D7+D9 | 重写：①排序双控件=下拉（GET 表单 onchange 提交+noscript 应用按钮，手机友好）+表头链接（当前列反向▲▼）；平铺时显示"全场平铺排序：X · Y（共 N 只）"+「返回重点视图」。②默认视图顶部一句话规则："全场按「近20日跌幅」从深到浅排，跌幅最深的就是第 1 行；前 20 只单列，其余按状态分组折叠（点开才加载，不重复显示重点 20 只）"。③重点前 20 表（14 列→7 列）+分组 `<details>`（每组只显徽章+计数，data-status；已出池单列一组）+data-exclude（重点 20 代码防重复）；展开时 fetch /bottom/group 插 tbody，失败提示可重试（重置 loaded 允许再拉）。④行点击/▾ 切换展开详情（事件委托，链接/按钮/表单不触发）；保留 OPT-1 未选的说明墙原文与板块走势弹窗 |
+| `src/stock_monitor/web/templates/scan.html` | D8+D9 | 重写：①新增「板块查询」卡置顶：全量板块下拉（596 个，server 渲染选项含当日涨幅，非强势板块如银行可查）+成份股表（代码/名称/现价/今日/主力净流入，按当日涨跌降序，默认前 30+「展开全部」按钮，万/亿格式化）；Top8 板块名变可点（pickBoard 联动下拉+加载+滚动定位）。②观望/回避池改 `<details class="card fold">` 默认折叠只显计数（"观望池（N 只）·点开查看"）。③「这套方法靠不靠谱」默认折叠，标题带关键数字摘要（"策略 v1：buy 命中率 X%（样本 n 次）·点开看全部"）。④候选表排序：排序下拉+现价/今日表头链接（与 A3 同一套 query 参数）。⑤候选/池/今日记录表逐格 data-label+m-cardize（A5） |
+| `src/stock_monitor/web/templates/base.html` | D9 | ①`<768px` 媒体查询（全部规则限 max-width:767.98px，≥768px 零影响）：`.m-cardize` 表改卡片式——tr 变卡片、td 变「data-label 标签+内容」两行、th 隐藏、white-space 放开；`tr[hidden]{display:none}` 守卫防展开行被 display:block 顶开（details/展开态在手机上仍可收起）。②公共样式：全局 select 基础样式 + `.sort-bar`/`.th-sort`（A3/A4 排序控件共用） |
+| `src/stock_monitor/web/templates/dashboard.html` | D9 | 自选股表加 `m-cardize` + 逐格 data-label（代码/名称/现价/今日/技术面/板块/持仓/最新决策/操作；骨架 colspan 格=data-label"行情"）；applyQuotes 局部上屏重建决策格时 `setAttribute("data-label","最新决策")` 保持卡片标签不丢；JS/结构零改动（swapWarmTable/pollTEvents 原样） |
+| `tests/test_batch2_seg2.py`（新增） | 全部 | 28 测：排序纯函数（白名单回退/每键默认方向/四个键平铺语义/表头反向切换）、默认视图（b-row=20、榜一=全场最深 600000、一句话规则、分组计数=余量、falling 无余量不渲染、次要列不进表头但在展开）、平铺（28 行全渲染、连跌最久第 1 行、无分组）、非法 sort 回退、th 链接+下拉+反向、懒加载接口（exclude 去重 12-2=10/白名单"未知的状态分组"/空组人话提示/已出池组+watch_rows(statuses)）、回跳透传（watch_add/analyze 303 带 sort&dir+msg/err）、scan（候选排序复用同套机制/默认原序/非法回退/池与靠不靠谱折叠无 open/折叠标题带"buy 命中率"摘要/板块下拉与 Top8 可点）、板块接口（/boards 涨幅降序+无数据排后/源故障人话/成份股 limit=100/注入串与位数白名单/故障降级）、A5 模板护栏（媒体查询/m-cardize/tr[hidden] 守卫/data-label/懒加载先行/片段无表格骨架） |
+| `tests/test_bottom.py` | 适配 | TestTemplateRender._render 补 DECISION-7 新上下文（flat/sort_key/dir_labels/th_links/group_counts，与路由同构默认值）；板块列断言 `>板块</th>` 改 `data-label="板块"`（板块列移入行展开详情，语义不变：openSector 弹窗/板块涨跌徽章断言保留） |
+
+**pytest**：`uv run pytest -q` → **402 passed**（基线 374 + 新增 28，0 回退）；`import stock_monitor.main` OK；bottom/scan/dashboard/base 四模板渲染后内联 JS `node --check` 全过。
+
+**8304 起服务真实证据**（SCHEDULER_ENABLED=false，零 LLM、零任务提交；收尾已 kill；DB 复核 bottom_watchlist=637、watchlist=8、cash=1,000,000、无 daily_cycle_at 键——零写入）：
+
+- **D7 默认视图**：`GET /bottom` = **57,232B / 20 个 b-row**（对照走查 A-06 基线 608KB/631 行，体积 **-90.6%**）；第 1 行 data-symbol=688795（摩尔线程-U **-41.4%**），与 sqlite 对照 `ORDER BY drop_20d LIMIT 3` 第 1 名一致——**全场最深在第 1 行（场景c 0 击）**；分组摘要 阴跌中（167）/已现止跌（435）/收复MA20（9）/已出池（6 只留档），20+167+435+9=631 与在池数闭合。
+- **D7 排序（场景b 1 击）**：`/bottom?sort=stall_days&dir=desc` = 631 行平铺 1,040,214B，第 1 行 688802（consec=10=全场最大，另一并列 10 的 301232 亦为正确答案）；非法 `sort=1;drop` 回退默认视图 20 行；回跳透传实测 `POST /bottom/analyze/999998?sort=stall_days&dir=desc` → 303 `/bottom?sort=stall_days&dir=desc&err=…`。
+- **D7 懒加载**：`GET /bottom/group?status=stabilizing&exclude=<重点20>` → 200 片段 435 行（447 总数-重点 20 内 12 只，去重闭合）；`status=hack` → 「未知的状态分组」。
+- **D8 板块选择器（场景d，用非强势板块）**：`/scan` 渲染 600 个 option，含「银行（+0.88%）」（当日强势 Top8 为医疗研发外包/昨日连板/CRO 等，银行不在其中）；`GET /boards` → 596 板块按涨幅降序；`GET /board/BK0475`（银行）→ 0.17s 返回 42 只成份股按当日涨跌降序（瑞丰银行 +2.19% / 交通银行 +1.87% /…含主力净流入），首尾有序校验通过；注入串 `b:90 t:3` 与 `BK12` 均被白名单拒（「板块代码格式无效」）。选板块路径：下拉 1 击选银行→成份股 0 击渲染（≤3 击达标）。
+- **D8 折叠**：/scan 含 3 个 `<details class="card fold">`（观望池（2 只）/回避池（12 只）/靠不靠谱），全部无 open 属性；靠不靠谱折叠标题带"策略 v1：buy 命中率 暂无（样本 0 次）"摘要。
+- **D9 375px**（headless Chrome 真渲染截图，/tmp/batch2_seg2/）：`bottom_375.png`（每股一张卡片：代码/名称/现价/近20日跌幅/连续未涨/状态徽章/分析按钮齐，五要素可读可操作）、`scan_375.png`（板块查询卡+排序下拉+候选卡片）、`dash_375.png`（自选股卡片含 记持仓/分析/删除 与技术面结论）；桌面回归 `bottom_1440.png`/`scan_1440.png`/`dash_1440.png` 三页布局与段 1 之后一致（表格态正常、无媒体查询泄漏）。
+- 全站回归：/ /scan /bottom /paper /review /analyses /iterate /settings 全 200；/jobs/status 空任务。
+
+**验收自评（对照 DECISION-7/8/9 验收句）**：场景b「连跌最久」=排序下拉 1 击第 1 行即答案 ✓（平铺语义单测+实测）；场景c「跌最狠」默认 0 击 ✓（榜一=全场最深，sqlite 对照）；默认页 57KB（原 608KB，-90.6%）且 20 行 ✓；375px 三页可读可操作 ✓（截图留证）；任意板块可查 ✓（用例=非强势的银行）。
+
+### 批次二修复记录（2026-09-15 02:45，开发；逐项关闭 L2B-1/L2B-2/L2B-3/L2B-7）
+
+**pytest：411 passed**（修复前 402 + 新增 9：表单 action 4 + 端到端 1 + 单飞 2 + resp.ok 护栏 1 + buy 拒绝分支 1，另改 1 个既有断言；0 回退）；`import stock_monitor.main` OK。8304 起服务复验后已 kill，DB 复核 bottom_watchlist=637、watchlist=8、cash=1,000,000（零写入；8301 旧进程未动）。
+
+| 评审编号 | 修复内容 | 复验证据 |
+|---|---|---|
+| L2B-1【P1】 | `/bottom` 三个 POST 表单 action 渲染当前排序 query：bottom.html 全市场扫描/手动加入观察两表单 + `_bottom_rows.html` 宏加 `qs` 形参（行内「分析」/「重新分析」两处 action 透传）；主表宏调用传 `bottom_qs`、group 片段路由传 `qs`（**只透传请求里显式带的 sort/dir**——默认视图的分组 fetch 无 sort → 片段 action 保持裸路径，提交后不把用户从分组视图拽到平铺；err/msg 一次性提示不透传）。**横向同根因顺手修**：/scan「LLM 精选」POST 表单同样透传（`scan_qs`），否则精选后丢候选排序 | **TestClient 渲染真实页面解析 form action 断言**（不再手工拼 POST URL）：平铺视图 `/bottom/scan/full?`/`/bottom/watch?`/`/bottom/analyze/N?` 全带 sort=stall_days&dir=desc（&amp; 属性转义，浏览器解码等效）；默认视图裸路径；group 片段带 sort 透传/默认裸路径；端到端=按渲染 action 原样 POST → 303 `/bottom?sort=stall_days&dir=desc&err=…`。8304 真实渲染页 grep 复核同结论 |
+| L2B-2【P2】 | 空仓解释拆两分支：查 sim_trades 同时取 `opens`（pending_entry+open 计数）与 `pending`（pending_entry 计数）——opens=0 且 n_buy>0 → 「今日 N 条 buy **均未进入模拟盘**（已有持仓/组合约束/资金不足等被拒），明细见「模拟盘」页」（不再承诺"待成交"）；opens>0 且 pending>0 → 「今日 N 条 buy 已登记，待下一交易日开盘价成交」（登记单真实存在才承诺）；opens>0 且 pending=0（已成交开仓）→ 不显示解释 | 单测两分支：`test_empty_position_note_buy_rejected_never_promises`（无登记单 → 含"均未进入模拟盘/被拒"、不含"待下一交易日开盘价成交"）；`test_empty_position_note_with_buy_pending` 改为插入 pending_entry 单后断言"已登记+待成交"（原测试无 sim_trades 即断言待成交，恰是 L2B-2 点名的错误承诺场景）；`test_no_note_when_position_opened_today`（open 单 → None）不改自证未回归 |
+| L2B-3【P3】 | `scheduler.warm_cache_job` 改调 `routes._warm_async(None)`（单飞互斥入口），不再直连 `warm_dashboard_cache` 绕过 `_warm_active` 标志 | 单测：`test_warm_cache_job_routes_via_singleflight`（monkeypatch _warm_async 捕获，断言走单飞入口）；行为面 `test_warm_async_dedupes_concurrent`（预热线程阻塞期间第二次调用被挡，runs=1，收尾标志复位） |
+| L2B-7【P3】 | bottom.html `/bottom/group` fetch 补 `if (!res.ok) throw new Error("HTTP " + res.status);` ——500 错误页不再注入 tbody，走既有 catch 人话提示（"加载失败，收起后再展开可重试"，失败不置 loaded 可重试） | 渲染后内联 JS `node --check` 通过；模板护栏 `test_group_fetch_checks_resp_ok`（断言 `res.ok` 检查存在）；既有片段接口测试（去重/白名单/空组）不回归 |
+
+**测试变更明细**：tests/test_batch2_seg2.py +8（TestFormActionsCarryQuery 5：平铺全带/默认裸/片段两态/端到端 roundtrip/scan 横向；TestWarmJobSingleflight 2；resp.ok 护栏 1。注：`_mock_bottom_net` 补 llm_config mock，使行内分析按钮在测试环境渲染）；tests/test_batch2_dashboard.py +1 改 1（buy 拒绝/已登记两分支）；tests/test_bottom.py 改 1（_render 补 `bottom_qs=""`）。
+
+### 批次二小修包记录（2026-09-15 03:35，开发；L3 复验 L3B-R1 + L4 红队到期条件 L4B-1~4）
+
+**pytest：426 passed**（修复前 411 + 新增 15，另改 1 个既有断言；0 回退）；`import stock_monitor.main` OK。8304 起服务复验后已 kill，DB 复核 bottom_watchlist=637、watchlist=8（加自选端到端测后已删恢复）、cash=1,000,000（8301 旧进程未动）。
+
+| 项 | 修复内容 | 复验证据 |
+|---|---|---|
+| L3B-R1【P2】 | `_bottom_back` 泛化为 `_page_back(request, base)`（剔 err/msg、urlencode），`scan_analyze` 两处回跳改 `_page_back(request, "/scan")`——表单 action 已透传（L2B-1），处理器侧不再丢弃 | 单测 `test_scan_analyze_keeps_query`：POST /scan/analyze?sort=pct_change&dir=asc（mock jobs.submit）→ 303 Location 含 sort/dir+msg；capture 断言任务名"LLM精选5只" |
+| L4B-1【盘前窗口+持仓明细】 | ①盘前判定放宽：`工作日(weekday<5) 且 now<09:25` 即盘前态，不依赖 is_trade_date 当日确认（日历要 09:15 集合竞价才有当日数据）；日历未确认时做T提示改「今日做T计划将于 09:25 自动生成（持仓股；今日是否交易日以日历确认为准）」；②昨日摘要从纯计数升级为持仓股明细：查最近有分析交易日（非 mock）的全部决策，按 symbol 取最新一条，过滤 watchlist 有真实持仓（cost+quantity）的股，逐只渲染 决策徽章+名称+结论摘要（截 60 字）+详情链接；无持仓决策显示「昨日决策均非您的持仓股」 | 单测 7 个（TestPremarketWindowAndNonTrading）：8:50 日历未确认→盘前态+留余地话术；已确认→不带括号说明；8304 凌晨实测（周二 03:3x，日历未确认）：`GET /` 渲染「昨日决策摘要（2026-09-14）：13 条决策 · buy 1 条」+ 持仓股明细行（观望 62% 有研新材 + 结论 + 详情）+ 留余地做T提示，无"今日未跑"警报；375px 盘前截图 /tmp/batch2_seg2/dash_premarket_375.png |
+| L4B-2【平铺截断】 | 排序视图改「前 `FLAT_PAGE=50` + 加载更多」：保序截断（第 1 行仍是答案）；`/bottom/group` 扩展 `status=all`（平铺余量）+ `offset`（容错解析，非法回 0）+ 每页 `GROUP_PAGE=100`，剩余时片段尾部渲染「还有 N 只，加载更多」按钮行（data-status/sort/dir/offset/exclude）；分组懒加载同款截断；前端事件委托（`button.group-more`）用 `<template>` 解析片段后 append 到本表 tbody，成功移除旧按钮行、失败可点击重试；平铺标题改「已显示 x / 共 N 只」 | 8304 实测：`/bottom?sort=near20_pct&dir=asc` = **107,791B（<150KB 达标，原 1.04MB 降 89.7%）**、b-row=50、首行 688795（全场最深）、「已显示 50 / 共 631 只」「还有 581 只」；`/bottom/group?status=all&offset=50` → 100 行+下一页 offset=150+剩余 481；分组 stabilizing → 100 行+剩余 347。单测 4 个（TestFlatPagination）：75 只→50 行+体积断言+首行答案；≤50 无按钮；150 只分组翻页/offset 容错；status=all 保序接续（offset=50 首行=600050，seed 公式 drop=-40+k） |
+| L4B-3【成份股加自选】 | scan 路由传 `watch_symbols`（已自选集合）；scan.html `WL_SET`（tojson 注入）+ 板块成份股表加「操作」列：未自选→`POST /watchlist/add` 表单按钮（T3 拦截处理器自带），已自选→「已自选」灰字标注 | 端到端：`/scan` WL_SET 初始 8 只 → POST /watchlist/add symbol=601398（工商银行）→ 303 /，watchlist 8→9 → `/scan` WL_SET 含 601398（该股行渲染"已自选"）→ DELETE 恢复 8 只。护栏测试 `test_scan_board_add_to_watchlist` |
+| L4B-4【非交易日要点】 | `_today_brief` 增 `non_trading`（日历确认非交易日且已出盘前窗口=周末全天/节假日 09:25 后）；cycle 非 run 态改写为 `non_trading`；dashboard 模板：日循环行「📅 今日非交易日（周末或节假日），无日循环…」、今日决策空态「今日非交易日，暂无新决策」（不渲染"可点分析"邀请） | 单测：周六 10:00 → premarket False+non_trading True+cycle non_trading；周二节假日 10:00 同；已跑记录不被改写（run 态 survives）。周末本就 weekday>=5 不进盘前态 |
+| L4B-2 顺手两行字 | dashboard 表头 title：今日列=「今日涨跌幅；\|涨跌幅\|≥3% 或 量比≥2 记为「今日异动」（影响行序，异动股排前）」；技术面列=「均线多头且（MACD金叉或红柱）=转强；空头且（死叉或绿柱）=转弱；其余=震荡。原始数值见单元格悬停提示」 | 渲染页 grep 两句均在；护栏 `test_dashboard_th_rule_tooltips` |
+
+**测试变更明细**：tests/test_batch2_seg2.py +15（TestPremarketWindowAndNonTrading 7：未确认/已确认/周末/节假日/run 态不被改写/持仓明细同股取最新/无持仓一句话；TestFlatPagination 4：截断体积+首行答案/页内无按钮/分组翻页+offset 容错/status=all 保序接续；scan_analyze 透传 1；护栏 3：表头 title/加自选/盘前与非交易日分支文案。本地补 `_insert_symbol`/`_insert_analysis` helper）；tests/test_batch2_dashboard.py 改 1（昨日摘要断言跟随 holdings 键结构）。**已知口径**：盘前窗口判定 `now_dt.weekday()<5`，周中节假日 09:15 前暂按盘前渲染（做T提示自带"以日历确认为准"留余地，09:25 后转非交易日态）。
+
+**交付状态**：以上与小修包前全部改动在工作区未 commit，待主控复核后统一提交。
+
 
 ## 7. 评审记录
 
@@ -722,6 +818,135 @@
 
 —— A股用户，2026-09-14
 
+### REVIEW 批次二·L2 代码走查（2026-09-15，评审员L2B）
+
+> 对象：未提交工作区改动（基线 9cd23b6 之后，批次二两段合计）：14 个修改文件 + 3 个新增（`templates/_bottom_rows.html`、`tests/test_batch2_dashboard.py`、`tests/test_batch2_seg2.py`）。方法：全量 diff 溯源（22 处改动点逐一对照 DECISION-5/6/10/7/8/9 与批次一收尾挂账清单，见文末覆盖率）+ 关键依赖源码核读（cache.py peek/invalidate、bottom.py watch_rows/STATUS_LABEL、paper/engine.py handle_decision 三处 buy 拒绝分支、datasource/em.py board_constituents、iterate.py 门槛常量）+ **渲染模板真实表单链路核对** + 横向 grep（reload/href/自动刷新文案/mock 残留口/pyproject）+ 复跑 `uv run pytest -q` = **402 passed**（与开发自测一致，0 回退）。只读评审，未改任何业务文件。
+
+**发现（L2B-N：严重度 + file:line 证据 + 状态）**
+
+- **L2B-1【P1·必须修复】/bottom 三个 POST 表单的真实链路不携带 sort/dir——排序透传机制（_bottom_back）在浏览器里拿不到参数，D7 验收句「点行内按钮回来不丢」不成立**。服务端 `_bottom_back(request)` 靠 `request.query_params` 透传（routes.py:318-325），但渲染页面上三处 POST 表单 action 全是裸路径、无 hidden 字段：`/bottom/scan/full`（bottom.html:63）、`/bottom/watch`（bottom.html:66）、行内「分析」与展开详情「重新分析」（_bottom_rows.html:17、:30，宏内 `action="/bottom/analyze/{{ r.symbol }}"`）。浏览器提交 `action` 不含 query → `query_params` 为空 → 303 回裸 `/bottom` → 用户按「连续未涨」排好序、点第 1 行「分析」，回来排序丢失回重点视图（用户 §4.6 A3 明文条件「排好后点行内『分析』回来不能丢排序」）。**开发自测 curl 是手工把 `?sort=…` 拼在 POST URL 上验证的**（§7 批次二第二段自测「回跳透传实测」），两个测试同款手工传参（test_batch2_seg2.py:213、:221）——服务端逻辑为真，但都没验证「渲染出的表单会不会带上 query」，与批次一 L2-1/L2-2「只断 303 未验渲染」同类盲区。修法（约 6-10 行）：模板给三个表单 action 渲染当前 query（context 已有 sort_key/sort_dir，可拼 `?{{ ... }}`），或各表单加 hidden sort/dir 输入；宏需从调用方接收排序上下文（/bottom/group 片段响应同样要带）。状态：**必须修复（阻塞放行）**。
+- **L2B-2【P2·建议随批修复】空仓解释的 buy 分支存在误报路径：buy 被模拟盘拒绝时页面承诺「待下一交易日开盘价成交」，实际永远不会成交**。routes.py:301 在 `n_buy>0 且今日开仓数==0` 时输出「今日 N 条 buy 待下一交易日开盘价成交（模拟盘次日开盘买入）」；但 `engine.handle_decision` 对 buy 有三处静默拒绝 return None（engine.py:84-87 已有活跃持仓跳过、:106-110 组合约束后目标金额过小放弃、:112-115 现金不足放弃）——这些场景 analyses 有 buy、sim_trades 无新行（opens==0），文案对老板做出不兑现的承诺（「被骗三次就再也不打开」红线的页面版）。修法：该分支改为查询「今日 buy 是否真的登记了 pending（有无 trade 行）」，未登记时说「buy 信号未进模拟盘（仓位/现金约束）」或直接不承诺。状态：建议随本批或批次三 C1 顺手修。
+- **L2B-3【P3·仅登记】调度器预热任务绕过单飞标志**：`warm_cache_job` 直接调 `warm_dashboard_cache()`（scheduler.py:31-38），不经 `_warm_async` 的 `_warm_active` 互斥（routes.py:146-173）——与请求路径骨架兜底预热理论上可并发双拉（8 只×约 6 子请求×2）。main.py:18 注释「统一入口保证单飞互斥」只对 lifespan 成立，对调度器路径名不副实。频率低（每 refresh_minutes 一次 vs 请求兜底仅冷骨架时触发）、无正确性风险，仅重复拉源。建议 warm_cache_job 改调 `_warm_async()`（一行）。
+- **L2B-4【P3·仅登记】今日要点门槛行两处小口径**：①版本硬编码 `"v1"`（routes.py:286 `threshold_status("v1")`）——B4 版本切换入口上线后不会跟随，届时需随 B3/B4 改；②模板标签「T+5 决策 N/50」少了「buy」二字（dashboard.html「T+5 决策 {{ tracked }}/{{ tracked_total }}」），迭代页原文是「已跟踪 T+5 的 **buy** 决策」——有「（口径同迭代页）」兜底不算误导，B3 改口径时一并校准。常量取自 `iterate.MIN_TRADE_DAYS/MIN_TRACKED_DECISIONS`（非硬编码）✓。
+- **L2B-5【P3·仅登记】非交易日看板显示「今日日循环未跑」**：`_today_brief` 的 cycle 态只对比日期（routes.py:246-252），周六/节假日打开显示「⏳ 今日日循环未跑——服务在场时每个交易日 15:20 自动执行」（dashboard.html）——后半句已 hedge「每个交易日」，但严格说今日本就不该跑，可加 is_trade_date 判定显示「今日非交易日，无需跑」。同源：cron 用 Asia/Shanghai（scheduler.py:163）而 `today()`/`datetime.now()` 用服务器本地时区（db.py:140-142、routes.py:202）——当前单机部署（上海时区）无实害，跨时区部署会错位，登记备忘。
+- **L2B-6【P3·仅登记（L2-5 家族残留，移交 B5）】mock 口径横向补扫结果**：批次二新挂账点全做了（brief 剔 mock ✓ routes.py:265、_row_group 剔 mock ✓ :56、analyses 徽章 ✓）；仍混 mock 无标注的口：①看板「最新决策」列与 /quotes decisions 共用的 `_latest_analysis_map` 不过滤 mock（routes.py:103-113）——某股最新一条是 mock 时徽章无「测试」标（先前已存在，非本批回归）；②/scan「今日分析记录」查询无 mock 过滤也无徽章（routes.py:723）。列表级过滤开发已声明移交 B5（§7 挂账范围说明），维持移交。
+- **L2B-7【P3·仅登记】两处前端 fetch 缺 `resp.ok` 检查**：①`/bottom/group` 懒加载（bottom.html:211-213）`await (await fetch(...)).text()`——服务端若 500，错误页 HTML 被注入 tbody（浏览器剥离非 tr 内容，表现为空白而非「加载失败」提示；`dataset.loaded` 未置位故可重试，无死锁）；②`loadBoard`（scan.html）JSON 解析失败有 try/catch 兜底 ✓，但 500 JSON 错误页同样会走 catch 显示人话 ✓——仅 ① 需补 `if (!r.ok)` 一行。触发前提是服务端 500（当前 watch_rows 已包 try/except，latest_analyses/board_map 有内部降级，概率低）。
+- **L2B-8【P3·仅登记】D9「五要素」在抄底页卡片的映射偏差**：DECISION-9 字面五要素（名称/现价/涨跌/决策徽章/一句话结论）在看板卡片全齐（dashboard.html:145-193 含 data-label 今日/技术面/最新决策 ✓）；抄底卡片主体为 代码/名称/现价/近20日跌幅/连续未涨/状态徽章/操作（_bottom_rows.html:8-20），「今日涨跌」与「抄底评估徽章」在展开详情（:24、:30）需多点一次。TA-8-5 要求的「状态徽章不得瘦进展开」已满足；属可接受取舍（抄底 600+ 行多数未评估），建议 PM 知悉备案，不算违规。
+- **L2B-9【观察·不评级】D10 实现形态与提案文字的出入**：提案写「保留上次渲染数据先出页面」，实现是 `cache.peek`（cache.py:22-26，**过期即 None，无 stale 档**）= 骨架优先+后台预热+8s 局部刷新。验收口径「冷启动 ≤3s 出现有内容的页面（含骨架态）」明确允许骨架态且实测 1.5s 达标——满足验收、偏离提案字面，记录在案防后续对「stale」产生错误预期。
+
+**核对通过项（正判定，均带证据）**
+
+- **A1 日循环写键**：防半程=整轮跑完才写（scheduler.py:70-89），逐只失败计 errors 仍写（有测试 :72-83）、结算/评估抛错不写（测试 :85-95 锁定）；手动与定时共用 `run_daily_cycle`（/run/daily → jobs.submit 同函数，routes.py:529-534）天然统一 ✓。三态+盘前态边界：跨零点 → `date != today` → not_run 带上次时间 ✓；非交易日 → premarket=False（见 L2B-5）；盘前态只承诺昨日摘要+09:25 计划提示（routes.py:224-238，测试锁定 n_today==0 不造盘前内容）✓。今日决策查询 `created_at >= today()` 为字符串前缀比较，23:59:59 的记录正确包含、昨日 23:59 正确排除 ✓。门槛行「口径同迭代页」说明在位、常量引用 ✓。
+- **A2 自选股重点化**：行序=Python 稳定排序（routes.py:137）+ 基序 added_at DESC（:125），同组内次序确定不跳动 ✓；异动定义常量与注释一致（ACTIVE_PCT=3.0/ACTIVE_VOLUME_RATIO=2.0，routes.py:47-48），含等号边界有测试（2.99→3 组、3.0→2 组）✓；_tech_summary 纯函数 None→「—」（:70）、无「背离」承诺 ✓；data-fp 指纹=analysis id（dashboard.html:181），服务端/客户端同源 `_latest_analysis_map`，id 不变不动 DOM、变化才 innerHTML（escText 转义，:236-244）——决策变化判断可靠，无闪烁面；/quotes 响应增量约 8 行 JSON 可忽略，新增每 5s 一次轻量 `MAX(id) GROUP BY` 查询（191 行表）无感 ✓。
+- **A6 冷启动**：单飞锁正确（`_warm_lock`+`_warm_active`，lifespan 与请求路径共用 ✓；调度器路径例外=L2B-3）；预热异常逐只计数+log.warning 不静默（routes.py:160-165，测试锁定 fail 计数）✓；swapWarmTable 重试有界（skelTries≥3 封顶，撞填表顺延同样计数，dashboard.html:272-291），>60s 强刷时内部再查 inputBusy 顺延、不会撕掉填写中的表单 ✓（骨架耗尽残留=开发已登记的已知边界）；预热频率 8 只×6 子请求/refresh_minutes，且启动预热走守护线程不阻塞 serve（main.py:22，CB-4 教训已吸收）✓。
+- **A3 抄底页**：parse_sort 白名单外回退 None 不抛错不注入（routes.py:353-358，测试含 `1; drop table`）✓；sort_rows 全场平铺稳定（Python sorted + 底层 watch_rows 以 (STATUS_ORDER, drop_20d) 确定排序 bottom.py:347 → 并列值次序跨刷新确定不抖，连跌并列 3 只输出恒定，开发已登记数据形态）✓；/bottom/group status 白名单（STATUS_LABEL 四键含 exited，bottom.py:43）+ exclude 正则 `[0-9A-Za-z]{4,6}` 去重（routes.py:860-862）；**计数闭合算法复核**：group_counts=全场排序后 rows[20:] 按状态计数（routes.py:825-828），懒加载返回 组总数−重点20交集，数学上必然闭合——开发实测 20+167+435+9=631、447−12=435 与算法互洽 ✓；宏两上下文同一渲染源（bottom.html:110-111 与 /bottom/group 同 import `_bottom_rows.html`）✓；14→7 列信息全部可达：今日/10日涨次/MA20乖离/80日回撤/板块(弹窗+涨跌)/量能/抄底评估徽章+重新分析/进池 九项全在 b-extra（_bottom_rows.html:21-33）✓；_bottom_back 三个 POST 服务端全覆盖（routes.py:914/934/951/963）但真实表单链路断裂=L2B-1。
+- **A4 扫描页+板块**：`^BK\d{4,6}$` 白名单（routes.py:755）覆盖东财板块码形态（BK+4~6 位数字；实测 BK0475 银行 42 只通过、`b:90 t:3` 注入串与 BK12 位数不足被拒——em.board_constituents 的 `fs=b:{code}` 拼接（em.py:283-295）在白名单后才发生，无注入面）✓；/boards 与 /scan 共用 key=boards TTL 120s 同一缓存条目 ✓；成份股 limit=100 一次拉全 + 前端 30 截断展开（scan.html MORE_N）✓；「靠不靠谱」摘要数字与 /review 同源 `stats.strategy_stats()` 且带版本标签（stats_rows[0]=v1）✓；scan 排序复用同套 parse_sort/sort_rows 白名单 + 浅拷贝不写回共享缓存（routes.py:709-715）✓。
+- **A5 移动端**：媒体查询全部包在 `max-width: 767.98px`（base.html:74-88），≥768px 桌面零改动零回归 ✓；data-label 覆盖完整：dashboard 9 列+骨架格、bottom 主表/分组表/今日记录、scan 候选/观望/回避/今日记录 + JS 板块表（含懒加载片段 _bottom_rows.html 逐格）✓；`tr[hidden]{display:none}` 守卫（base.html:81）正确防 b-extra 与 bd-more 行被 `display:block` 顶开，收起功能保留 ✓；五要素看板卡片全齐（抄底页偏差=L2B-8）；记持仓表单/分析/删除在卡片内可达（开发 375px 截图佐证）✓。
+- **测试质量**：两个新文件 74 个测试**全文抽读**（超过 12 个的要求）；断言主体为真断言——键写入/不写入（DB 断言）、闭合算术（12−2=10、28 行平铺、榜一 symbol）、303 Location 通道、边界等号（3.0/2.0）、渲染文案与负断言；模板字符串护栏（base/dashboard/A5 五条）属声明的护栏目的，沿用批次一先例可接受；test_premarket_renders 双形态 or 断言偏弱但已注明真实时钟原因。**test_bottom.py / test_user_view.py 适配核实为语义跟随、非掩盖回归**：abc→「代码格式无效」是挂账1 拦截前移的新契约（行为改进）；「板块列」断言改 `data-label="板块"` 与列移入展开详情的新结构一致，openSector/徽章断言保留；「触发：」负断言 scoped 到 `<script>` 前是因 decCellHTML JS 常量含同款文案，改法正确（同 test_intraday 先例）。**测试盲区**：回跳透传两用例均手工给 POST 拼 query 参数（test_batch2_seg2.py:213/:221），未覆盖「渲染出的表单是否带 query」——正是 L2B-1 漏网原因。
+- **约束遵守**：bottom.py 状态机零改动（diff 仅 watch_rows 增加可选 statuses 参数 + SQL 参数化，无状态流转逻辑变更）✓；无真 LLM 新调用路径（_today_brief 纯 DB 聚合、预热不触 LLM）✓；pyproject.toml/uv.lock 未动（git status 核实）✓；中文 docstring/注释风格与既有一致 ✓；`uv run pytest -q` = **402 passed** 复跑证实 ✓。
+- **横向排查**：整页 reload/href 导航全站 0 处、「自动刷新」承诺文案 0 处（grep 核实）✓；新接口降级完备性：/boards 与 /board/{code} 均 ok:False+人话（行情源异常不抛 500）、/bottom/group 容错片段——同批新接口无「未缓存/未降级」兄弟（/board/{code} TTL 120s ✓；/bottom/group 直读 DB 无缓存，本地 SQLite 查询代价可接受）；mock 残留口=L2B-6（已列）。
+
+**总结论：修复后放行。** 必须修复项 1 条：**L2B-1（P1，/bottom 三个 POST 表单透传 sort/dir——服务端 _bottom_back 已就绪，补模板表单约 6-10 行）**。建议随批修复：L2B-2（P2，空仓解释 buy 分支的「待成交」误报文案）。仅登记：L2B-3~L2B-8（含 D9 抄底五要素映射备案）、L2B-9（D10 形态观察）、门槛/时区两处小口径（L2B-4/L2B-5）。批次一收尾挂账 5 项（/bottom/watch 拦截、mock KPI 口径、review 开关条件、analyses 测试徽章、toast 9s+积压强刷+扣住小字）全部核实兑现；A1/A2 局部上屏与空仓解释两项 L4 挂账已兑现（上屏链路的真实 LLM 任务联调仍按开发自述留待批次三 C1/C2）。
+
+**溯源核对覆盖率**：22/22 处改动点全部有出处（scheduler 写键+预热任务→D5/D10；main lifespan→D10；routes _today_brief/_row_group/_tech_summary/latest_analysis_map→D5/D6+L4-7①；bottom_watch_add 拦截→L4-3；review has_mock→L4-1①；analyses 徽章→L2-5 挂账4；paper/dashboard KPI 标签→L4-1②；base toast/hint→L4-4①/L4-5；_redirect/& 连接+parse_sort/sort_rows/th_links/_bottom_back+/bottom 重写+/bottom/group+bottom.py statuses+_bottom_rows.html→D7+TA-8/9；scan 排序/折叠/靠不靠谱/boards//board/{code}→D8；base 媒体查询+dashboard data-label→D9；dashboard title→D6；两测试文件+两测试适配→对应 DECISION；shared-worklog=开发自测记录属允许写入区）。确认清单未写而代码做了的：无（L2B-9 为实现形态与提案文字的出入，验收口径满足）。
+
+—— 评审员L2B，2026-09-15
+
+### REVIEW 批次二·L3 实测走查（2026-09-15 02:21–02:50，体验官L3B）
+
+> 对象：批次二全部未提交工作区改动（两段：A1 今日要点/A2 自选股重点化/A6 冷启动 + A3 抄底页/A4 扫描页板块/A5 移动端；与 L2B/L4 独立并行）。方法：**真起服务**（`uvicorn --port 8304`，`SCHEDULER_ENABLED=false` 全程零 LLM 调用）+ curl 真操作 + sqlite 只读对账 + headless Chromium 截图（375/1440px，`/tmp/b2l3_{dash,bottom,scan}_{375,1440}.png`）+ **CDP 真实点击 harness**（`/tmp/b2l3_harness2.mjs`，Input.dispatchMouseEvent 走真实输入管线：分组懒加载展开/行展开/板块下拉选银行/applyQuotes 局部上屏，8/8 断言 PASS）+ 补跑 `uv run pytest tests/test_batch2_dashboard.py tests/test_batch2_seg2.py`（46+28 全过）。8301 旧进程（PID 9028）未动。收尾已 kill 8304，复核 watchlist=8、cash=1,000,000、bottom_watchlist=637、settings 4 行原键（daily_cycle_at 临时键已删）。
+
+**25 条判定一览：24 条达标 + 1 条改判（L3B-16 服务端机制达标、浏览器真实表单链路不达标=印证 L2B-1）**。L3B-3/L3B-5 为单测+代码级、L3B-8 为链路级（真实 LLM 任务受零 LLM 约束未触发，条目内标注）。
+
+- **L3B-1 日循环三态 ✔**：missing 态（今日实况，键缺失）→「暂无日循环执行记录（今日收盘流程完成后此处更新）」，全页「未知」字样 grep=0；run 态与 not_run 态以临时写键实测（测毕即删恢复原状）：run 态逐字渲染「✅ 今日日循环已跑（15:20）：分析 8 只 · 失败 1 · 评估 7 条 · 今日结算：成交待买 2 · 平仓 1」——数字与键值逐一一致；not_run 态「⏳ 今日日循环未跑（上次：2026-09-14 15:21）—— 服务在场时每个交易日 15:20 自动执行」。今日无真实日循环（今日 analyses=0），故「数字与 DB 对照」以写键值=渲染值方式验证。
+- **L3B-2 今日新决策 ✔**：sqlite `COUNT(*)=0, SUM(buy)=0`（今日），页面「今日暂无新决策（可点行内「分析」，或等 15:20 日循环自动跑）」诚实一致；buy 行形态（badge+名称+holder_action 徽章+理由 join+详情链接+真实 created_at）由单测锁定（test_batch2_dashboard.py 五粮液 reasons[:2] 断言）。
+- **L3B-3 空仓解释 ✔（单测级）**：今日无分析无法真实触发 n_today>0 分支；`test_empty_position_note_zero_buy` 断言精确文案「今日无新开仓：2 条决策中 0 条 buy」PASSED（另有 buy 待成交分支用例）。注：L2B-2 指出的 buy 分支「待成交」误报路径与本条不冲突——本条验证的 0-buy 分支文案准确。
+- **L3B-4 门槛进度 ✔**：页面「迭代门槛：跨度 9/20 交易日 · T+5 决策 0/50（口径同迭代页）」与 sqlite 实算一致（v1 distinct substr(created_at,1,10)=9；v1 buy 且 t5_pct 非空=0，与 iterate.py:34 同口径）。
+- **L3B-5 盘前态 ✔（代码级+单测级）**：routes.py:219 `premarket = is_trade_date(tday) and now<09:25`；实测 02:2x `is_trade_date('2026-09-15')=False`（交易日历 08:30 刷新前不确认，开发 §8 已登记口径）→ 盘前态按设计不触发、当前凌晨按普通态渲染（与本walkthrough全部页面实况吻合）；昨日摘要只承诺分支由 `test_premarket_shows_yesterday_only`/`test_premarket_renders_yesterday_summary` 锁定（PASSED）。
+- **L3B-6 自选股行序 ✔**：`row-holding`×1（600206 唯一真实持仓=第 1 行）+`row-other`×7；组1（今日新决策）空=今日 0 分析；组2（异动）按盘后快照（09-14 收盘）判定：无 |pct|≥3%（600206 自身 +3.73% 但持仓组优先）、量比全 0.51~1.07 均<2——规则与数据吻合；组内 added_at DESC 稳定序保持；8 行 data-fp 齐全。
+- **L3B-7 列 13→9 ✔**：9 个 `<th>`；技术面合成列一句话结论+title 明细（「转弱 · RSI47」/title「5日 +1.29% · 均线空头 · MACD柱 -1.321 · RSI14 47.4 · 量比 1.07」）；003032 空头+红柱微正=「震荡」——「空头金叉不轻许转强」边界正确；「删除」按钮 margin-left:12px×8 与「分析」拉开。
+- **L3B-8 局部上屏 ✔（链路级）**：`/quotes` 含 quotes+decisions+time，decisions 载荷=各股最新分析（id/decision/confidence/holder_action/entry_trigger/created_at）；CDP harness 以伪造决策 `{id:999999, buy 88%}` 调 applyQuotes → 该行 `data-fp` 191→999999、单元格经 decCellHTML 重建为「买入 88% 持有 触发：HARNESS-TRIGGER-TEST」、`data-label=最新决策` 保留（A5 卡片不丢标签）。真实 LLM 任务下 ≤10s 上屏仍未实跑（零 LLM 约束，维持开发登记，建议批次三 C1/C2 联调补观察）。
+- **L3B-9 独立 title ✔**：`<title>自选看板 · stock-monitor</title>`。
+- **L3B-10 冷启动 ✔**：重启后首个 `GET /` = **2.30s / 40,045B / 200**（≤3s 达标；页面含今日要点区+8 行+骨架兜底 JS），热加载 **0.23s**（对照开发自测 1.50s/0.21s；本次冷测时 lifespan 预热线程已并行约 2s，测得值略高仍达标）。8304 独立进程独立内存缓存，与 8301 旧进程无共享。
+- **L3B-11 抄底默认视图 ✔**：**57,232B / b-row=20**（基线 608KB，-90.6%）；第 1 行 **688795 摩尔线程-U -41.4%** = sqlite `json_extract(stats,'$.drop_20d')` 全场最小（-41.35）；top5 页面序与 DB `ORDER BY drop_20d ASC` 逐一一致；顶部「📌 重点规则一句话」在位。
+- **L3B-12 排序 ✔**：`/bottom?sort=stall_days&dir=desc` → 631 行平铺 1,040,214B，第 1 行 688802（consec_down=10=DB 并列最大 4 只之一：301232/688041/688702/688802，取其 1 即答案正确；并列数较开发自测 3→4 属数据漂移非缺陷）；表头「连续未涨▼」当前列反向标记；`sort=xxx<script>alert(1)</script>` → 200 回退默认 20 行视图、页面 0 处注入残留。
+- **L3B-13 默认页体积/行数 ✔**：57,232B + 20 行（同 L3B-11 实测）。
+- **L3B-14 分组懒加载 ✔（真实点击）**：页面 4 组 details 带计数（阴跌中 167/已现止跌 435/收复MA20 9/已出池 6 只留档），20+167+435+9=631 与在池数闭合；`/bottom/group?status=falling&exclude=重点20` → **167 行**（DB falling 175 − 重点区内 8，闭合）；stabilizing 无 exclude → 447 行（435+12）；`status=hack<script>` → 「未知的状态分组」；**CDP 真实点击展开 falling 组 → 懒加载插入 167 行、`dataset.loaded=1` 防重复、组内与重点 20 零重复**——补上开发挂账请求的「真实点击」验证。
+- **L3B-15 行展开详情 ✔（真实点击）**：点击 tr.b-row → b-extra 详情行展开，8 个 data-label 字段齐全（今日/10日涨次/MA20乖离/80日回撤/板块/量能/抄底评估/进池；标签由 CSS `::before content:attr(data-label)` 渲染，值实测：-3.31% / 1 次 / -29.4% / -54% / 半导体+0.5% / 明显缩量 / 观望 70% / 2026-09-13）。
+- **L3B-16 回跳透传 △（服务端机制 ✔，浏览器真实链路 ✗=印证 L2B-1）**：服务端机制实测有效——`POST /bottom/watch?sort=stall_days&dir=desc`（symbol=999999）→ 303 `Location: /bottom?sort=stall_days&dir=desc&err=代码无效或行情源查无此股：999999，未添加`，`abc123` → `err=代码格式无效…`，bottom_watchlist 637 不变。**但渲染页面三处 POST 表单 action 全部为裸路径无 query**（排序态页面实测：`action="/bottom/watch"`、`action="/bottom/scan/full"`、行内 `action="/bottom/analyze/688802"` 等）——真实用户点按钮提交时 query_params 为空，303 回裸 /bottom 排序丢失，与 L2B-1 同源同判（L2B-1 P1 成立，本条留下渲染层 curl 证据）。
+- **L3B-17 bottom 375px ✔**：`/tmp/b2l3_bottom_375.png` 每股一卡：代码/名称/现价/近20日跌幅/连续未涨/状态徽章/分析按钮全可读可点；第 1 行 688795 -41.4%；规则句与排序下拉可达。
+- **L3B-18 scan 折叠 ✔**：3 个 `<details class="card fold">` 均无 open：靠不靠谱标题带「策略 v1：buy 命中率 暂无（样本 0 次）·点开看全部策略成绩单」、观望池（2 只）、回避池（12 只）。
+- **L3B-19 板块选择器 ✔（真实选板块）**：/scan 下拉 596 个 option，含「银行Ⅱ（+0.88%）」（非 Top8 强势）；CDP 真实选择 → 成份股表 **42 只**（首行 瑞丰银行 5.13 +2.19% 主力净流入 -798万，尾行 邮储银行 -0.18%，降序正确）+ 状态行「共 42 只（按当日涨跌排序，停牌无价股不含）」；`/boards` → 596 板块涨幅降序（医疗研发外包 +5.75% 居首）；`/board/BK0475` curl 0.16s/42 rows；注入 `BK0475<script>` 与 `BK12` 均拒「板块代码格式无效」。
+- **L3B-20 候选排序 ✔**：默认原序（600609/300659/605011…）≠ `sort=pct_change&dir=desc`（688023 +9.44 → 688030 +9.36 →…实测降序）≠ `sort=price&dir=asc`（各风格块各自升序实测：3.52→197.68、7.3→299.88）。
+- **L3B-21 scan 375px ✔**：`/tmp/b2l3_scan_375.png` 板块查询卡（共 596 个）/Top8 可点/靠不靠谱折叠/候选卡片（代码/名称/现价/今日/入选信号）可读。
+- **L3B-22 移动端三页 ✔**：`/tmp/b2l3_{dash,bottom,scan}_375.png`；dash 卡片五要素齐+持仓卡（成本 45.4 · 100 股 +4.1% + 做T/改持仓）+分析/删除可达。注：dash 首拍遇 ctx 缓存 TTL 过期骨架态（swapWarmTable 8s 兜底属设计内），预热后重拍全量态正常——顺带验证骨架态在手机上可读、决策/持仓/要点区不受骨架影响（与开发登记一致）。
+- **L3B-23 桌面 1440px 回归 ✔**：三页布局不崩——dash 9 列表+KPI+对账行+要点区齐、bottom 7 列重点表+4 组折叠、scan 板块卡+Top8+候选证据链表；结构判断与改造前功能一致，无媒体查询泄漏。
+- **L3B-24 全站回归 ✔**：8 路由 GET 全 200；`/jobs/status` 空任务；服务日志 **0 Traceback / 0 Internal Server Error**（仅腾讯 K 线备用源 501 正常切换 INFO）；pytest 402 由主控跑过未重跑，本轮补跑批次二两文件 46+28 全过。
+- **L3B-25 批次一挂账抽查 ✔**：①`/bottom/watch` 无效代码三态拦截（999999 查无此股/abc123 格式无效，均 303 err 人话文案，0 入库，T3 同款）；②`/?mock=1`、`/paper?mock=1` 渲染「总盈亏（含测试数据）」+「以上 KPI 口径含 mock 测试交易（7 笔 · 已实现盈亏 +11,823）；默认视图仅统计真实交易」，默认视图「总盈亏（仅真实交易）」无说明行；③/review 开关条件渲染：review.html:8 `{% elif has_mock %}` + routes.py:600-603 mock 计数——当前有 mock 开关在（实测渲染），无 mock 不渲染的反向逻辑代码级确认；④/analyses 「测试」徽章 ×95=mock 行数；⑤base.html toast 9000ms（:174）+ 积压强刷 `pendingFlush.length>3 || >60000ms`（:157）+ `#pending-hint`「🔔 有 N 条通知等您离开输入框后显示」（:105/:183）。
+
+**走查新发现（均 P3 不阻塞）**：
+
+- **L3B-26（P3，可延后）**：`/quotes` 的 decisions 载荷为**全历史 symbol** 的最新分析 map（含不在自选的抄底分析股，~190 键），applyQuotes 只命中页面上存在的 `dec-{symbol}` 单元格故无行为影响——仅轮询载荷略大；可按 watchlist 过滤（一行改动，随批次三顺手）。
+- **L3B-27（P3，确认开发已登记的边界）**：/bottom 默认视图冷请求实测 18.7s（631 只心跳逐只拉 K）——DECISION-10 范围只含看板，抄底页冷启动未动（开发 §8 已登记）；懒加载已把渲染体积降 90%，剩余等待为服务端心跳，属已知边界非回归。另：consec_down=10 并列 4 只（自测时 3 只）、板块 option 596（自测时 600）均为数据漂移，「第 1 行=答案」与「600 项级」语义不受影响。
+
+**本次操作对数据的影响申报**：临时写入 settings 键 `daily_cycle_at` 两次（run/not_run 态渲染验证，每次测毕即删，settings 恢复 4 行原键）；`POST /bottom/watch` 999999/abc123 均被拒 0 入库；applyQuotes 伪造决策仅作用于浏览器 DOM 未触库；服务以 SCHEDULER_ENABLED=false 起动全程零 LLM 调用、零任务提交；无其他 DB 写入。
+
+**总结论：修复后放行**（与 L2B 结论一致）。**必须修复项 1 条：L2B-1（P1，/bottom 三个 POST 表单透传 sort/dir——本走查以渲染层表单 action 裸路径的实测证据独立印证，修约 6-10 行模板改动后复验 L3B-16 浏览器链路即可关闭）**。24 条达标项中 L3B-3/L3B-5 单测级、L3B-8 链路级均受零 LLM 约束且有单测/CDP harness 证据兜底；L3B-26/L3B-27 登记 P3 随后续批次。批次一 5 项挂账（L3B-25）全部兑现核实。
+
+—— 体验官L3B，2026-09-15 02:50
+
+### 批次二 · L3 复验（2026-09-15 03:1x，体验官L3B；对照「批次二修复记录」4 项）
+
+> 方法：8304 真起服务（SCHEDULER_ENABLED=false，零 LLM）+ **headless CDP 浏览器级真实交互**（`/tmp/b2r_harness.mjs` 等：真实鼠标点击行内「分析」按钮并以 Fetch 域拦截证实线上请求（应答合成 303 不触服务端，零 LLM）；真实提交「手动加入观察」表单走真实服务端 303）+ 渲染层 DOM/curl 断言 + 源码核读 + 复跑批次二两测试文件（**83 passed**，含新增 9 测）。收尾已 kill 8304，复核 bottom_watchlist=637、watchlist=8、cash=1,000,000（本次对 DB 零写入：999999 走只读拒绝路径）。
+
+| 项 | 判定 | 证据 |
+|---|---|---|
+| **L2B-1 主项（/bottom 表单透传）** | **关闭（已复验，浏览器级）** | ①排序态 DOM：`/bottom?sort=stall_days&dir=desc` 页面 **657 个** /bottom POST action 全部带 `sort=stall_days&dir=desc`（样例 `/bottom/scan/full?sort=…&dir=…`），且无 err/msg 一次性透传；②**真实点击行内「分析」按钮**（688802 行，CDP 真实鼠标事件）：浏览器实际发出的请求为 `POST /bottom/analyze/688802?sort=stall_days&dir=desc`——query 在线上（此前断裂的正是这一环；拦截应答合成 303 未触服务端，规避 LLM）；③**真实提交表单**（排序态填 999999 + 真实点「手动加入观察」）：服务器 303 → 浏览器落点 `URL=/bottom?sort=stall_days&dir=desc&err=代码无效或行情源查无此股：999999，未添加`，黄条全文渲染，落地页 action 仍带 sort/dir；④默认视图 28 个 action 全部裸路径（不画蛇添足）；⑤分组懒加载两态：真实展开默认页 falling 组→插入 169 个 action 裸路径（不被拽到平铺，设计内）；API 级 `/bottom/group?…&sort=stall_days&dir=desc` 片段 action 带 query、无 sort 片段裸路径（curl 双态实测）；⑥开发 TestClient 端到端 roundtrip 用例（按渲染 action 原样 POST 断 303）在位（test_batch2_seg2.py TestFormActionsCarryQuery） |
+| **L2B-1 横向（/scan 精选透传）** | **未关闭（新增 L3B-R1，P2）——修复只做了一半** | 表单侧已修：`/scan?sort=pct_change&dir=asc` 页面精选表单 action=`/scan/analyze?sort=pct_change&dir=asc`（DOM 实测 ✓）。**但 routes.scan_analyze 处理器仍 `_redirect("/scan", msg=…)`（字面裸 /scan，完全不读 query）→ 303 回裸 /scan，候选排序照丢**——表单带的 query 到了服务端被丢弃，修复记录「否则精选后丢候选排序」的声明不成立；同款「只断 action 未断 roundtrip」盲区（test_scan_analyze_form_carries_sort 未覆盖 303 落点）。修法 1~2 行：scan_analyze 读 request query 的 sort/dir（或复用 _bottom_back 同款透传）后 303。注：POST 实测未做——提交即触发真 LLM 精选任务（零 LLM 约束），本条以源码+DOM 为证，源码判定是决定性的 |
+| **L2B-2（buy 拒绝分支话术）** | **关闭（已复验）** | routes.py `_today_brief`：opens=0 且 n_buy>0 → 「今日 N 条 buy 均未进入模拟盘（已有持仓/组合约束/资金不足等被拒），明细见「模拟盘」页」——无任何"待成交"承诺；opens>0 且 pending>0 → 「已登记，待下一交易日开盘价成交」（承诺以真实 pending_entry 单为前提）；opens>0 且 pending=0（已成交开仓）→ 不显示解释。单测 4 分支锁定：`test_empty_position_note_buy_rejected_never_promises`（断言含"均未进入模拟盘/被拒"、**不含**"待下一交易日开盘价成交"）、`test_empty_position_note_with_buy_pending`（改为插 pending_entry 单后才断言"已登记+待成交"——修复前该测试无 sim_trades 即断言待成交，恰是 L2B-2 点名的错误场景，已纠正）、`test_empty_position_note_zero_buy`、`test_no_note_when_position_opened_today` 全过 |
+| **L2B-3（预热单飞）** | **关闭（已复验）** | scheduler.py `warm_cache_job` 改为 `from .web.routes import _warm_async; _warm_async(None)`——与 lifespan/请求路径共用 `_warm_active` 单飞标志，不再直连绕过；测试 `test_warm_cache_job_routes_via_singleflight`（捕获断言走单飞入口）+ `test_warm_async_dedupes_concurrent`（阻塞期第二次调用被挡 runs=1、标志复位）在位通过 |
+| **L2B-7（resp.ok 护栏）** | **关闭（已复验）** | bottom.html:215 `if (!res.ok) throw new Error("HTTP " + res.status);`——500 错误页不再注入 tbody，走既有 catch「加载失败，收起后再展开可重试」（loaded 不置位可重试）；护栏测试 `test_group_fetch_checks_resp_ok` 在位 |
+| **回归** | **通过** | 批次二两测试文件 **83 passed**（402→411 口径中的 +9 全在其中）；8304 实测 /bottom 默认 200（57,362B/20 行，+130B 为模板 qs 改动成本）、/scan 200（87,730B）、排序态 200；服务日志 0 Traceback / 0 Internal Server Error |
+
+**复验操作对数据的影响**：零 DB 写入（999999 只读拒绝路径；analyze 点击被 Fetch 拦截未触服务端）；settings 键未动。
+
+**复验结论：4 项中 3 项关闭；L2B-1 主项浏览器级关闭，横向 /scan 残留 1 条（新登记 L3B-R1，P2，1~2 行修）。可进 L4**——建议 L4 照常进行，L3B-R1 随批或批次三顺手修（不阻塞：/scan 排序是查询参数态、精选本身仍正常提交，损失仅"精选提交后回到默认序"）；同时请开发更正修复记录表中 /scan 行的表述（现状是"action 已透传、处理器未用"，非"精选后不丢排序"）。主控若要求 100% 闭环后再进 L4，则差这一条两行修。
+
+—— 体验官L3B（复验），2026-09-15 03:1x
+
+### REVIEW 批次二·L4 红队挑战（2026-09-15，A股用户）
+
+> 立场：25 年股龄老股民，行使"我会不会用"否决权，逐条挑战 DECISION-5~10 交付物。方法：只读——通读批次二全量 diff（dashboard/bottom/scan/base/_bottom_rows 模板 + routes.py 关键函数）+ 独立复读关键依赖源码（trading_days.py 的 is_trade_date 盘前判定链、`/board/{code}` 返回结构与 scan.html 渲染、swapWarmTable 行序逻辑、PER_KEY_DEFAULT_DIR 默认方向）+ 复用 L2B/L3B（含复验）已留实测证据不重复造数 + 对照我 §4.4/§4.6 历史条件逐条核销。未改任何业务文件、未起服务、未碰 DB。
+
+**逐条判定（L4B-1~10；每条附 有用/无所谓/反而更难用）**
+
+- **L4B-1 今日要点区：有条件通过（有用，但对我最常用的 8:50 时段不生效）**。白天/收盘后打开：✅已跑一行讲完"分析几只·失败几·评估几条·结算结果"，buy 单列带理由+holder_action+详情链接，空仓解释人话——层级清楚，不是零散小字，0 击回答"今天该看什么"，合格。**但两刀**：① **8:50 打开看不到盘前版式**——我复读 trading_days.py：当日指数日K当天开盘后才存在、快照确认 09:15（集合竞价）起才生效 → `is_trade_date(today)` 在 8:50 返回 False → `premarket=False` → "昨日决策摘要"分支实际只在 **约 09:15~09:25 这 10 分钟**渲染。我 §4.6 三.2 点名的"空头支票"变体复发：承诺了盘前态，我实际打开的时段拿到的是普通态的"⏳今日日循环未跑"（每个工作日早上像一条警报）+"今日暂无新决策"两句空话。开发 §8 已诚实登记此边界，但登记不等于对我可用。② 盘前昨日摘要只有计数（"N 条决策 · buy M 条"）——"8 条决策 0 buy"我拼不出"今天该盯谁"，至少每只持仓股的昨日结论给一行（数据现成）。**条件：下一批修盘前判定口径**（工作日+09:25 前即认盘前，或普通态盘前时段补昨日摘要行），摘要同步升级为持仓股明细。
+- **L4B-2 自选股 9 列+技术面结论：通过，附一条挂账（有用）**。行序持仓>今日决策>异动>其他符合直觉——8 只都是我自己选的，异动（|涨跌|≥3% 或量比≥2，写死可解释）顶上来恰是"今天有事"的票，不反感；"转强/转弱/震荡"方向我信得过（均线+MACD 口径保守，空头+红柱微正=震荡不轻许转强，L3B-7 边界实测），title 带原始数值可反推。**挂账：规则页面上无一字解释**——title 只有数值没有规则（"均线多头+红柱=转强"），对照抄底页有"📌 重点规则一句话"，看板技术面列应加同款一句（表头 title 或图例）；异动定义同理（现在只活在代码注释里）。规则看得见我才真信。
+- **L4B-3 抄底页重点化：通过（有用，场景双达标）**。"跌最狠"=0 步（默认第 1 行 -41.4% 摩尔线程-U=全场最深，A-06 组内榜一误导修复确认）；"连跌最久"=2 步（排序下拉选"连续未涨天数"→ 默认方向即"最久优先"，第 1 行=答案，不用碰方向下拉）；排好后点行内「分析」回来不丢排序在 /bottom 已浏览器级复验关闭（L3B 复验表）。**两处残留**：① 同款"点按钮回来丢排序"在 /scan 精选仍存在（L3B-R1，P2）——我 §4.6 A3 的历史条件是全站口径，请随批关闭；② 展开分组找某一只仍无代码/名称搜索框（不知道状态分组时要多开几组）。挂账：抄底页加搜索（批次三顺手）。
+- **L4B-4 平铺排序视图 1.04MB：有条件通过（桌面有用，手机反而更难用）**。桌面无所谓（631 行平铺是"全场排序"语义的正当代价）。**但手机上我的场景b（连跌最久）恰恰要走这条点击路径**：4G 下 1MB HTML+631 张卡片渲染，答案虽在第 1 行，等待与卡顿把"1 击达标"打了折；同理展开"已现止跌（435 只）"一次灌 435 行。开发 §8 已自认并给了修法（限前 100+加载更多，保序即保答案）。**条件：平铺视图与分组懒加载加"前 N+加载更多"截断（保序）——手机单页不得比改造前的 608KB 更糟，现在 1.04MB>608KB 就是更糟，不能带着这个状态宣称"手机可用"**。
+- **L4B-5 板块选择器：有条件通过（有用，但看完就完了）**。600 个板块下拉在手机上是原生控件，滚轮选不硌手；非强势板块"银行"实查 42 只成份股按当日涨跌排序、含主力净流入（L3B-19 CDP 真选验证）——我 §4.6 三.1 的"假覆盖"质疑正面解决，验收用例也确实换了非强势板块。**但成份股表 5 列全部纯文本：没有「加自选」、没有「分析」、连详情链接都没有**——看到瑞丰银行 +2.19% 之后，下一步要自己记代码→切到看板→输添加框，跨页 4 步，手机切页即丢列表。查板块这步做得好，查完的闭环断了。**条件：成份股行内加「加自选」（复用 /watchlist/add 现成接口+T3 拦截，一列的事），下批兑现**。
+- **L4B-6 移动端卡片：通过，附一条条件（有用，盘前盘中救回来了）**。三页 375px 卡片可读可操作（L3B-17/21/22 截图+CDP 双证），记持仓/分析/删除在卡片里放得下，五要素齐——我 §4.4"手机两场景整体不可用"的致命项真解。**条件（我 §4.6 A2 原话条件未兑现）：技术面原始明细在手机上不可达**——DECISION-9 自己写了"title 明细保留在展开"，实际手机卡片只有结论词，title 属性触屏够不着，五项原始数值在手机上彻底丢失。修法随意（卡片内小字/展开均可），下批补。
+- **L4B-7 骨架态+局部刷新：通过（有用，附观察）**。今日要点区/决策/持仓列骨架期照常渲染（不随换表消失），换表有 whenIdle+填表保护、只换一次、最多 3 次——比我担心的克制。**观察**：骨架期行序（持仓、今日决策、其余按添加序）与预热后行序（异动组插队）不同，8 秒换表那一下正在读的行可能跳位置——我盘前主要读要点区（不换），表格在第二屏，可容忍；若将来换表提前或表格置顶，需做行身份锚定。不设条件。
+- **L4B-8 周末打开今日要点：有条件通过（不算"系统死了"，但有假警报）**。周六实况（代码推演+L3B-5 同源证据）：渲染"⏳今日日循环未跑（上次：周五 15:21）——服务在场时每个交易日 15:20 自动执行"+"今日暂无新决策（可点行内「分析」…）"+门槛行——不是一片"今日无"，系统看着活着。**两处别扭**：① 非交易日显示"今日未跑"是假警报（今天本就不该跑）——L2B-5 已登记修法，**建议从"登记"升为随批修（一行判定）**；② "可点行内「分析」"在周六等于邀请我周末造分析记录（B-22 语义在册）——非交易日这句应收起。
+- **L4B-9 反向"修 A 坏 B"：通过（无信息悄悄消失）**。逐列对照复读 `_bottom_rows.html`：老 14 列中 今日/10日涨次/MA20乖离/80日回撤/板块（含走势弹窗）/量能/抄底评估/进池 8 项全在行展开详情，状态徽章按 TA-8-5 留主行——A-06 时代的信息清单无一丢失，只挪了层级；"已出池（N 只留档）"还是新增。扫描页：Top8 保留且变得可点、三风格候选保留+可排序、观望/回避池折叠但计数在标题、靠不靠谱折叠带摘要句、今日分析记录保留——无删除。看板 13→9 列：5 项指标进 title，桌面可达（手机不可达=L4B-6 单列）。OPT-1 说明墙按老板拍板保留原样。**这批重写没有趁乱扔东西。**
+- **L4B-10 最扎心复查（A-01/A-02/A-06/A-10）：三真解一半真解，非表面修**。**A-01 行序无重点**：真解——持仓第 1 行+行语义分组+要点区 0 击，"扫 8 行拼结论"没了（9/10）。**A-02 冷启动 21s**：看板真解（骨架 1.5~2.3s 出有内容的页面，要点区先上）；**抄底页未解**（冷 12~19s 白屏无 loading，L3B-27；DECISION-10 范围只写看板——范围豁免我认账，但周末研究我打开抄底页照样干等，挂账同款 cache.peek 骨架要排期）（合 7/10）。**A-06 抄底 631 行**：真解且超预期——0 击全场最深、1 击连跌最久、真懒加载 57KB、回跳不丢排序；扣平铺 1MB（L4B-4）与无搜索（L4B-3）（9/10）。**A-10 手机不可读**：真解——三页卡片化，盘前 5 分钟终于有可用的一屏；扣技术面明细不可达（L4B-6）（8/10）。
+
+**总结论：放行（无否决项），带 4 条到期条件 + 4 条挂账。**
+
+到期条件（不阻塞本批提交，下批验收必须见到）：
+1. **L4B-1 盘前要点窗口**：8:50 打开必须能看到盘前内容（修 premarket 判定口径，或普通态盘前时段补昨日摘要行）；昨日摘要从计数升级为持仓股明细（至少一行一股）。
+2. **L4B-4 平铺/分组页重**：全场平铺与分组懒加载加"前 N+加载更多"截断（保序），手机端不得再出现 1MB 级单页。
+3. **L4B-5 板块成份股闭环**：成份股行内加「加自选」（复用现有接口+拦截），终结"看完就完了"。
+4. **L4B-8 非交易日要点**：is_trade_date=False 时要点区显示"今日非交易日"，不显示"未跑"警报、不邀请点分析（L2B-5 升级兑现）。
+
+挂账（登记在案，随后续批次顺手）：
+- L4B-2：看板技术面结论+异动定义各补一句页面可见的规则说明（对齐抄底页"📌规则一句话"先例）。
+- L4B-6：手机卡片上技术面原始明细需可达（DECISION-9 "title 明细保留在展开"的兑现）。
+- L4B-3：抄底页加代码/名称搜索框；/scan 精选回跳丢排序随 L3B-R1 关闭。
+- L4B-10：抄底页冷启动复用看板 cache.peek 骨架模式（L3B-27 同款）。
+
+—— A股用户，2026-09-15
+
 ## 8. 遗留问题与风险
 
 - 2026-09-14 19:20 主控：走查端口约定——体验官A 用 8301、体验官B 用 8302（避免冲突）；走查禁止真 LLM 调用（页面 mock 按钮除外，`--mock` 回填零 token）；两服务共用同一 SQLite，写操作仅限页面手动按钮（任务书允许用来制造体验数据）。
@@ -752,3 +977,25 @@
 - **L2-4 二次修复主控复核**：作为未参与实现的第三方复核 base.html diff（focusout 早退仅看 `focusInInput()`，`inputBusy()`=焦点||dirty 保持轮询双条件，`hasUnsubmittedValues()` 排除按钮/hidden 类控件，setTimeout(0) 时序正确）+ 开发四场景 harness 证据（L3-20 复现场景翻正、submit/reset 对照、焦点保护保留，18/18 断言）。**判定 L2-4 关闭**。
 - **批次一门禁结论：L1（pytest 328 passed，基线 284 无回退）+ L2（修复后放行）+ L3（复验 6/7 关闭 + 本条关闭第 7 项）+ L4（放行无否决）→ 全部通过，批次一交付。**
 - L4 挂账移交：批次二（A1/A2 局部上屏+空仓解释；/bottom/watch 无效代码拦截；mock 视图 KPI 标签口径+/review 开关显示条件；通知积压强刷+扣住小字；/analyses mock 标注）、批次三（C2 落库补看、失败原因人话、toast 时长/悬停暂停）。
+- 2026-09-15 01:52 开发（批次二第一段实现中发现/遗留的边界，供 L2~L4 核对）：
+  - **盘前态判定沿用 trading_days.is_trade_date 口径**：交易日当天日历"今天"要等 08:30 刷新窗口+指数快照确认（集合竞价 09:15 起）才写入，因此**凌晨/清早打开看板按普通态渲染**（"今日未跑/今日暂无新决策"——诚实但不显示昨日摘要版式），约 09:15 起才切盘前态。老板 8:50 打开若不是"昨日决策摘要"版式，是日历口径所致而非功能缺失；如需 8:50 即见昨日摘要，需动 trading_days 确认逻辑（超出本批范围，未做）。
+  - **决策徽章局部上屏未在真实 LLM 任务下实测**（零 LLM 约束）：链路 = analyze 任务落库 → ≤5s 的 /quotes 轮询返回 decisions → data-fp(analysis id) 变化 → decCellHTML 重建该单元格（与模板渲染同构、escText 转义），单测覆盖载荷与指纹逻辑、node --check 覆盖语法；建议批次三 C1/C2 联调时补一次真实任务观察。
+  - **预热方式 = 先失效后重建**（invalidate + 重拉）：每只重建期间（秒级）打开页面该股短暂骨架，5s 价格轮询与 swapWarmTable（≤3 次×8s）兜底自愈；每 refresh_minutes 一轮、8 只×约 6 子请求，行情源压力可忽略。极端行情源故障时页面持续骨架（行情缺失文案不出现，见下条）。
+  - **骨架态与"行情缺失"的语义区分**：ctx_loading 时显示"行情加载中…"，预热失败重试 3 次耗尽后仍停留在骨架文案（不会误标"行情缺失"）；此时价格列由 5s 轮询先行补上、技术面列保持"加载中…"。若评审认为耗尽后应显式降级文案，属一行改动。
+  - **A1 门槛进度行口径**：数字取 iterate.MIN_TRADE_DAYS/MIN_TRACKED_DECISIONS 常量（当前 20/50），B3 改口径时模板自动跟随，无硬编码；文案"（口径同迭代页）"。
+  - **挂账范围说明**：本批兑现 L4 挂账中的 5 项（/bottom/watch 拦截、mock 视图 KPI 口径、review 开关条件、analyses 测试徽章、toast 9s+积压强刷+扣住小字）；L2-5 的"复盘下表/analyses 混 mock 无过滤"只补了徽章标注（挂账4 原文即徽章），列表过滤仍移交 B5。L4-4②（失败原因人话分类）与 L4-4 的"错过补看"属批次三 C2 范围未动。
+  - 自测期间对共享 DB **零写入**（未点任何按钮、未造数）：8304 服务只读拉行情，收尾已 kill 并复核 watchlist=8、bottom_watchlist=637、cash=1,000,000、settings 无 daily_cycle_at 键。
+- 2026-09-15 02:20 开发（批次二第二段实现中发现/遗留的边界，供 L2~L4 核对）：
+  - **平铺排序视图的页重大**：默认页 57KB 达标，但用户显式选排序键后=全场平铺 631 行（实测 1.04MB）——这是"选中排序=全场数据平铺"语义（TA-8）的直接代价，验收口径只约束默认页体积；若评审认为平铺也该截断（如前 100+加载更多），属一行limit改动但需产品拍板（截断会破坏"第 1 行即答案"？不会——截断保序即保答案，但"共 N 只"全量语义受损）。
+  - **懒加载前端运行时未做浏览器内点击 harness**（无 browser-use；headless 只做了截图与 JS 语法检查）：分组展开→fetch /bottom/group→innerHTML 插入的 JS 链路以 node --check + 片段接口 curl 实测（435 行/去重/容错文案）为证；事件委托挂 document 故片段行同样生效。建议 L3 走查时补一次真实点击。
+  - **连跌最久存在并列**（DB 实况 consec=10 有 3 只）：页面稳定输出其中 1 只在第 1 行，答案正确但"唯一榜一"不成立——属数据形态非缺陷；如需并列全显需产品决策。
+  - **/bottom 冷加载仍为秒级~十几秒**（心跳对在池成员逐只拉K，631 只冷缓存实测 12.1s）：DECISION-10 范围只含看板（stale-while-revalidate 已在段 1 落地），抄底页冷启动不在本段范围、未动；懒加载已把默认页渲染体积降 90%，但服务端心跳等待仍在。如需同款骨架态，建议随后续批次复用 cache.peek 模式。
+  - **scan 页下拉 600 个 option**（~30KB HTML）：server 渲染保证无 JS 也可用；若嫌重可改 /boards 懒加载下拉（接口已就绪），属实现选项非缺陷。
+  - **direction 参数经 FastAPI Query(alias="dir") 绑定**：直接函数调用（旧测试 `routes.bottom(_fake_request())` 风格）时 direction 收到 Query 对象而非 None——parse_sort 对 sort 先短路，安全；但后续新增"直接传 sort 调用路由函数"的测试须显式传 direction 字符串，防踩。
+  - 自测期间对共享 DB **零写入**（未点任何按钮、未造数、无任务提交——jobs/status 全空）：`POST /bottom/analyze/999998` 走"不在名单"只读拒绝路径用于验证回跳透传；收尾已 kill 8304，复核 bottom_watchlist=637、watchlist=8、cash=1,000,000。8301 旧进程（PID 9028）未动。
+
+### 批次二收尾（2026-09-15 08:00，主控）
+
+- **门禁结论**：L1（pytest 426 passed，批次一基线 328 无回退）+ L2B（修复后放行）+ L3B（复验：L2B-1 浏览器级关闭；L3B-R1 scan 回跳透传小修包关闭）+ L4B（放行无否决，4 条到期条件全部在小修包兑现：盘前窗口/平铺截断 107KB/成份股加自选/非交易日态）→ **批次二交付**。
+- 主控复核小修包：_page_back 泛化被 scan_analyze 复用、非交易日态单测、平铺截断 107KB 保序首行=全场最深、成份股加自选端到端（测后恢复 watchlist=8）。
+- 挂账移交批次三：C2 完成失败清单落库、失败原因人话分类（"详情见服务日志"对用户黑箱）；批次四：/bottom 冷启动骨架（L4B-10）、iterate.decide 绿条（L2-7）、门槛行硬编码 v1（L2B-4，随 B3）。

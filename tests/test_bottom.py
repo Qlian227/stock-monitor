@@ -362,8 +362,9 @@ class TestRoutes:
             assert db.execute("SELECT COUNT(*) AS n FROM bottom_watchlist").fetchone()["n"] == 1
 
     def test_watch_add_route_invalid_symbol(self, tmp_db, monkeypatch):
+        # 批次二挂账1（L4-3）：无效代码拦截前移到格式校验，人话报错（原走"加入观察失败"兜底）
         resp = routes.bottom_watch_add(_fake_request(), symbol="abc")
-        assert "加入观察失败" in _loc(resp)
+        assert "代码格式无效" in _loc(resp)
 
     def test_full_scan_route_submits(self, tmp_db, monkeypatch):
         captured = {}
@@ -451,7 +452,13 @@ class TestTemplateRender:
         return self._env().get_template("bottom.html").render(
             rows=rows, refresh=refresh, exited_n=exited_n, full_scan_at=full_scan_at,
             status_label=status_label, today_rows=today_rows, badge=badge, llm_ok=llm_ok,
-            boards=boards or {}, err=None, msg=None)
+            boards=boards or {}, err=None, msg=None,
+            # DECISION-7 新上下文：默认=重点视图（无排序参数）；th_links 与路由 _sort_th_links 同构
+            flat=False, sort_key="", sort_dir="",
+            dir_labels=("跌幅最深优先", "跌幅最浅优先"),
+            th_links={"near20_pct": {"href": "/bottom?sort=near20_pct&dir=asc", "mark": ""},
+                      "stall_days": {"href": "/bottom?sort=stall_days&dir=desc", "mark": ""}},
+            group_counts={}, bottom_qs="")
 
     def test_criteria_buttons_and_sticky_copy(self):
         html = self._render()
@@ -467,9 +474,9 @@ class TestTemplateRender:
         assert "当日买入" not in html and "做T" not in html and "低吸高抛" not in html
 
     def test_sector_column_and_modal(self):
-        """板块列：行业名可点开弹窗（带板块当日涨跌徽章）；无行业显示占位。"""
+        """板块列（DECISION-7 移入行展开详情）：行业名可点开弹窗（带板块当日涨跌徽章）；无行业显示占位。"""
         html = self._render(boards={"白酒": {"code": "BK0194", "pct_today": 1.23}})
-        assert ">板块</th>" in html
+        assert 'data-label="板块"' in html  # 板块不再是常显列表头，进展开详情
         assert "openSector('600001')" in html and "白酒" in html
         assert "+1.2%" in html and 'class="up"' in html  # 板块今日涨跌徽章（红涨）
         assert "sector-modal" in html and "/bottom/sector/" in html

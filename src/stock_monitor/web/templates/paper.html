@@ -13,14 +13,14 @@
     <div class="kpi"><div class="muted">总权益</div><div class="v">{{ account.equity | money }}</div></div>
     <div class="kpi"><div class="muted">现金</div><div class="v">{{ account.cash | money }}</div></div>
     <div class="kpi"><div class="muted">持仓市值</div><div class="v">{{ account.market_value | money }}</div></div>
-    <div class="kpi"><div class="muted">总盈亏（仅真实交易）</div><div class="v {{ 'up' if account.total_pnl > 0 else 'down' if account.total_pnl < 0 else '' }}">
+    <div class="kpi"><div class="muted">总盈亏（{{ '含测试数据' if show_mock else '仅真实交易' }}）</div><div class="v {{ 'up' if account.total_pnl > 0 else 'down' if account.total_pnl < 0 else '' }}">
       {{ account.total_pnl | money(True) }}（{{ '%+.2f'|format(account.total_pnl_pct) }}%）</div></div>
   </div>
   {% if account.initial_capital %}
   <div class="muted" style="font-size:12.5px;margin-top:8px">对账：初始资金 {{ account.initial_capital | money }} · 已实现盈亏 {{ account.realized_pnl | money(True) }}{% if account.open_cost %} · 持仓占用 {{ account.open_cost | money }}{% endif %} · 现金 {{ account.cash | money }}（= 初始资金 + 已实现盈亏{% if account.open_cost %} − 持仓占用{% endif %}）</div>
   {% endif %}
-  {% if show_mock and account.mock_pnl %}
-  <div class="muted" style="font-size:12.5px;margin-top:4px">测试视图：含 mock 交易 {{ account.mock_trades }} 笔（已实现盈亏 {{ account.mock_pnl | money(True) }}，不进以上 KPI）。</div>
+  {% if show_mock and account.mock_trades %}
+  <div class="muted" style="font-size:12.5px;margin-top:4px">测试视图：以上 KPI 口径含 mock 测试交易（{{ account.mock_trades }} 笔 · 已实现盈亏 {{ account.mock_pnl | money(True) }}）；默认视图仅统计真实交易。</div>
   {% endif %}
   <form method="post" action="/paper/settle" style="margin-top:12px">
     <button class="btn" type="submit">手动日终结算</button>

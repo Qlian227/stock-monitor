@@ -5,7 +5,8 @@
   <h2>策略版本对比
     {% if show_mock %}
       <a class="muted" href="/review" style="font-size:12px;font-weight:400;margin-left:8px">退出测试数据视图</a>
-    {% else %}
+    {% elif has_mock %}
+      {# 仅当库里确有 mock 数据才渲染开关（批次一 L4-1① 挂账：没有 mock 时白点一次） #}
       <a class="muted" href="/review?mock=1" style="font-size:12px;font-weight:400;margin-left:8px">含测试数据</a>
     {% endif %}
     <form class="inline" method="post" action="/review/evaluate" style="margin-left:12px">
