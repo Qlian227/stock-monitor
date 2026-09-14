@@ -2,14 +2,26 @@
 {% block title %}模拟盘{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>账户</h2>
+  <h2>账户
+    {% if show_mock %}
+      <a class="muted" href="/paper" style="font-size:12px;font-weight:400;margin-left:8px">退出测试数据视图</a>
+    {% elif account.mock_trades %}
+      <a class="muted" href="/paper?mock=1" style="font-size:12px;font-weight:400;margin-left:8px">含测试数据（{{ account.mock_trades }} 笔）</a>
+    {% endif %}
+  </h2>
   <div class="kpis">
     <div class="kpi"><div class="muted">总权益</div><div class="v">{{ account.equity | money }}</div></div>
     <div class="kpi"><div class="muted">现金</div><div class="v">{{ account.cash | money }}</div></div>
     <div class="kpi"><div class="muted">持仓市值</div><div class="v">{{ account.market_value | money }}</div></div>
-    <div class="kpi"><div class="muted">总盈亏</div><div class="v {{ 'up' if account.total_pnl > 0 else 'down' if account.total_pnl < 0 else '' }}">
+    <div class="kpi"><div class="muted">总盈亏（仅真实交易）</div><div class="v {{ 'up' if account.total_pnl > 0 else 'down' if account.total_pnl < 0 else '' }}">
       {{ account.total_pnl | money(True) }}（{{ '%+.2f'|format(account.total_pnl_pct) }}%）</div></div>
   </div>
+  {% if account.initial_capital %}
+  <div class="muted" style="font-size:12.5px;margin-top:8px">对账：初始资金 {{ account.initial_capital | money }} · 已实现盈亏 {{ account.realized_pnl | money(True) }}{% if account.open_cost %} · 持仓占用 {{ account.open_cost | money }}{% endif %} · 现金 {{ account.cash | money }}（= 初始资金 + 已实现盈亏{% if account.open_cost %} − 持仓占用{% endif %}）</div>
+  {% endif %}
+  {% if show_mock and account.mock_pnl %}
+  <div class="muted" style="font-size:12.5px;margin-top:4px">测试视图：含 mock 交易 {{ account.mock_trades }} 笔（已实现盈亏 {{ account.mock_pnl | money(True) }}，不进以上 KPI）。</div>
+  {% endif %}
   <form method="post" action="/paper/settle" style="margin-top:12px">
     <button class="btn" type="submit">手动日终结算</button>
     <span class="muted">（每个交易日收盘后自动执行；buy 信号按下一交易日开盘价成交）</span>
@@ -25,7 +37,7 @@
     <tr>
       <td>{{ '待成交' if p.status == 'pending_entry' else '持仓中' }}</td>
       <td>{{ p.symbol }}</td>
-      <td>{{ p.name }}</td>
+      <td>{{ p.name }}{% if p.strategy_version == 'mock' %} <span class="badge st-recovered" style="font-size:11px">测试</span>{% endif %}</td>
       <td>{{ p.quantity or '—' }}</td>
       <td>{{ p.entry_price or '—' }}</td>
       <td>{{ p.last_price or '—' }}</td>
@@ -48,7 +60,7 @@
     <tr><th>代码</th><th>名称</th><th>状态</th><th>数量</th><th>入场价</th><th>入场日</th><th>出场价</th><th>出场日</th><th>平仓原因</th><th>盈亏</th></tr>
     {% for t in trades %}
     <tr>
-      <td>{{ t.symbol }}</td><td>{{ t.name }}</td>
+      <td>{{ t.symbol }}</td><td>{{ t.name }}{% if t.strategy_version == 'mock' %} <span class="badge st-recovered" style="font-size:11px">测试</span>{% endif %}</td>
       <td>{{ {'pending_entry': '待成交', 'open': '持仓中', 'closed': '已平仓', 'cancelled': '已取消'}[t.status] }}</td>
       <td>{{ t.quantity or '—' }}</td>
       <td>{{ t.entry_price or '—' }}</td><td class="muted">{{ t.entry_date or '—' }}</td>

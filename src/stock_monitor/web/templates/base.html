@@ -53,6 +53,15 @@
   details.hold-edit summary::-webkit-details-marker { display: none; }
   details.hold-edit summary:hover { color: #2b5aed; }
   details.hold-edit[open] summary { color: #2b5aed; }
+  /* 后台任务完成 toast：顶部浮层，配色沿用 alert/alert-ok 语义（绿=成功、黄=失败），暗色自适应 */
+  #toasts { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 99; display: flex; flex-direction: column; gap: 8px; width: min(620px, 92vw); }
+  .toast { background: #eefaf0; border: 1px solid #b3e0bd; color: #1a6b38; padding: 10px 14px; border-radius: 8px; font-size: 13.5px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: normal; word-break: break-all; animation: toast-in .25s ease-out; }
+  .toast.toast-err { background: #fff8e6; border-color: #f0d896; color: #7a5b00; }
+  @keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+  @media (prefers-color-scheme: dark) {
+    .toast { background: #16301f; border-color: #2a5c3a; color: #9fdfb4; }
+    .toast.toast-err { background: #332a10; border-color: #6b5518; color: #e8c96a; }
+  }
 </style>
 </head>
 <body>
@@ -68,6 +77,7 @@
   <a href="/settings">设置</a>
 </nav>
 <main>
+  <div id="toasts"></div>
   <div id="jobs-bar" class="alert" style="display:none"></div>
   {% if err %}<div class="alert">{{ err }}</div>{% endif %}
   {% if msg %}<div class="alert-ok">{{ msg }}</div>{% endif %}
@@ -83,7 +93,48 @@ document.addEventListener("submit", (e) => {
     btn.textContent = "处理中…";
   }
 });
-// 后台任务进度：轮询状态，运行中显示提示条，新完成的任务自动刷新页面展示结果
+// —— dirty-form 保护：正在输入（任一输入框有焦点或已改过未提交）时，推迟一切刷新类动作
+//（toast/插条先排队，失焦或提交后补放），填表过程不再被打断（DECISION-4）
+let formDirty = false;
+const pendingFlush = [];
+function focusInInput() {
+  const el = document.activeElement;
+  return !!(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT"));
+}
+function inputBusy() {
+  return focusInInput() || formDirty;  // 轮询推迟要同时看焦点与 dirty
+}
+document.addEventListener("input", (e) => {
+  if (e.target && e.target.matches && e.target.matches("input, textarea, select")) formDirty = true;
+});
+document.addEventListener("submit", () => { formDirty = false; runPending(); });
+// 重置也是出路：reset 按钮清空表单即解除排队
+document.addEventListener("reset", () => { formDirty = false; runPending(); });
+document.addEventListener("focusout", () => setTimeout(() => {
+  if (focusInInput()) return;  // 焦点只是挪到另一个输入框：不动（只看焦点，不得被 dirty 挡住）
+  // 焦点已离开表单：无未提交改动则解除保护；排队通知照常补放
+  if (formDirty && !hasUnsubmittedValues()) formDirty = false;  // 填一半又清空/放弃：不再扣住通知
+  runPending();
+}, 0));
+function hasUnsubmittedValues() {
+  for (const el of document.querySelectorAll("input, textarea")) {
+    if (["submit", "button", "reset", "hidden", "checkbox", "radio"].includes(el.type)) continue;
+    if ((el.value || "") !== (el.defaultValue || "")) return true;
+  }
+  return false;
+}
+function whenIdle(fn) { if (inputBusy()) pendingFlush.push(fn); else fn(); }
+function runPending() { while (pendingFlush.length) { try { pendingFlush.shift()(); } catch (e) {} } }
+// —— toast：后台任务完成/失败顶部提示，几秒自动消失，多条堆叠逐条展示不覆盖
+function showToast(text, ok) {
+  const box = document.createElement("div");
+  box.className = "toast" + (ok ? "" : " toast-err");
+  box.textContent = text;
+  document.getElementById("toasts").appendChild(box);
+  setTimeout(() => box.remove(), 4500);
+}
+// 后台任务进度：运行中在提示条原地刷新；完成改 toast 局部提示，不再整页导航
+//（滚动位置/填表内容不再丢；逐任务匹配，多任务并发完成不会引用错结果）
 let seenDone = null;
 async function pollJobs() {
   try {
@@ -93,20 +144,23 @@ async function pollJobs() {
     if (bar) {
       if (s.running && s.running.length) {
         bar.style.display = "";
-        bar.textContent = "⏳ 后台进行中: " + s.running.map(j => j.name).join("、") + " —— 完成后本页自动刷新";
+        bar.textContent = "⏳ 后台进行中: " + s.running.map(j => j.name).join("、");
       } else {
         bar.style.display = "none";
       }
     }
-    const doneKey = (s.recent_done || []).map(j => j.name + "@" + j.finished).sort().join("|");
-    if (seenDone === null) { seenDone = doneKey; return; }  // 首次载入只记录，不触发刷新
-    if (doneKey && doneKey !== seenDone) {
-      const failed = (s.recent_done || []).find(j => j.status === "error");
-      seenDone = doneKey;
-      const q = failed ? "?err=" + encodeURIComponent("任务失败: " + failed.error)
-                       : "?msg=" + encodeURIComponent("后台任务完成: " + ((s.recent_done[0] || {}).result || "OK"));
-      location.href = location.pathname + q;
+    const done = {};
+    for (const j of s.recent_done || []) done[j.name + "@" + j.finished] = j;
+    if (seenDone === null) { seenDone = done; return; }  // 首次载入只记录，不弹历史任务
+    for (const [k, j] of Object.entries(done)) {
+      if (seenDone[k]) continue;
+      const ok = j.status !== "error";
+      // 失败不拼服务端原始异常（可能是堆栈/异常名），给人话，细节看服务日志
+      const text = ok ? "✅ 任务完成: " + j.name + (j.result ? " —— " + j.result : "")
+                      : "❌ 任务失败: " + j.name + " —— 详情见服务日志";
+      whenIdle(() => showToast(text, ok));
     }
+    seenDone = done;
   } catch (e) { /* 忽略，下轮再试 */ }
 }
 pollJobs();

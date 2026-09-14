@@ -48,14 +48,26 @@
 </div>
 
 <div class="card">
-  <h2>模拟盘账户</h2>
+  <h2>模拟盘账户
+    {% if show_mock %}
+      <a class="muted" href="/" style="font-size:12px;font-weight:400;margin-left:8px">退出测试数据视图</a>
+    {% elif account.mock_trades %}
+      <a class="muted" href="/?mock=1" style="font-size:12px;font-weight:400;margin-left:8px">含测试数据（{{ account.mock_trades }} 笔，不计入下方 KPI）</a>
+    {% endif %}
+  </h2>
   <div class="kpis">
     <div class="kpi"><div class="muted">总权益</div><div class="v">{{ account.equity | money }}</div></div>
     <div class="kpi"><div class="muted">现金</div><div class="v">{{ account.cash | money }}</div></div>
     <div class="kpi"><div class="muted">持仓市值</div><div class="v">{{ account.market_value | money }}</div></div>
-    <div class="kpi"><div class="muted">总盈亏</div><div class="v {{ 'up' if account.total_pnl > 0 else 'down' if account.total_pnl < 0 else '' }}">
+    <div class="kpi"><div class="muted">总盈亏（仅真实交易）</div><div class="v {{ 'up' if account.total_pnl > 0 else 'down' if account.total_pnl < 0 else '' }}">
       {{ account.total_pnl | money(True) }}（{{ '%+.2f'|format(account.total_pnl_pct) }}%）</div></div>
   </div>
+  {% if account.initial_capital %}
+  <div class="muted" style="font-size:12.5px;margin-top:8px">对账：初始资金 {{ account.initial_capital | money }} · 已实现盈亏 {{ account.realized_pnl | money(True) }}{% if account.open_cost %} · 持仓占用 {{ account.open_cost | money }}{% endif %} · 现金 {{ account.cash | money }}（= 初始资金 + 已实现盈亏{% if account.open_cost %} − 持仓占用{% endif %}）</div>
+  {% endif %}
+  {% if show_mock and account.mock_pnl %}
+  <div class="muted" style="font-size:12.5px;margin-top:4px">另有测试交易（mock）已实现盈亏 {{ account.mock_pnl | money(True) }}，不进以上 KPI，仅供核对历史测试数据。</div>
+  {% endif %}
 </div>
 
 <div class="card">
@@ -175,13 +187,48 @@ async function forceRefresh() {
 }
 refreshQuotes();
 setInterval(refreshQuotes, 5000);
-// 做T事件：每 30 秒轮询，出现新触发时刷新页面让提醒条醒目出现
-let tCount = {{ t_events | length }};
+// 做T事件：每 30 秒轮询；有新触发（或跨零点清空）时以 DOM 方式更新顶部提醒条，
+// 不再整页 reload——填表/滚动位置不丢（DECISION-4）
+const T_LABEL = {{ (t_event_label or {}) | tojson }};
+const T_HEAD = "⚡ 今日做T 触发提醒（仅建议，不自动交易）";
+function escText(s) {
+  return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+}
+function tevHTML(e) {
+  const label = escText(T_LABEL[e.event_type] || e.event_type);
+  const cls = e.event_type === "dip_buy" ? "buy" : "avoid";
+  const mark = e.llm_confirmed === 1 ? '<span class="badge buy">LLM已确认</span>'
+             : e.llm_confirmed === 0 ? '<span class="badge avoid">LLM证伪</span>'
+             : '<span class="badge hold">规则提醒</span>';
+  const hm = escText((e.created_at || "").slice(11, 16));
+  return '<div class="tev" style="margin:8px 0;padding:8px 10px;background:#fff5f5;border-radius:8px">'
+       + '<span class="badge ' + cls + '">' + label + '</span> <b>' + escText(e.symbol) + '</b>'
+       + ' 触发价 ' + escText(e.trigger_price) + ' · 现价 ' + escText(e.actual_price)
+       + ' <span class="muted">' + hm + '</span> ' + mark
+       + '<div style="white-space:normal;margin-top:4px">' + escText(e.advice_text || "") + '</div></div>';
+}
+function renderTBar(evts) {
+  let bar = document.getElementById("tbar");
+  if (!evts.length) { if (bar) bar.remove(); return; }  // 跨零点事件清空：整条移除
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "tbar";
+    bar.className = "card";
+    bar.style.border = "1.5px solid var(--up)";
+    const main = document.querySelector("main");
+    main.insertBefore(bar, main.firstChild);
+  }
+  bar.innerHTML = "<h2>" + T_HEAD + "</h2>" + evts.map(tevHTML).join("");
+}
+let tFp = "{{ t_events | length }}:{{ t_events[0]['created_at'] if t_events else '' }}";
 async function pollTEvents() {
   try {
     const d = await (await fetch("/intraday/events")).json();
-    const n = (d.events || []).length;
-    if (n !== tCount) location.reload();
+    const evts = d.events || [];
+    const fp = evts.length + ":" + (evts[0] ? evts[0].created_at : "");
+    if (fp === tFp) return;  // 无新事件不动页面
+    tFp = fp;
+    whenIdle(() => renderTBar(evts));  // 填表中先排队，失焦/提交后上屏
   } catch (e) { /* 网络抖动忽略，下轮再试 */ }
 }
 setInterval(pollTEvents, 30000);

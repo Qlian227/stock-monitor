@@ -105,3 +105,19 @@ class TestStats:
         assert s["n_win"] == 2
         assert s["trade_win_rate"] == 66.7
         assert s["total_pnl"] == 400
+
+
+class TestStatsMockFilter:
+    """DECISION-1：复盘统计默认剔除 mock 测试版本，include_mock=True 测试视图保留。"""
+
+    def test_mock_excluded_by_default(self, tmp_db):
+        insert_analysis(version="mock", symbol="000001")
+        insert_analysis(version="v1")
+        versions = [s["strategy_version"] for s in stats.strategy_stats()]
+        assert versions == ["v1"]  # 默认视图无 mock 行
+
+    def test_mock_kept_with_switch(self, tmp_db):
+        insert_analysis(version="mock", symbol="000001")
+        insert_analysis(version="v1")
+        versions = {s["strategy_version"] for s in stats.strategy_stats(include_mock=True)}
+        assert versions == {"mock", "v1"}

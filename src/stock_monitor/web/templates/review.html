@@ -3,6 +3,11 @@
 {% block body %}
 <div class="card">
   <h2>策略版本对比
+    {% if show_mock %}
+      <a class="muted" href="/review" style="font-size:12px;font-weight:400;margin-left:8px">退出测试数据视图</a>
+    {% else %}
+      <a class="muted" href="/review?mock=1" style="font-size:12px;font-weight:400;margin-left:8px">含测试数据</a>
+    {% endif %}
     <form class="inline" method="post" action="/review/evaluate" style="margin-left:12px">
       <button class="btn" type="submit">评估最新结果</button>
     </form>
@@ -15,7 +20,7 @@
     <tr><th>策略</th><th>决策数</th><th>买/观/避</th><th>buy T+5命中</th><th>命中率</th><th>buy平均T+5</th><th>平均超额</th><th>交易数</th><th>已平仓</th><th>胜率</th><th>累计盈亏</th></tr>
     {% for s in stats_rows %}
     <tr>
-      <td><b>{{ s.strategy_version }}</b></td>
+      <td><b>{{ s.strategy_version }}</b>{% if s.strategy_version == 'mock' %} <span class="badge st-recovered" style="font-size:11px">测试</span>{% endif %}</td>
       <td>{{ s.n_analyses }}</td>
       <td class="muted">{{ s.n_buy }}/{{ s.n_hold }}/{{ s.n_avoid }}</td>
       <td>{{ s.buy_hit_t5 }} / {{ s.buy_with_t5 }}</td>

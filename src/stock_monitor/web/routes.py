@@ -72,7 +72,8 @@ def _redirect(url: str, err: str | None = None, msg: str | None = None) -> Redir
 
 
 @router.get("/", response_class=HTMLResponse)
-def dashboard(request: Request, err: str | None = None, msg: str | None = None):
+def dashboard(request: Request, err: str | None = None, msg: str | None = None, mock: int = 0):
+    """看板。?mock=1 切换「含测试数据」视图（DECISION-1：KPI 默认只算真实交易）。"""
     try:
         overview = market.market_overview()
     except Exception as e:
@@ -82,7 +83,8 @@ def dashboard(request: Request, err: str | None = None, msg: str | None = None):
         request, "dashboard.html",
         {
             "overview": overview, "rows": _watchlist_rows(),
-            "account": engine.account_summary(), "err": err, "msg": msg,
+            "account": engine.account_summary(include_mock=bool(mock)), "err": err, "msg": msg,
+            "show_mock": bool(mock),
             "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE,
             "t_events": intraday.today_events(), "t_event_label": intraday.EVENT_LABEL,
             "llm_ok": bool(analyzer.llm_config()["api_key"]),
@@ -97,14 +99,20 @@ def jobs_status():
 
 @router.post("/watchlist/add")
 def watchlist_add(request: Request, symbol: str = Form(...)):
+    """添加自选（DECISION-3 无效代码拦截）：行情源必须真实返回名称，否则拒绝不入库。"""
     symbol = symbol.strip()
     try:
         from ..datasource import stock as ds
 
         ds.normalize_symbol(symbol)
         name = ds.fetch_name(symbol)
+    except ValueError:
+        return _redirect("/", err=f"代码格式无效：{symbol}（应为 6 位数字，如 600519）")
     except Exception as e:
-        return _redirect("/", err=f"无效代码或行情接口失败: {symbol}（{e}）")
+        log.warning("添加自选拉取行情失败 %s: %s", symbol, e)
+        return _redirect("/", err=f"行情源暂时不可用，未能确认 {symbol}，请稍后重试")
+    if not name.strip() or name.strip() == symbol:  # 名称缺失回退为代码本身 = 行情源查无此股
+        return _redirect("/", err=f"代码无效或行情源查无此股：{symbol}，未添加")
     with get_db() as db:
         db.execute(
             "INSERT INTO watchlist (symbol, name, added_at) VALUES (?, ?, datetime('now','localtime')) "
@@ -155,7 +163,8 @@ def watchlist_tplan(symbol: str):
         existing = intraday.get_plan(symbol)
         plan = existing["plan"] if existing else intraday.generate_plan(symbol)
     except Exception as e:
-        return _redirect("/", err=f"做T计划生成失败: {e}")
+        log.warning("做T计划生成失败 %s: %s", symbol, e)
+        return _redirect("/", err="做T计划生成失败（行情或模型暂时不可用），请稍后重试")
     if plan is None:
         return _redirect("/", err=f"{symbol} 未录入持仓（成本+股数），不生成做T计划")
     return _redirect("/", msg=plan["advice_text"])
@@ -173,7 +182,7 @@ def intraday_events():
 
 @router.post("/analyze/{symbol}")
 def analyze(symbol: str, request: Request):
-    """提交后台分析：立即返回，看板轮询进度，完成后自动刷新展示。"""
+    """提交后台分析：立即返回，看板轮询进度，完成后顶部通知展示结果。"""
     if jobs.find_running(f"analyze:{symbol}"):
         return _redirect("/", err=f"{symbol} 已在分析中，请稍候")
     symbol = symbol.strip()
@@ -188,7 +197,7 @@ def analyze(symbol: str, request: Request):
 
     if jobs.submit(f"analyze:{symbol}", task) is None:
         return _redirect("/", err=f"{symbol} 已在分析中，请稍候")
-    return _redirect("/", msg=f"已提交 {symbol} 分析，正在后台运行（完成后本页自动刷新）")
+    return _redirect("/", msg=f"已提交 {symbol} 分析，正在后台运行（完成后顶部通知）")
 
 
 @router.post("/run/daily")
@@ -198,7 +207,7 @@ def run_daily(request: Request):
 
     if jobs.submit("全量分析→结算→复盘", run_daily_cycle) is None:
         return _redirect("/", err="全量分析已在进行中")
-    return _redirect("/", msg="已提交全量分析，正在后台运行（完成后自动刷新）")
+    return _redirect("/", msg="已提交全量分析，正在后台运行（完成后顶部通知）")
 
 
 @router.get("/analyses", response_class=HTMLResponse)
@@ -225,27 +234,44 @@ def analysis_detail(request: Request, analysis_id: int):
 
 
 @router.get("/paper", response_class=HTMLResponse)
-def paper(request: Request):
+def paper(request: Request, mock: int = 0, err: str | None = None, msg: str | None = None):
+    """模拟盘。?mock=1 切换「含测试数据」视图（DECISION-1：KPI 默认只算真实交易）。"""
     return templates.TemplateResponse(
         request, "paper.html",
-        {"account": engine.account_summary(), "positions": engine.positions(),
-         "trades": engine.trades(100), "badge": DECISION_BADGE},
+        {"account": engine.account_summary(include_mock=bool(mock)),
+         "positions": engine.positions(include_mock=bool(mock)),
+         "trades": engine.trades(100, include_mock=bool(mock)),
+         "badge": DECISION_BADGE, "show_mock": bool(mock), "err": err, "msg": msg},
     )
+
+
+def _settle_text(summary: dict) -> str:
+    """结算摘要 dict → 人话文案（DECISION-2：不再暴露 Python dict 原文）。"""
+    parts = []
+    if summary.get("filled"):
+        parts.append(f"成交待买 {summary['filled']}")
+    if summary.get("closed"):
+        parts.append(f"平仓 {summary['closed']}")
+    if summary.get("skipped"):
+        parts.append(f"顺延 {summary['skipped']}")
+    return "结算完成：" + (" · ".join(parts) if parts else "无变化")
 
 
 @router.post("/paper/settle")
 def paper_settle(request: Request):
     summary = engine.settle()
-    return _redirect("/paper", err=f"结算完成: {summary}")
+    return _redirect("/paper", msg=_settle_text(summary))
 
 
 @router.get("/review", response_class=HTMLResponse)
-def review(request: Request, err: str | None = None):
+def review(request: Request, err: str | None = None, msg: str | None = None, mock: int = 0):
+    """复盘。?mock=1 切换「含测试数据」视图（DECISION-1：对比表默认剔除 mock）。"""
     return templates.TemplateResponse(
         request, "review.html",
-        {"stats_rows": stats.strategy_stats(), "rows": evaluator.review_rows(100),
+        {"stats_rows": stats.strategy_stats(include_mock=bool(mock)), "rows": evaluator.review_rows(100),
          "tstats": intraday.t1_stats(), "trows": intraday.event_rows(50),
-         "t_event_label": intraday.EVENT_LABEL, "badge": DECISION_BADGE, "err": err},
+         "t_event_label": intraday.EVENT_LABEL, "badge": DECISION_BADGE,
+         "err": err, "msg": msg, "show_mock": bool(mock)},
     )
 
 
@@ -253,11 +279,11 @@ def review(request: Request, err: str | None = None):
 def review_evaluate(request: Request):
     n = evaluator.evaluate_pending()
     n_t = intraday.evaluate_events_t1()
-    return _redirect("/review", err=f"已评估 {n} 条决策、{n_t} 条做T事件")
+    return _redirect("/review", msg=f"已评估 {n} 条决策、{n_t} 条做T事件")
 
 
 @router.get("/iterate", response_class=HTMLResponse)
-def iterate_page(request: Request, msg: str | None = None):
+def iterate_page(request: Request, msg: str | None = None, err: str | None = None):
     from .. import iterate
     from ..analyzer import list_strategies
 
@@ -265,7 +291,7 @@ def iterate_page(request: Request, msg: str | None = None):
     return templates.TemplateResponse(
         request, "iterate.html",
         {"thresholds": [iterate.threshold_status(v) for v in versions],
-         "proposals": iterate.list_proposals(), "msg": msg},
+         "proposals": iterate.list_proposals(), "msg": msg, "err": err},
     )
 
 
@@ -274,9 +300,11 @@ def iterate_generate(request: Request, version: str = Form("v1")):
     from .. import iterate
 
     result = iterate.generate_proposal(version)
-    msg = (f"提案 #{result['id']}（{version} → {result['proposed_version']}）已生成，含 {result['n_changes']} 条修订，待审核"
-           if result["ok"] else f"未生成提案：{result['reason']}")
-    return _redirect("/iterate", msg=msg)
+    if result["ok"]:
+        return _redirect("/iterate",
+                         msg=f"提案 #{result['id']}（{version} → {result['proposed_version']}）已生成，"
+                             f"含 {result['n_changes']} 条修订，待审核")
+    return _redirect("/iterate", err=f"未生成提案：{result['reason']}")
 
 
 @router.post("/iterate/decide")
@@ -286,7 +314,7 @@ def iterate_decide(request: Request, id: int = Form(...), approve: str = Form("0
     try:
         msg = iterate.decide(id, approve == "1")
     except ValueError as e:
-        msg = str(e)
+        return _redirect("/iterate", err=str(e))
     return _redirect("/iterate", msg=msg)
 
 
@@ -325,7 +353,7 @@ def quotes_refresh():
 
 
 @router.get("/scan", response_class=HTMLResponse)
-def scan(request: Request, err: str | None = None):
+def scan(request: Request, err: str | None = None, msg: str | None = None):
     from ..scanner import market_scan
 
     overview = market.market_overview()
@@ -355,7 +383,7 @@ def scan(request: Request, err: str | None = None):
             "overview": overview, "top_boards": top_boards,
             "scan": scan_data, "today_results": today_rows,
             "stats_rows": stats_rows,
-            "badge": DECISION_BADGE, "err": err,
+            "badge": DECISION_BADGE, "err": err, "msg": msg,
         },
     )
 
@@ -366,7 +394,7 @@ def scan_analyze(request: Request, n: int = Form(5)):
 
     if jobs.submit(f"LLM精选{n}只", lambda: analyze_top(n)) is None:
         return _redirect("/scan", err="精选任务已在进行中")
-    return _redirect("/scan", msg=f"已提交精选前 {n} 只，后台运行中（完成后自动刷新）")
+    return _redirect("/scan", msg=f"已提交精选前 {n} 只，后台运行中（完成后顶部通知）")
 
 
 @router.get("/bottom", response_class=HTMLResponse)
@@ -423,7 +451,8 @@ def bottom_watch_add(request: Request, symbol: str = Form(...)):
         name = ds.fetch_name(symbol)
         ok, text = bottom_mod.watch_add(symbol, name)
     except Exception as e:
-        return _redirect("/bottom", err=f"加入观察失败: {symbol}（{e}）")
+        log.warning("加入观察失败 %s: %s", symbol, e)
+        return _redirect("/bottom", err=f"加入观察失败：行情源暂时不可用，未能确认 {symbol}")
     if ok:
         return _redirect("/bottom", msg=text)
     return _redirect("/bottom", err=text)
@@ -441,7 +470,7 @@ def bottom_full_scan(request: Request):
 
     if jobs.submit("抄底全市场扫描", task) is None:
         return _redirect("/bottom", err="全市场扫描已在进行中")
-    return _redirect("/bottom", msg="已提交全市场扫描（约3-5分钟），完成后本页自动刷新")
+    return _redirect("/bottom", msg="已提交全市场扫描（约3-5分钟），完成后顶部通知")
 
 
 @router.post("/bottom/analyze/{symbol}")
@@ -469,11 +498,11 @@ def bottom_analyze(symbol: str, request: Request):
 
     if jobs.submit(f"bottom-analyze:{symbol}", task) is None:
         return _redirect("/bottom", err=f"{symbol} 已在分析中，请稍候")
-    return _redirect("/bottom", msg=f"已提交 {symbol} 抄底评估，正在后台运行（完成后本页自动刷新）")
+    return _redirect("/bottom", msg=f"已提交 {symbol} 抄底评估，正在后台运行（完成后顶部通知）")
 
 
 @router.get("/settings", response_class=HTMLResponse)
-def settings_page(request: Request, err: str | None = None):
+def settings_page(request: Request, err: str | None = None, msg: str | None = None):
     from ..db import get_setting
 
     cfg = analyzer.llm_config()
@@ -487,7 +516,7 @@ def settings_page(request: Request, err: str | None = None):
             "masked_key": _mask_key(cfg["api_key"]),
             "configured": bool(cfg["api_key"]),
             "env_key_exists": bool(get_settings().llm_api_key),
-            "err": err,
+            "err": err, "msg": msg,
         },
     )
 
@@ -510,7 +539,7 @@ def settings_save(request: Request, base_url: str = Form(""), model: str = Form(
             return _redirect("/settings", err="超时秒数须为 5~600 的整数")
     if api_key:  # 留空表示不修改已保存的 key
         set_setting("llm_api_key", api_key)
-    return _redirect("/settings", err="已保存")
+    return _redirect("/settings", msg="已保存")
 
 
 @router.post("/settings/test")
@@ -531,6 +560,7 @@ def settings_test(request: Request, base_url: str = Form(""), model: str = Form(
         parsed = _json.loads(reply.strip().removeprefix("```json").removesuffix("```").strip())
         if not isinstance(parsed, dict) or "ok" not in parsed:
             raise ValueError(f"返回内容异常: {reply[:100]}")
-        return _redirect("/settings", err=f"连接成功，模型 {cfg['model']} 返回正常")
+        return _redirect("/settings", msg=f"连接成功，模型 {cfg['model']} 返回正常")
     except Exception as e:
-        return _redirect("/settings", err=f"连接失败: {e}")
+        log.warning("LLM 连接测试失败: %s", e)
+        return _redirect("/settings", err="连接失败：请检查 Base URL、模型名与 API Key 是否正确（详见服务日志）")

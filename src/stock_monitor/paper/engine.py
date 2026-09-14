@@ -245,18 +245,23 @@ def settle(date: str | None = None) -> dict:
     return summary
 
 
-def positions() -> list[dict]:
+def positions(include_mock: bool = False) -> list[dict]:
+    """当前持仓/待成交。默认剔除 mock 测试交易（DECISION-1），include_mock=True 查看。"""
     with get_db() as db:
+        cond = "" if include_mock else " AND strategy_version != 'mock'"
         rows = db.execute(
-            "SELECT * FROM sim_trades WHERE status IN ('pending_entry', 'open') ORDER BY created_at DESC"
+            "SELECT * FROM sim_trades WHERE status IN ('pending_entry', 'open')"
+            f"{cond} ORDER BY created_at DESC"
         ).fetchall()
         return [dict(r) for r in rows]
 
 
-def trades(limit: int = 50) -> list[dict]:
+def trades(limit: int = 50, include_mock: bool = False) -> list[dict]:
+    """成交流水。默认剔除 mock 测试交易（DECISION-1），include_mock=True 查看。"""
     with get_db() as db:
+        cond = "" if include_mock else " WHERE strategy_version != 'mock'"
         rows = db.execute(
-            "SELECT * FROM sim_trades ORDER BY created_at DESC LIMIT ?", (limit,)
+            f"SELECT * FROM sim_trades{cond} ORDER BY created_at DESC LIMIT ?", (limit,)
         ).fetchall()
         result = []
         for r in rows:
@@ -266,14 +271,38 @@ def trades(limit: int = 50) -> list[dict]:
         return result
 
 
-def account_summary() -> dict:
-    """账户总览：现金、持仓市值（按最新价）、总权益、总盈亏。"""
+def account_summary(include_mock: bool = False) -> dict:
+    """账户总览：现金、持仓市值（按最新价）、总权益、总盈亏。
+
+    默认剔除 mock 测试交易（DECISION-1）：mock 的已实现盈亏已随账户重置移出现金，
+    不再进入 KPI；总盈亏 = 总权益 - 初始资金，只反映真实交易（现金含真实交易已实现
+    盈亏、市值含浮动盈亏，恒自洽）。mock_trades / mock_pnl 供页面标注测试数据规模。
+    realized_pnl / open_cost 供对账行：现金 = 初始资金 + 已实现盈亏 - 持仓占用。
+    """
     account = get_account()
     market_value = 0.0
+    realized_pnl = 0.0
+    open_cost = 0.0
     with get_db() as db:
-        for row in db.execute("SELECT quantity, last_price, entry_price FROM sim_trades WHERE status = 'open'"):
+        for row in db.execute(
+            "SELECT quantity, last_price, entry_price, strategy_version FROM sim_trades WHERE status = 'open'"
+        ):
+            if row["strategy_version"] == "mock" and not include_mock:
+                continue
             price = row["last_price"] or row["entry_price"]
             market_value += (row["quantity"] or 0) * (price or 0)
+            if not include_mock:
+                open_cost += (row["quantity"] or 0) * (row["entry_price"] or 0)
+        mock_row = db.execute(
+            "SELECT COUNT(*) AS n, SUM(pnl) AS s FROM sim_trades "
+            "WHERE strategy_version = 'mock' AND status = 'closed'"
+        ).fetchone()
+        if not include_mock:
+            real_row = db.execute(
+                "SELECT SUM(pnl) AS s FROM sim_trades "
+                "WHERE strategy_version != 'mock' AND status = 'closed'"
+            ).fetchone()
+            realized_pnl = real_row["s"] or 0.0
     equity = account["cash"] + market_value
     return {
         "cash": round(account["cash"], 2),
@@ -282,4 +311,8 @@ def account_summary() -> dict:
         "total_pnl": round(equity - account["initial_capital"], 2),
         "total_pnl_pct": round((equity / account["initial_capital"] - 1) * 100, 2),
         "initial_capital": account["initial_capital"],
+        "realized_pnl": round(realized_pnl, 2),
+        "open_cost": round(open_cost, 2),
+        "mock_trades": mock_row["n"] or 0,
+        "mock_pnl": round(mock_row["s"] or 0.0, 2),
     }

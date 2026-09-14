@@ -1,4 +1,6 @@
 """模拟盘引擎测试：mock 行情与交易日历，全流程不触网。"""
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -224,3 +226,123 @@ class TestPortfolioConstraints:
         a["snapshot"] = {"stock": {"industry": "半导体"}}
         engine.handle_decision(a)
         assert engine.positions()[0]["industry"] == "半导体"
+
+
+def insert_trade(strategy_version: str, status: str, pnl: float | None = None,
+                 quantity: int = 0, last_price: float | None = None) -> None:
+    """直接造 sim_trades 行（不经 handle_decision，便于模拟 mock 历史数据）。"""
+    from stock_monitor.db import get_db
+
+    with get_db() as db:
+        db.execute(
+            """INSERT INTO sim_trades (symbol, name, quantity, status, entry_price, exit_price,
+                   exit_date, exit_reason, pnl, last_price, target_amount, strategy_version, created_at)
+               VALUES ('000001', '平安银行', ?, ?, 10.0, ?, '2026-08-12', 'max_hold', ?, ?,
+                       100000, ?, '2026-08-01')""",
+            (quantity, status, 21.8 if pnl is not None else None, pnl, last_price, strategy_version),
+        )
+
+
+class TestMockIsolation:
+    """DECISION-1：mock 测试交易默认剔除 KPI 与列表；include_mock=True 测试视图可查。"""
+
+    def test_summary_excludes_mock_closed_pnl(self, tmp_db):
+        insert_trade("mock", "closed", pnl=11823.0)
+        s = engine.account_summary()
+        assert s["cash"] == 1_000_000          # 账户重置口径：现金 = 初始资金
+        assert s["total_pnl"] == 0             # mock 盈亏不进 KPI
+        assert s["mock_trades"] == 1 and s["mock_pnl"] == 11823.0
+
+    def test_summary_excludes_mock_open_market_value(self, tmp_db):
+        insert_trade("mock", "open", quantity=1000, last_price=12.0)
+        s = engine.account_summary()
+        assert s["market_value"] == 0 and s["equity"] == 1_000_000
+        s2 = engine.account_summary(include_mock=True)
+        assert s2["market_value"] == pytest.approx(12_000)  # 总权益=现金+市值（含 mock）仍自洽
+        assert s2["equity"] == pytest.approx(1_012_000)
+
+    def test_lists_exclude_mock_but_keep_real(self, tmp_db):
+        insert_trade("mock", "closed", pnl=100.0)
+        insert_trade("v1", "closed", pnl=-50.0)
+        assert [t["strategy_version"] for t in engine.trades()] == ["v1"]
+        assert len(engine.trades(include_mock=True)) == 2
+
+    def test_positions_filter(self, tmp_db):
+        insert_trade("mock", "open", quantity=100, last_price=11.0)
+        insert_trade("v1", "pending_entry")
+        assert [p["strategy_version"] for p in engine.positions()] == ["v1"]
+        assert len(engine.positions(include_mock=True)) == 2
+
+    def test_summary_kpi_consistency_with_real_trade(self, tmp_db, monkeypatch):
+        """真实交易下 KPI 自洽：总权益=现金+市值，总盈亏=权益-初始资金。"""
+        set_bars(monkeypatch, {"600519": {"date": "2999-01-01", "open": 100.0, "close": 103.0,
+                                          "high": 103, "low": 100, "volume": 1}})
+        engine.handle_decision(analysis("buy"))
+        engine.settle(date="2999-01-01")
+        s = engine.account_summary()
+        assert s["cash"] == pytest.approx(900_000)
+        assert s["market_value"] == pytest.approx(103_000)
+        assert s["equity"] == pytest.approx(s["cash"] + s["market_value"])
+        assert s["total_pnl"] == pytest.approx(3_000)  # 浮动盈亏计入，mock 不掺入
+        # 对账等式：现金 = 初始资金 + 已实现盈亏 - 持仓占用（L2-3 修正后）
+        assert s["realized_pnl"] == 0
+        assert s["open_cost"] == pytest.approx(100_000)
+        assert s["cash"] == pytest.approx(s["initial_capital"] + s["realized_pnl"] - s["open_cost"])
+
+    def test_reconcile_after_real_close(self, tmp_db, monkeypatch, fixed_cal):
+        """真实平仓后：已实现盈亏进对账，持仓占用归零，等式仍自洽。"""
+        set_bars(monkeypatch, {"600519": {"date": "2999-01-01", "open": 100.0, "close": 100.0,
+                                          "high": 100, "low": 100, "volume": 1}})
+        engine.handle_decision(analysis("buy"))
+        engine.settle(date="2999-01-01")
+        set_bars(monkeypatch, {"600519": {"date": "2999-01-02", "open": 121.0, "close": 121.0,
+                                          "high": 121, "low": 121, "volume": 1}})
+        engine.settle(date="2999-01-02")  # 止盈平仓 +21 元/股（+21% ≥ 20%）
+        s = engine.account_summary()
+        assert s["realized_pnl"] == pytest.approx(21_000)
+        assert s["open_cost"] == 0
+        assert s["cash"] == pytest.approx(s["initial_capital"] + s["realized_pnl"] - s["open_cost"])
+        assert s["total_pnl"] == pytest.approx(21_000)  # 与对账一致，不再打架
+
+
+class TestResetScript:
+    """一次性脚本 scripts/reset_paper_account.py：重置现金回初始资金、幂等。"""
+
+    def _load(self):
+        import importlib.util
+
+        path = Path(__file__).parents[1] / "scripts" / "reset_paper_account.py"
+        spec = importlib.util.spec_from_file_location("reset_paper_account", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_reset_moves_cash_back_to_capital(self, tmp_db):
+        from stock_monitor.db import get_db
+
+        with get_db() as db:
+            db.execute("UPDATE sim_account SET cash = 1011823.0 WHERE id = 1")
+        r = self._load().reset_account()
+        assert r["ok"] and not r["noop"]
+        assert r["cash_before"] == pytest.approx(1_011_823.0)
+        assert r["cash_after"] == pytest.approx(1_000_000.0)
+        with get_db() as db:
+            row = db.execute("SELECT cash FROM sim_account WHERE id = 1").fetchone()
+        assert row["cash"] == pytest.approx(1_000_000.0)
+
+    def test_reset_is_noop_when_already_initial(self, tmp_db):
+        r = self._load().reset_account()
+        assert r["ok"] and r["noop"]
+        assert r["cash_after"] == pytest.approx(1_000_000.0)
+
+    def test_reset_refuses_when_real_trades_exist(self, tmp_db):
+        """护栏：存在真实策略（非 mock）平仓交易时拒绝重置（L2-6）。"""
+        from stock_monitor.db import get_db
+
+        insert_trade("v1", "closed", pnl=500.0)
+        r = self._load().reset_account()
+        assert not r["ok"]
+        assert "真实策略平仓交易" in r["reason"]
+        with get_db() as db:  # 现金未被改动
+            row = db.execute("SELECT cash FROM sim_account WHERE id = 1").fetchone()
+        assert row["cash"] == pytest.approx(1_000_000.0)

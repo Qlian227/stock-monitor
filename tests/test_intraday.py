@@ -376,7 +376,7 @@ class TestRoutes:
 
     def test_review_route_context(self, tmp_db, monkeypatch):
         monkeypatch.setattr(routes.evaluator, "review_rows", lambda limit=100: [])
-        monkeypatch.setattr(routes.stats, "strategy_stats", lambda: [])
+        monkeypatch.setattr(routes.stats, "strategy_stats", lambda include_mock=False: [])
         pid = insert_plan()
         insert_event(pid)
         resp = routes.review(_fake_request())
@@ -450,8 +450,8 @@ class TestDashboardRender:
         assert "LLM已确认" in self._render([], t_events=events)
         events[0]["llm_confirmed"] = 0
         assert "LLM证伪" in self._render([], t_events=events)
-        # 无事件不渲染提醒条
-        assert "做T 触发提醒" not in self._render([])
+        # 无事件不渲染提醒条（tbar 元素不存在；JS 常量文本除外）
+        assert 'id="tbar"' not in self._render([])
 
     def test_alert_bar_terminology(self):
         """术语铁律：文案不得出现「当日买入又当日卖出」表述。"""

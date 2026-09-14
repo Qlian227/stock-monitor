@@ -535,10 +535,192 @@
 | 收敛 DECISION-1~18 + D1~D6 定案 | 已完成 | 产品经理(主控) | §5 |
 | Phase 0 确认清单 HTML | 已完成·老板已勾选（2026-09-14 21:15：18 项立项，D3/D5/D6 非默认） | 主控 | docs/phase0-v2-确认清单.html |
 | Phase 1 分批实现 | 已解锁·**等老板下令开工**（先不用实现） | 开发(待派发) | — |
+| Phase 1 批次一 · T 信任地基（DECISION-1~4） | 已完成开发与自测（2026-09-14 23:28，未 commit，待主控收尾提交；L2~L4 评审未跑） | 开发 | 见 §7 批次一自测记录 |
+
+### 批次一自测记录（2026-09-14 23:28，开发）
+
+**改动文件清单（对应 DECISION）**
+
+| 文件 | DECISION | 内容 |
+|---|---|---|
+| `scripts/reset_paper_account.py`（新增） | T1/D2 | 账户重置脚本：cash→initial_capital，打印前后状态，幂等（已等于初始值则 no-op）；核心逻辑 `reset_account()` 可导入可测 |
+| `src/stock_monitor/paper/engine.py` | T1 | `account_summary/positions/trades` 增加 `include_mock=False` 参数默认剔除 mock；summary 新增 `mock_trades/mock_pnl` 供页面标注；总盈亏=权益-初始资金（现金口径，恒自洽） |
+| `src/stock_monitor/review/stats.py` | T1 | `strategy_stats(include_mock=False)` 默认剔除 mock 版本行 |
+| `src/stock_monitor/web/routes.py` | T1+T2+T3 | `/`、`/paper`、`/review` 加 `?mock=1` 参数；38 处 `_redirect` 逐处语义复核：成功改走 msg（结算 :272、评估 :291、settings_save :542、settings_test :563、iterate_generate 达标分支 :304、iterate_decide 成功 :318）；拒绝/错误走 err（iterate_generate 未达标 :307、iterate_decide ValueError :317）；结算 dict 原文改 `_settle_text()` 人话（"结算完成：成交待买 N · 平仓 N · 顺延 N · 无变化"）；4 处拼原始异常改人话+log（watchlist_add/tplan/bottom_watch/settings_test）；watchlist_add 无效代码拦截 |
+| `src/stock_monitor/web/templates/base.html` | T4+T2 | pollJobs 去整页导航改 jobs 条原地刷新+完成 toast（4.5s 自动消失、多条堆叠、逐任务 name@finished 匹配——修 B-18 recent_done[0] 引用错位）；dirty-form 保护（input 置脏/提交清脏/focus 检测，whenIdle 推迟补放）；toast 样式沿用 alert 配色语义+prefers-color-scheme 暗色块 |
+| `src/stock_monitor/web/templates/dashboard.html` | T1+T4 | 模拟盘 KPI 卡加对账行「初始资金 X · 真实盈亏 Y · 现金 Z（= X+Y）」与「含测试数据」开关链接；pollTEvents 去 location.reload，改指纹比对+DOM 重建 #tbar（含跨零点事件清空分支），新事件文本经 escText 转义，插条走 whenIdle 推迟 |
+| `src/stock_monitor/web/templates/paper.html` | T1 | 对账行、KPI 改「总盈亏（仅真实交易）」、mock 视图开关链接与说明、持仓/流水 mock 行「测试」徽章 |
+| `src/stock_monitor/web/templates/review.html` | T1 | 对比表「含测试数据」开关链接、mock 行「测试」徽章 |
+| `tests/test_paper_engine.py` | T1 | +TestMockIsolation（5 测：summary 剔 mock 已实现/未实现、列表过滤保留真实、真实交易 KPI 自洽）、+TestResetScript（2 测：重置生效、幂等 no-op） |
+| `tests/test_review.py` | T1 | +TestStatsMockFilter（2 测：默认剔除、开关保留） |
+| `tests/test_web_channels.py`（新增） | T2+T3+T4 | 28 测：TestClient 断言 303 Location 通道语义（结算/评估/设置保存/连接测试=绿条；iterate 拒绝/提案不存在=黄条；错误不含原始异常文本）；999999 拒绝不入库+8 板段正常代码（600519/000858/300750/688981/510300/159915/832000/430047/002674）全通过；/intraday/events 返回结构；模板回归护栏（dashboard 无 location.reload、base 无 location.href、dirty 保护存在） |
+| `tests/test_intraday.py` | 随 T1/T4 适配 | 2 处既有测试跟随实现签名/断言精确化：strategy_stats mock 加 include_mock 形参；「无事件不渲染提醒条」断言改 `id="tbar"` 不存在（原断言文案误命中 JS 常量） |
+
+**pytest**：`uv run pytest -q` → **321 passed**（基线 284，新增 37，0 回退）；`uv run python -c "import stock_monitor.main"` 可导入。
+
+**重置脚本真实执行输出**（执行两次验证幂等；DB cash 已 1,011,823→1,000,000，updated_at=2026-09-14 23:14:27）：
+
+```
+模拟盘账户重置 —— 已完成
+  现金：1,011,823.00 -> 1,000,000.00
+  初始资金：1,000,000.00
+  保留的 mock 测试交易：7 笔（已实现盈亏 11,823.00，不进 KPI，仅「含测试数据」视图可见）
+--- 第二次（幂等验证）---
+模拟盘账户重置 —— 无需重置（现金已等于初始资金）
+```
+
+**8303 起服务 curl 证据摘要**：
+
+- `/paper` 默认：对账行「对账：初始资金 1,000,000 · 真实盈亏 0 · 现金 1,000,000（= 初始资金 + 真实盈亏）」、KPI「总盈亏（仅真实交易）」、流水无 mock 行、「含测试数据（7 笔）」开关可见；`/paper?mock=1`：7 个「测试」徽章 +「测试视图：含 mock 交易 7 笔（已实现盈亏 +11,823，不进以上 KPI）」+「退出测试数据视图」。
+- `/` vs `/?mock=1`：看板 KPI 默认真实口径，mock 视图显示「另有测试交易（mock）已实现盈亏 +11,823，不进以上 KPI」。
+- `/review` 策略对比默认版本行 `['v1','trend','momentum','reversal','bottom']`（无 mock）；`?mock=1` 版本行 `['mock','v1',...]` 且 mock 行带「测试」徽章。
+- `POST /watchlist/add symbol=999999` → 303 `/?err=代码无效或行情源查无此股：999999，未添加`，DB 0 行；`symbol=000001`（真行情源）→ 303 `/` 正常入库「平安银行」（自测后已用页面删除入口清掉，自选回到 8 只）。
+- `POST /paper/settle` → 303 `/paper?msg=结算完成：无变化`（msg 绿条通道）；`POST /review/evaluate` → 303 `/review?msg=已评估 78 条决策、0 条做T事件`。
+- `/` 页面 `location.reload` 0 处，`formDirty/whenIdle/renderTBar` 前端代码齐备；8303 进程已 kill。
 
 ## 7. 评审记录
 
 （REVIEW-N：轮次/评审人/评审对象/发现(编号+严重度)/状态）
+
+### REVIEW 批次一·L2 代码走查（2026-09-14，评审员L2）
+
+> 对象：未提交工作区改动（基线 84e1eb8）：11 个修改文件 + 2 个新增（scripts/reset_paper_account.py、tests/test_web_channels.py）。方法：全量 diff 溯源 + 全部 41 处 `_redirect` 调用逐处判语义 + TestClient 实测渲染 + 真实行情源 fetch_name 实测 + sqlite 只读实查 + 复跑 `uv run pytest -q`（**321 passed**，与自测记录一致）。只读评审，未改任何业务文件。
+
+**发现（L2-N：严重度 + 证据 + 状态）**
+
+- **L2-1【P1·必须修复】/paper 页丢弃 msg/err 参数——结算结果消息在页面上永远不可见，B-5 修复对用户未生效**。`routes.py:236-237` `def paper(request, mock=0)` 不接收 err/msg、上下文不含二者；`base.html:82-83` 只渲染上下文变量；`paper_settle` 303 → `/paper?msg=结算完成…`（routes.py:263）。实测：`GET /paper?msg=渲染测试MSG123` → 200 页面不含该文案（对照组 `/review?msg=` 可见，方法有效）。开发自测 curl 只断言了 303 Location，未验证渲染。T2 验收「全站成功=绿条」在 /paper 不成立。修复：paper() 加 err/msg 形参并传入上下文（两行）。状态：**建议打回（阻塞放行）**。
+- **L2-2【P1·必须修复】/iterate 页丢弃 err 参数——B-13/B-15 两处修复（拒绝走黄条）同样对用户不可见**。`routes.py:286` `def iterate_page(request, msg=None)` 无 err 形参；未达标拒绝 303 `/iterate?err=…`（routes.py:307）、提案不存在 303 `/iterate?err=…`（routes.py:317）。实测 `GET /iterate?err=渲染测试ERR456` → 页面不含该文案。修复同上（两行）。状态：**建议打回（阻塞放行）**。
+- **L2-3【P2·必须修复】对账行把「现金−初始资金」标注为「真实盈亏」，首笔真实买入成交后将与同卡 KPI 打架（B-9 类复发）**。dashboard.html:66、paper.html:47：`真实盈亏 = account.cash - initial_capital`。当前现金=1,000,000（DB 实查）显示 0 尚自洽；一旦真实 buy 成交（tests/test_paper_engine.py TestMockIsolation 佐证：cash=900,000、total_pnl=+3,000），该行将显示「真实盈亏 -100,000」紧挨「总盈亏（仅真实交易）+3,000」。DECISION-1 验收等式成立但标签语义错。修复：标签改「已实现盈亏（现金口径）」或等式改「现金+市值 = 初始资金+总盈亏」。状态：**建议打回（一行措辞，随 L2-1 同批改）**。
+- **L2-4【P2·开放】dirty 标志只有 submit 一个清除路径——填一半放弃表单后 formDirty 永久为真，此后所有完成 toast 与做T插条无限期排队，完成通知静默丢失**。base.html:100-108（input 置脏 / submit 清脏 / focusout 仅 `!inputBusy()` 才 runPending，而 inputBusy 因 formDirty 恒真）；持仓表单（dashboard.html:84-89）只有「存」无取消；全站无 `type="reset"`（grep 0 处）。TA-4-2 原要求「submit/**cancel** 清除」，cancel 半缺失。T4 验收字面（输入不丢页面不跳）达标，代价是放弃表单后通知停摆。建议：details 收起/失焦超时清脏，或 pendingFlush 积压超限强刷。状态：开放（建议随本批顺手修，不阻塞）。
+- **L2-5【P2·仅登记】/review「决策 vs 真实行情」表与 /analyses 页仍混入 mock 决策且无标注——同一 /review 页上表剔 mock、下表混 mock，口径同页不一致**。review_rows 无 mock 过滤（evaluator.py:99-109）；review.html:48-63 记录表无策略列无徽章，DB 实查最新 100 条中 **8 条 mock**；/analyses（routes.py:216）有「策略」列（analyses.html:8,22）可辨认但无徽章。T1 验收字面（KPI/统计）达标；移交批次二 A1/B5 或横向补。
+- **L2-6【P3·仅登记】重置脚本无「真实交易已存在」护栏**。scripts/reset_paper_account.py:15-33：唯一写操作 `UPDATE sim_account SET cash=initial`，无任何 DELETE（不误删 ✓），幂等 ✓；但未来真实交易存在后再执行会把真实已实现盈亏从现金抹掉。建议加 `真实交易数>0 则拒绝执行` 守卫。
+- **L2-7【P3·仅登记（开发已自登记，核实属实）】iterate.decide 的「已处理过」「策略文件已存在」仍走 msg 绿条**。iterate.py:168/172 以普通字符串返回两种"未执行成功" → routes.py:318 msg 通道。维持随批次四 B4 理顺。
+- **L2-8【P3·仅登记】任务失败 toast 直接拼 jobs 原始异常**。jobs.py:38 `error=str(e)` → base.html pollJobs toast「❌ 任务失败: … —— {原始异常}」，与 DECISION-2「不拼原始异常」精神相悖（保留细节有调试价值，面向老板可读性差）。
+- **L2-9【P3·仅登记】mock 剔除的连带表现（方向符合 T1，无崩溃）**：①mock 分析详情页「策略历史战绩锚」消失（routes.py:226-228 next()=None，analysis_detail.html:10 `{% if vstats %}` 安全降级）；②/scan「靠不靠谱」卡不再有 mock 数字、全"-"（routes.py:379，TA-11 折叠方案批次二处理）；③backfill.py:205 CLI 统计同步剔 mock，`--mock` 回填后打印看不到 mock 行，可加一行提示。
+
+**核对通过项（正判定，均带证据）**
+
+- **T1 调用方全适配**：account_summary/positions/trades 调用方=routes.py:86/241-243（均带 include_mock=bool(mock)）+report.py:206（复盘报告，默认剔 mock=符合 DECISION-1）+backfill.py:205；?mock=1 下 KPI 自洽：cash 与过滤器无关、总盈亏=权益−初始（engine.py:271-302）；DB 实查 cash=1,000,000、mock closed 7/无 open、真实 0 笔——三页对账行/KPI/流水当前全部自洽；?mock=1 不会把 mock 交易当真实持仓（positions/trades 同一开关过滤）。
+- **T2 逐处判定**：41 处 `_redirect` 全部过语义（成功=msg/失败=err 无一错判；watchlist_tplan:169「未录入持仓」保留 err=真错误，符合 TA-2 逐处判要求）；4 处拼异常改人话且 log.warning 留存调试信息（routes.py:112/166/454/565）；_settle_text 三项数字无丢失（engine.py:189 三键 ↔ routes.py:248-257 全覆盖，全 0→「无变化」）。漏网通道即 L2-1/L2-2（通道语义对、目标页不渲染）。
+- **T3 真实数据不误伤**：实测 fetch_name——600519→贵州茅台、510300→沪深300ETF华泰柏瑞、159915→创业板ETF易方达、832000→安徽凤凰(已切换)、430047→诺思兰德(已切换)、000001→平安银行（均≠代码，放行 ✓）；999999→名称回退=代码（em.py:191-203 data 空 → stock.py:28 `or symbol`）被拒 ✓。异常分型合理（ValueError→格式无效 / Exception→行情源不可用+log）。横向：/bottom/watch（routes.py:442-458）确无同款拦截，无效代码最终会因拉 K 失败报「行情源暂时不可用」（文案误导但事实拒绝）——开发已自登记，维持登记不修。
+- **T4 边界**：跨零点清空分支 ✓（dashboard.html:212 bar.remove()，指纹必变）；XSS ✓（tevHTML 全动态字段 escText，dashboard.html:194-208；服务端 Jinja 自动转义）；pollJobs 逐任务 name@finished 匹配修掉 B-18 recent_done[0] 错位 ✓，状态存 JS 变量导航即重置、无跨页残留；toast 样式独立+暗色适配与 alert 无冲突；select 变更被 input 事件覆盖、contenteditable 全站不存在；漏斗仅 L2-4。
+- **测试质量**：抽读 13 个（通道语义 7 + 拦截 4 + mock 隔离 3 + 重置 2 中部分重叠）——断言语义真实（303 通道断言、不入库 DB 断言、真 settle 流程 KPI 数值断言、幂等 noop 断言），无凑数；TestTemplateRefreshGuard 字符串护栏偏弱但自述目的即护栏（P3 可接受）。test_intraday.py 两处改动合理：lambda 加 include_mock 形参是 routes.review 新调用的必然适配；断言改 `'id="tbar"' not in` 是因 JS 常量文本使旧断言误命中，改法正确。测试缺口（有 review/settings 渲染断言、无 paper/iterate 同款，test_web_channels.py:89-96）正是 L2-1/L2-2 漏网原因。
+- **约束遵守**：全部改动可溯源到 DECISION-1~4（含豁免：dashboard/paper「总盈亏（仅真实交易）」标题属 T1；shared-worklog 改动=开发自测记录）；pyproject.toml/uv.lock 未动 ✓；无新增真 LLM 调用路径 ✓；中文 docstring 风格一致 ✓；`uv run pytest -q` = **321 passed** 复跑证实 ✓。stock.py 未改偏离清单——开发自登记理由成立（`or symbol` 回退被 backfill/bottom_watch_add 依赖），拦截改在 routes 层，验收等效，认可。
+- **横向排查·iterate 门槛判定**：threshold_status 按版本字符串精确匹配（iterate.py:31-41），mock 95 条对任何 vN 门槛贡献为 0——**无污染** ✓。
+
+**总结论：修复后放行。** 必须修复项：**L2-1（P1，/paper 加 err/msg 通道）、L2-2（P1，/iterate 加 err 通道）、L2-3（P2，对账行「真实盈亏」标签改口径）**——三项合计约 6 行改动，修复后 T1~T4 验收全部可成立。建议随本批顺手：L2-4（P2，dirty 清除补 cancel 路径）。仅登记：L2-5~L2-9。
+
+—— 评审员L2，2026-09-14
+
+### REVIEW 批次一 · L3 实测走查（2026-09-14 23:37–23:55，体验官L3）
+
+> 对象：批次一未提交工作区改动（DECISION-1~4；与 L2 代码走查独立并行，结论互相印证）。方法：**真起服务**（`uvicorn --port 8304`，`SCHEDULER_ENABLED=false` 保证全程零 LLM 调用）+ curl 真操作 + headless Chromium 真渲染截图 + sqlite 只读对账 + 渲染后内联 JS 提取 `node --check`。8301 旧进程（PID 9028）未动。**收尾已确认**：8304 进程已 kill；watchlist=8、sim_account cash=1,000,000（updated_at 未变）、sim_trades=7（全 mock）——本次走查未留任何数据残留。
+
+**16 条实测一览**：L3-1~5（T1）✔ | L3-6 ✗P1 | L3-7 ✔ | L3-8 ✗P1 | L3-9~10（T2）✔ | L3-11~13（T3）✔ | L3-14~16（T4）✔
+
+- **L3-1 /paper 默认 vs mock=1**（非问题，不评级）✔达标。默认 KPI：总权益 1,000,000 / 现金 1,000,000 / 持仓市值 0 / 总盈亏（仅真实交易）0（+0.00%），无 mock 盈亏；对账行「对账：初始资金 1,000,000 · 真实盈亏 0 · 现金 1,000,000（= 初始资金 + 真实盈亏）」存在且当前自洽（终态语义见 L2-3，实测时点数字无冲突）；成交流水「暂无成交」无 mock 行。`?mock=1`：7 行全带「测试」徽章 +「测试视图：含 mock 交易 7 笔（已实现盈亏 +11,823，不进以上 KPI）」+「退出测试数据视图」开关。状态：通过。
+- **L3-2 看板 / 与 /?mock=1** ✔达标。两版 KPI 同为真实口径（含「总盈亏（仅真实交易）」卡）；mock 视图追加「另有测试交易（mock）已实现盈亏 +11,823，不进以上 KPI」说明行；开关链接「含测试数据（7 笔，不计入下方 KPI）」可见。状态：通过。
+- **L3-3 /review 默认 vs mock=1** ✔达标。默认策略对比表版本列 `v1/trend/momentum/reversal/bottom`（无 mock，测试徽章 0）；`?mock=1` 插入 mock 行且带「测试」徽章 ×1。（同页「决策 vs 真实行情」下表混 mock 无标注 = L2-5，本走查确认其表现，维持 L2 定级。）状态：通过。
+- **L3-4 sim_account 与重置脚本幂等** ✔达标。sqlite3 实查 `cash=1000000.0, initial_capital=1000000.0, updated_at=2026-09-14 23:14:27`；重跑 `scripts/reset_paper_account.py` 输出「无需重置（现金已等于初始资金）」，执行前后 cash 与 updated_at 逐字节一致（no-op 路径仅 SELECT，scripts/reset_paper_account.py:25-27 不执行 UPDATE）。（未来真实交易后无护栏 = L2-6，维持登记。）状态：通过。
+- **L3-5 页面数字互洽** ✔达标。总权益 1,000,000 = 现金 1,000,000 + 持仓市值 0；mock 视图 7 笔盈亏代数和 −5562−5562+19779+31713−11704−9474−7367 = **+11,823**，与测试视图标注、开关计数互洽。状态：通过。
+- **L3-6 POST /paper/settle 通道**（**P1**）✗不达标，**真实服务复现证实 L2-1**。`curl -i`：303 `Location: /paper?msg=结算完成：无变化`——通道参数 msg ✔、文案人话 ✔、无 dict 原文 ✔；**但 GET 该 URL 落地页不渲染绿条**（落地 body 79~84 行无任何 alert-ok div）。结算为同步操作、不经 jobs 无 toast 兜底 → 用户点「手动日终结算」后零反馈。T2 验收「全站成功=绿条」在 /paper 不成立。状态：待修复（必须）。
+- **L3-7 POST /review/evaluate 通道** ✔达标。303 `Location: /review?msg=已评估 78 条决策、0 条做T事件`；落地页 `<div class="alert-ok">已评估 78 条决策、0 条做T事件</div>` 渲染正常（review 路由 err/msg 双接）。状态：通过。
+- **L3-8 强制 POST /iterate/generate 通道**（**P1**）✗不达标，**真实服务复现证实 L2-2**。303 `Location: /iterate?err=未生成提案：样本门槛未达标：已跟踪 T+5 的 buy 决策 0/50，版本跨度 9/20 交易日。继续积累，杜绝单例总结。`——通道 err ✔、文案人话 ✔；**但 GET 该 URL 无黄条**。这正是 T2 走查点名的「门槛拒绝」场景；`/iterate/decide` 的 ValueError（提案已处理过/文件已存在）同走 err→/iterate，为用户可点路径，错误提示同样丢失（decide 成功分支 msg 可见，仅 err 丢）。状态：待修复（必须）。
+- **L3-9 /settings 页面文案** ✔达标（仅渲染验证，未提交表单）。API Key 掩码「已保存 ••••••B7C3，留空表示不修改」、超时提示、测试连接说明均正常无异常拼接；settings_save 代码走查兜底（routes.py:525-542：非法 URL/超时走 err、成功走 msg，/settings 双接 err/msg，渲染链路通）。状态：通过。
+- **L3-10 全站渲染无回归** ✔达标。/ /scan /bottom /paper /review /analyses /settings /iterate 全 200；关键区块在位（/scan「今日分析记录」、/bottom「抄底观察名单」+板块、/analyses 192 行、/review 101 行跟踪表）；无 Internal Server Error/traceback 特征；真渲染样式正常（截图）。状态：通过。
+- **L3-11 POST 999999 拦截** ✔达标。303 `/?err=代码无效或行情源查无此股：999999，未添加`，黄条正常渲染（/ 双接 err/msg）；watchlist COUNT 8→8。附测 `abc123` → `err=代码格式无效：abc123（应为 6 位数字，如 600519）`，COUNT 不变。状态：通过。
+- **L3-12 000001 真实代码** ✔达标。入库名「平安银行」（看板立即可见），随即 `/watchlist/000001/delete` 删除，COUNT 恢复 8。状态：通过（已收尾恢复）。
+- **L3-13 ETF 510300 边界** ✔达标。通过校验入库名「沪深300ETF华泰柏瑞」，测后删除，COUNT 恢复 8。状态：通过（已收尾恢复）。
+- **L3-14 T4 源码核实** ✔达标（T4 验收字面成立；dirty 无 cancel 路径的代价 = L2-4，本走查确认该逻辑现状，维持 L2 定级）。全部模板 grep `location.reload|location.href|window.location` = **0 处**；dirty 保护在位（input 置脏 base.html:105-107、submit 清脏+补放 :108、focusout 检测 :109）且 whenIdle 同时覆盖两个轮询器（pollJobs→showToast base.html:144、pollTEvents→renderTBar dashboard.html:231）；跨零点事件清空分支在（renderTBar 空数组整条移除 dashboard.html:212）；showToast 存在（base.html:113-119），配色复用 alert 色板并带 prefers-color-scheme 暗色块（备注：字面复制 hex 值而非 var() 引用，视觉语义与 alert 一致）。状态：通过。
+- **L3-15 真实渲染与 JS 语法** ✔达标（超出要求）。headless Chromium 真渲染截图 `/tmp/l3_paper_mock.png`、`/tmp/l3_dash.png`：KPI/对账行/测试徽章/红涨绿跌全部正常；渲染后内联 `<script>` 提取 7 段（dash/paper/review/bottom/scan）`node --check` 全部 OK。状态：通过。
+- **L3-16 jobs 条与 toast** ✔达标（结构级；**运行时触发未实测**——可选后台任务均触发 LLM（精选/分析）或过重（全市场扫描 3-6 分钟），遵守零 LLM 约束）。每页 body 均有 `#toasts` 与 `#jobs-bar`；`/jobs/status` 契约与 JS 匹配（jobs.summary() recent_done 含 name/status/result/error/finished，对应 base.html:137 `name@finished` 匹配与 :141-143 文案拼装）。状态：通过（附运行时未实测标注）。
+
+**走查新发现（L2 报告未覆盖，均附 curl 证据）**：
+
+- **L3-17（P2，建议随批修复）**：`/scan` 路由（routes.py:356 只接 err）不接 msg，而 `POST /scan/analyze` 成功走 msg（:397）→「已提交精选前 N 只…」落地即丢（`GET /scan?msg=测试提示` 无条、`GET /scan?err=测试错误` 黄条正常，对照成立）。缓解：任务经 jobs.submit，4 秒内 jobs 条可见、完成有 toast，非零反馈；但「已提交」即时确认缺失。与 L2-1/L2-2 同根因（POST 重定向通道正确、GET 路由签名未接），同修法。
+- **L3-18（P3，可延后）**：5 处成功文案仍承诺「完成后本页自动刷新 / 完成后自动刷新」（routes.py:200、210、397、473、501）——T4 已移除自动导航，承诺失效（完成只有 toast，决策徽章上屏需手动刷新，开发 §8 已登记该边界但文案未同步）。建议随批次二 A1/A2 局部上屏一并改文案。
+- **L3-19（P3，可延后）**：`/iterate?msg=` 双渲染——base.html 绿条（:83）与 iterate.html:30 灰字 `<p class="muted">` 同文案显示两遍。建议删 iterate.html 内联一行。
+
+**本次操作对数据的影响申报**：POST /review/evaluate（走查清单指定，幂等 upsert 78 条）、POST /paper/settle（结果「无变化」）、000001/510300 添加后即删；服务以 SCHEDULER_ENABLED=false 起动，全程未触发任何 LLM 调用；无其他 DB 写入。
+
+**总结论：修复后放行**（与 L2 结论一致）。必须修复项以 L2-1/L2-2/L2-3 为准（本走查以真实服务+真渲染复核证实 L2-1/L2-2 的用户侧表现，并在 L3-6/L3-8 留下复现 curl）；**建议把 L3-17（P2，/scan 接 msg）列入同批必须修复**——同根因同修法，修三处路由签名即可一次性关闭「全站成功=绿条/失败=黄条」验收。L3-18/L3-19 随批次二顺带。其余 13 条实测全部达标：T1 mock 隔离/对账/幂等重置、T3 三态拦截（非法格式/查无此股拒绝、真实代码与 ETF 放行）、T4 前端结构与全站渲染无回归，实现质量扎实。
+
+—— 体验官L3，2026-09-14 23:55
+
+### 批次一修复记录（2026-09-14，开发；逐项关闭 L2/L3「必须修复+顺手项」）
+
+**pytest：328 passed**（修复前 321 + 新增 7：护栏 1、对账真实平仓等式 1、GET 渲染 5），0 回退；`import stock_monitor.main` OK。8304 起服务 curl 复验后进程已 kill。改动文件：routes.py、engine.py、base.html、dashboard.html、paper.html、iterate.html、bottom.html、reset_paper_account.py、test_paper_engine.py、test_web_channels.py。
+
+| 评审编号 | 修复内容 | 复验证据 |
+|---|---|---|
+| L2-1/L3-6【P1】 | `paper()` 加 `err/msg` 形参并传入模板 context | curl：`POST /paper/settle` → 303 `/paper?msg=…` → **GET 落地页含 `<div class="alert-ok">结算完成：无变化</div>`**；新增测试 `test_settle_message_renders_on_paper_page`（POST→GET 全链路断言，补上「只断 Location 未验渲染」缺口） |
+| L2-2/L3-8【P1】 | `iterate_page()` 加 `err` 形参传入 context | curl：`POST /iterate/decide id=999` → 303 `/iterate?err=提案不存在: 999` → **GET 落地页含 `<div class="alert">提案不存在: 999</div>`**；新增测试 `test_iterate_page_renders_err_banner` |
+| L3-19【P3】 | `iterate.html` 内联灰字 `{% if msg %}` 一行删除，msg 只由 base 绿条渲染 | curl：`GET /iterate?msg=双渲染检查XYZ` 页面计数 = **1**；新增测试 `test_iterate_msg_renders_once` |
+| L3-17【P2】 | `scan()` 加 `msg` 形参传入 context | curl：`GET /scan?msg=已提交精选前5只` → **页面含 `<div class="alert-ok">已提交精选前5只</div>`**；新增测试 `test_scan_page_renders_msg_banner`（行情调用 mock，离线） |
+| L2-3【P2】 | 对账等式修正（不再用「现金−初始资金」冒充盈亏）：`account_summary()` 新增 `realized_pnl`（非 mock 已平仓 Σpnl）与 `open_cost`（非 mock 持仓 Σqty×entry_price，两口径不受 include_mock 影响）；dashboard/paper 对账行统一改「初始资金 X · 已实现盈亏 P · 持仓占用 C · 现金 Z（= X + P − C）」，无持仓时自动省略持仓占用段（即验收原文「现金 = X + P」）。与 KPI 总盈亏（=权益−初始=已实现+浮动）不再打架 | 单测：`test_summary_kpi_consistency_with_real_trade`（持仓中 cash=100万+0−10万）+ 新增 `test_reconcile_after_real_close`（止盈平仓后 realized=21,000/占用 0/total_pnl=21,000 与对账一致）；curl：`/paper`、`/` 均渲染「对账：初始资金 1,000,000 · 已实现盈亏 0 · 现金 1,000,000（= 初始资金 + 已实现盈亏）」 |
+| L2-4【P2】 | dirty 清除路径补齐：①`reset` 事件清脏+放行排队；②`focusout` 后无焦点且 `hasUnsubmittedValues()` 为假（全部输入相对 defaultValue 无改动，含 date 输入）时清脏——填一半清空/放弃后 toast/插条不再永久排队 | ~~base.html 代码在位（reset 监听 + hasUnsubmittedValues）；护栏测试通过~~ **此证据不成立（L3-20 证伪）：focusout 回调早退判断误用 `inputBusy()`（兜底返回 formDirty），dirty=true 时必早退，清除分支不可达（死代码）**。已按 L3 修法二次修复并以运行时 harness 自证，见下方「L2-4 二次修复记录」 |
+| L3-18【P3】 | 「完成后本页/自动刷新」承诺文案全站清零改「完成后顶部通知」：评审列的 5 处（routes :200/:210/:397/:473/:501）+ 横向追加 2 处（bottom.html:75 空名单提示语、routes analyze docstring :185） | `grep -rn "自动刷新" routes.py templates/` → **0 处** |
+| L2-8【P3】 | 失败 toast 不再拼 `j.error` 原始异常，改「任务失败: {任务名} —— 详情见服务日志」（jobs.error 仍存完整异常供服务端排查） | base.html 代码在位，页面 grep 确认 |
+| L2-6【P3】 | `reset_paper_account.py` 加护栏：存在非 mock 平仓交易时 `reset_account()` 返回 `ok=False` 拒绝执行且现金不动 | 新增测试 `test_reset_refuses_when_real_trades_exist`（插 1 笔 v1 closed → 拒绝、reason 含「真实策略平仓交易」、cash 不变） |
+
+**不做（按评审指示维持遗留）**：L2-7（iterate.decide「已处理过/拒绝覆盖」绿条，随批次四 B4）、L2-5（review 下方记录表/analyses 页混 mock，移交批次二）、L2-9（mock 剔除连带表现，仅登记）。
+**复验操作对数据的影响**：仅 `POST /paper/settle`（幂等无变化）与 `POST /iterate/decide id=999`（无副作用），无其他 DB 写入。
+
+### 批次一 · L3 复验（2026-09-15 00:15–00:25，体验官L3）
+
+> 对象：开发修复记录（上表）所列 7 项。方法与首轮一致：8304 真起服务（SCHEDULER_ENABLED=false，零 LLM 调用）+ curl 重跑原失败用例 + headless Chromium 运行时 harness 实测 dirty 行为 + 只读 sqlite + `uv run pytest -q` 复跑。收尾已 kill 8304；watchlist=8、cash=1,000,000（updated_at 未变）、sim_trades=7，无数据残留。
+
+**逐条判定**
+
+1. **L2-1/L3-6（/paper 结算绿条）：关闭（已复验）**。`POST /paper/settle` → 303 `/paper?msg=结算完成：无变化` → GET 落地页 83 行 `<div class="alert-ok">结算完成：无变化</div>`；settle 幂等，cash 复验前后均 1,000,000。
+2. **L2-2/L3-8（iterate err 黄条 + 双渲染）：关闭（已复验）**。`POST /iterate/generate version=v1` → 303 `/iterate?err=未生成提案：样本门槛未达标：已跟踪 T+5 的 buy 决策 0/50，版本跨度 9/20 交易日。继续积累，杜绝单例总结。` → 落地页 82 行 `<div class="alert">未生成提案：…</div>` 黄条全文渲染；`GET /iterate?msg=单次渲染测试` 全页仅 1 处（base 绿条，iterate.html 内联灰字行已删）。
+3. **L3-17（/scan msg）：关闭（已复验）**。`GET /scan?msg=测试消息` → `<div class="alert-ok">测试消息</div>` 绿条；对照 `/scan?err=错误测试` 黄条不受影响。
+4. **L2-3（对账行口径）：关闭（已复验）**。`/paper` 与 `/` 两处渲染一致：「对账：初始资金 1,000,000 · 已实现盈亏 0 · 现金 1,000,000（= 初始资金 + 已实现盈亏）」，无持仓时持仓占用段整体省略（含括号内「− 持仓占用」尾缀，dashboard.html:66 与 paper.html:20 同构）。标签语义判定**正确**：`realized_pnl`=非 mock 已平仓 Σpnl（engine.py:299-304）、`open_cost`=非 mock open 持仓 Σqty×entry（:294-295），「现金=初始+已实现−占用」与引擎记账（买入扣成本、平仓加回本+盈亏）恒等；有持仓时 KPI 总盈亏=已实现+浮动，与对账行不再互相打架。有持仓数值形态有单测锁定（pytest 复跑 328 passed 含新增对账用例）。
+5. **L2-4（dirty 清除路径）：未关闭——新增 L3-20（P2）：focusout 清除分支为死代码，修复无效**。源码在位属实（base.html reset 监听 + focusout+hasUnsubmittedValues），但 headless Chromium 运行时 harness（以渲染页同款脚本构建，事件按真实用户行为派发）实测：**focusout 回调每次都在 `if (inputBusy()) return` 早退**——因为 `inputBusy()` 的兜底返回值就是 `formDirty`，只要 dirty 为真必早退，`formDirty = false` 清除分支不可达。trace 证据：填一半（dirty=true）→ 清空 → 失焦，回调打出 `trace:early-return busy=true`，T+30ms 检查 dirty 仍=true、排队通知未补放；对照组 reset 事件路径正常（dirty→false、排队 toast 补放）。即「填一半→清空/放弃→失焦」场景依旧吞通知，新增出路实际只有 submit/reset 两条。修法（1~2 行）：focusout 回调的早退只看焦点——`const el = document.activeElement; if (el && (el.tagName==="INPUT"||el.tagName==="TEXTAREA"||el.tagName==="SELECT")) return;`——不含 formDirty。该残留不推翻 T4 验收字面（输入不丢/页面不跳），也与 L4-5 挂账方向一致，但**开发修复记录表中 L2-4 行「复验证据=代码在位+护栏测试」不成立**（护栏测试只断言代码存在，未断言行为），需按上行修法补正后本条方可关闭。
+6. **顺手项：关闭（已复验）**。①`grep -rn "自动刷新" routes.py templates/` = 0 处（routes 5 处改「完成后顶部通知」+bottom.html 空名单文案同步）；②失败 toast 不再拼 `j.error`——`"❌ 任务失败: " + j.name + " —— 详情见服务日志"`（base.html，`j.status!=="error"` 仅用于配色分类）；③`reset_paper_account.py:22-28` 真实交易护栏在位（非 mock closed>0 → `ok=False` 拒绝），复跑确认无真实交易时 no-op 幂等路径正常、DB 未动。
+7. **回归抽查：关闭（已复验）**。`uv run pytest -q` = **328 passed**（较修复前 321 +7，0 回退）；`/` `/scan` `/bottom` `/settings` 全 200 且关键区块在（/scan「今日分析记录」此刻为空系**跨零点正常现象**：00:15 后 `created_at >= date('now')` 的「今日」已翻到 09-15，昨日分析按设计不再显示，非回归）；渲染后内联 JS `node --check` OK；watchlist=8、cash=1,000,000（updated_at 未变）、sim_trades=7。
+
+**复验结论：7 项中 6 项关闭，1 项未关闭（L2-4 → 新增 L3-20，P2）**。L2-1/L2-2/L2-3/L3-17 与全部顺手项确证修复有效，T2「全站成功=绿条/失败=黄条」验收在真实服务+真实渲染下成立。L3-20 为 1~2 行修法（focusout 早退条件去掉 formDirty），建议开发补修后重跑一次本节第 5 条 harness 即可关闭；该残留不阻塞 T1/T2/T3 验收，亦与 L4-5 已挂账的「通知兜底」同向，是否先提交进 L4 收尾由主控拍板（若带病提交，请把 L3-20 与 L2-4 一并列入批次二挂账）。
+
+—— 体验官L3（复验），2026-09-15 00:25
+
+### L2-4 二次修复记录（2026-09-15，开发；关闭 L3-20）
+
+**根因（与 L3-20 判定一致）**：首修的 focusout 回调早退判断误用 `inputBusy()`——其兜底返回 `formDirty`，dirty=true 时回调必在第一行早退，`formDirty=false` 清除分支不可达（死代码）。首修记录中「代码在位+护栏测试」证据不成立（护栏只断言代码存在，未断言行为），已在修复记录表中更正。
+
+**修复 diff（base.html，符合 L3 给出的修法）**：
+- 新增 `focusInInput()`（只判断 `document.activeElement` 是否 INPUT/TEXTAREA/SELECT）；
+- `inputBusy()` 改为 `focusInInput() || formDirty`——**轮询推迟入口 `whenIdle()` 仍走 `inputBusy()`（焦点+dirty 双条件），轮询保护不变**；
+- focusout 回调早退判断改用 `focusInInput()`（**只看当前焦点，不含 dirty**）：焦点已离开表单即执行清除与补放——`if (formDirty && !hasUnsubmittedValues()) formDirty = false;` 后无条件 `runPending()`。submit/reset 清除路径未动。
+
+**运行时 harness 自证（headless Chrome + CDP，8304 真服务渲染页，事件走真实输入管线）**：
+- harness 关键点：programmatic `blur()` 在 headless 下不派发 focusout（实测捕获计数=0），故焦点转移用 CDP `Input.dispatchKeyEvent` 真实 Tab 键序驱动（走浏览器输入管线，产生真实 focusout），Tab 移焦直至 `focusInInput()` 为 false。
+- **场景 A（放弃恢复，修复点）**：input 置 dirty=true → `whenIdle` 排队（页面 #toasts 无 HARNESS-A）→ 清空输入 → 真实 Tab 移焦离开输入框 → **排队通知补放（#toasts 出现 HARNESS-A）且 `formDirty` 变 false**（首修时此两断言均失败，L3-20 复现一致）。
+- **场景 B（submit 对照）**：置 dirty → 排队 → submit → dirty=false + 补放 ✓（原有路径未回归）。
+- **场景 C（reset 对照）**：置 dirty → 排队 → reset → dirty=false + 补放 ✓（原有路径未回归）。
+- **场景 D（轮询保护未改坏）**：焦点在输入框时任务完成通知被排队（页面无 toast）→ 真实移焦离开后补放 ✓，且输入框值保留、`formDirty` 保持 true（未提交值仍在，"填写过即视为进行中"的保护语义保留）。
+- 结果：**18/18 断言 ALL PASS**（harness 脚本与输出要点：`/tmp/l24_harness2.mjs`），服务进程已 kill。
+
+**pytest**：`uv run pytest -q` = **328 passed**，0 回退（本轮无测试改动；护栏测试 `test_dirty_form_guard_in_both_pollers` 断言的 `formDirty/whenIdle` 标识符仍在，通过）。
+
+### REVIEW 批次一·L4 红队挑战（2026-09-14，A股用户）
+
+> 立场：25 年股龄老股民，只从"我会不会用"出发对 DECISION-1~4 逐条挑刺，行使否决权。方法：只读评审——通读批次一全部 diff（base/dashboard/paper/review/iterate/bottom 模板、routes.py、engine.py、stats.py、重置脚本）+ sqlite 只读实查 + 独立复核关键交互路径（normalize_symbol 对 sh600519/600519.SH/带空格的真实行为、toast 文案拼装、jobs recent_done 3 分钟窗口）；L2/L3 已留 curl/渲染实证处不重复造数，直接引用。未改任何业务文件。
+
+**逐条判定**
+
+- **L4-1「含测试数据」开关：通过（有用）**。入口是页面上可点的灰色小链接，不需要我手敲 ?mock=1——看板写「含测试数据（7 笔，不计入下方 KPI）」、模拟盘写「含测试数据（7 笔）」，都挂在"账户"卡标题旁；进去有「退出测试数据视图」，进出对称；"测试数据"是白话，URL 参数形态对我透明。附两个条件（P3，不阻塞）：① /review 的开关是无条件显示的（另两页有 mock 笔数才显示）——将来 mock 清掉后点进去和默认视图一模一样，白点一次，应同样加显示条件；② mock 视图里 KPI 标签仍叫「总盈亏（仅真实交易）」，但该视图数字实际含 mock 浮动（当前 7 笔全平仓显示 0，暂看不出来）——测试视图下应改口径标注，别让我在一个页面看到自相矛盾的标签。
+- **L4-2 对账行「初始资金 · 已实现盈亏 · 持仓占用 · 现金」：通过（有用）**。全是券商 App 语言，等式直接印在括号里；当前 1,000,000 = 1,000,000 + 0 我一眼对上账——正是我在 D2 拍板时"要一眼能验证"的形态。L2-3 修得对，"真实盈亏"冒充标签的坑已堵。与 KPI「总盈亏（仅真实交易）」的关系：无持仓时两数相等；有持仓时差的是浮盈——老股民靠"已实现"三个字能推出来，但系统没点破。建议（不阻塞）：有持仓时对账行补一句"另有浮动盈亏 X"，省得第一笔真实持仓出现时我拿计算器对账。
+- **L4-3 加错代码拦截：通过（有用）**。三种情况分得清：格式错（600519.SH / 带空格 / abc123）→「代码格式无效…（应为 6 位数字，如 600519）」教我怎么填对；格式对但查无此股（999999）→「…未添加」；行情源挂了 →「行情源暂时不可用…请稍后重试」，不冤枉我的代码。带 sh 前缀的老写法能过，沪/深/创业板/北交所（000001/510300/832000/430047 实测）不误伤真票。**挂账一条**：抄底页「手动加入观察」没有同款拦截（开发已登记）——同类问题没横向扫完，两个入口两种待遇，批次二必须补齐。
+- **L4-4 任务完成 toast：有条件通过（有用，两处要调）**。不再整页甩顶是质变；多条堆叠不覆盖、填表时排队、成功绿/失败黄、4 秒轮询只在有新完成时弹（不会刷屏）。两刀：① 4.5 秒自动消失偏短——倒杯水回来就没了，建议 8~10 秒或悬停暂停；② **错过就真没了**——完成清单只在内存留 3 分钟（jobs.py summary 实证），页面不开着全错过，"补看"目前不存在。C2 落库前，至少让最近一条完成/失败在 jobs 条留可看的记录。另：toast 任务名还是内部键（"analyze:600519"），好在后半段结论是人话（"贵州茅台 买入 (62%)"）能凑合，批次二顺手换人话。
+- **L4-5 填表时通知推迟：有条件通过**。逻辑核实：一直停在表单里通知排队不丢，提交/清空后一次性补弹（堆叠展示；recent_done 上限 5 条不会爆炸）——比 reload 强百倍。但有个别扭边角：填一半起身走人（输入框留着字），通知被无限期扣住——不丢，但我回来前一条不弹，也没有任何"有 N 条通知在等你填完"的提示。建议批次二加兜底：积压超 3 条或超 2 分钟直接弹 + 扣住时给一行小字。别让"保护填表"变成"吞通知"。
+- **L4-6 mock 清零后模拟盘"空仓全 0"：有条件通过（可接受的中间态）**。现在 /paper 是"现金 1,000,000 · 已实现盈亏 0 · 暂无成交"，数字自洽，读起来像新开户而不是系统坏了——比之前 +11,823 假利润挂着、流水停在 08-12 的"说不通"强太多；且「含测试数据（7 笔）」链接本身就在告诉我系统跑过东西。但"为什么一直没有新交易"仍然无人回答（B-7，DECISION-5 已认领）。条件：批次二必须兑现那句空仓解释，别让"诚实的 0"变成常态的一头雾水。
+- **L4-7 反向挑战（修 A 坏 B）：无否决项，3 条挂账**。① 最大行为变化：以前任务完成后页面自动跳、新决策徽章自己上屏；现在只有 toast，表格"最新决策"还是旧的，得手动刷新——第一次遇到会疑心"提示说完成了、表里怎么没变"。结论在 toast 文案里没丢，但批次二 A1/A2 的行级局部上屏必须兑现，这个过渡态不能拖太久（已写进开发 T4 已知边界，双向对齐）。② 失败 toast 只说"详情见服务日志"——我不懂服务日志，行情源挂了还是 key 错了对我全黑；比贴 Python 堆栈好，但 C2 结构化失败清单落地前失败原因等于没有。③ 剔 mock 后 /scan"靠不靠谱"卡全"-"（L2-9）、复盘对比表 5 行全"-"（B-8 本就未解）——诚实了，但"系统是不是废了"的观感会顶上来，全靠批次二 A4 折叠、B5 时间维度接住。
+- **L4-8 最扎心复查（B-6 / A-04+A-05 / A-03）：三项均真解，非表面修**。**B-6**：现金只读实查 1,000,000 = 初始资金（重置真实执行过），mock 7 笔 +11,823 只在测试视图带「测试」徽章出现；默认 KPI/对账行/流水/复盘对比全剔 mock，对账恒等式有单测锁着——假利润从我能看到的所有默认位置消失。残留 L2-5（复盘下表混 mock 决策无徽章）属"假活动"不是"假盈亏"，已挂批次二，我会盯。**A-04/A-05**：全站 reload/href 0 处（L3 实证 + 我复读 diff 证实），做T改 DOM 重建且处理了跨零点清空分支，dirty 保护 + 排队补放——"填表被打断"这个我最恨的场景真没了；残留仅 L4-5 的扣通知边角。**A-03**：999999 被拒不入库、文案教人、真代码不误伤、护栏测试齐——真解。
+
+**总结论：放行（无否决项）。** 这批改动我每天都摸得到、每处都能用我自己的话讲明白它改了什么，信任账修在了根上。4 条挂账条件（不阻塞本批提交，到期验收）：① 批次二 A1/A2：新决策行级局部上屏兑现（L4-7①）+ 空仓一句话解释（L4-6，DECISION-5 已含）；② 批次二横向：/bottom/watch 补同款无效代码拦截（L4-3）；③ 批次二顺手两行字：mock 视图 KPI 标签改口径（L4-1②）、/review 开关加显示条件（L4-1①）；④ 批次三 C2：完成/失败清单落库补看 + 失败原因人话分类（L4-4②/L4-7②）+ toast 时长与积压强刷兜底（L4-4①/L4-5）。
+
+—— A股用户，2026-09-14
 
 ## 8. 遗留问题与风险
 
@@ -559,3 +741,14 @@
   - **风险7（P1）**：D3 选"仅页面内提醒"与任务书 B.3 外部推送要求有出入——盘中时效（做T触发/止损临近）在"人不在电脑前"场景收不到，S2-1 致命痛点只解一半；飞书通道已探明可达，可作为后续增量。
   - **风险8（P2）**：D5（版本隔离账户）+D6（盘中即时平仓）均为改结算模型的重方案，二者叠加使批次四开发与回归量显著放大——建议 Phase 1 将批次四拆 B4a/B4b 两步验收，并且 paper 引擎改动需补足组合约束与止损路径的单测。
   - **已修的坑**：确认清单 HTML 此前无持久化（勾选只存标签页内存，刷新即丢，第一版因此读不到老板勾选）；现已把勾选状态直接写入文件作为事实源，后续轮次的确认页沿用该模式（勾选落盘+meta 行记录拍板时间）。
+- 2026-09-14 23:28 开发（批次一实现中发现的边界，供 L2 评审核对）：
+  - **T3 拦截位置偏离说明**：确认清单"改动"列了 `datasource/stock.py`，实际未改该文件——`fetch_name` 的 `or symbol` 回退保留（backfill.py:137/`bottom_watch_add` 依赖该回退语义，改签名需联动清单外文件），拦截在 `routes.watchlist_add` 判 `name.strip() == symbol` 实现，验收（999999 拒绝、正常代码通过）完全达成。**已知边界**：抄底页「手动加入观察」（`/bottom/watch`）未加同款拦截（不在 T3 范围），无效代码仍会以代码为名入池，建议批次二或后续横向补齐。
+  - **T2 残留**：`/iterate/decide` 的「提案已处理过（status）」「策略文件已存在，拒绝覆盖」两条文案仍走 msg 绿条——`iterate.decide()` 以返回值字符串表达这两种"未执行成功"，区分需改签名（会动 test_iterate.py 既有断言），超出本批最小改动；走查点名的 ValueError 分支已改 err。建议随批次四 B4 一并理顺。
+  - **T4 已知边界**：pollJobs 不再自动导航后，分析完成的新决策徽章上屏依赖用户手动刷新（toast 的 result 文本已含"名称+决策+置信度"结论）；按 DECISION-4 定案，行级局部上屏规格（更新对应行徽章+今日要点区）随批次二 A1/A2 落地。
+  - **注意**：自测期间 `POST /review/evaluate` 又补评估了当日积压（78 条，幂等 upsert）、`POST /paper/settle` 无变化、曾短暂添加并删除自选 000001——均为任务书允许的页面按钮操作，无其他 DB 写入；`git status` 应只含本批文件改动。
+
+### 批次一收尾（2026-09-14 22:40，主控）
+
+- **L2-4 二次修复主控复核**：作为未参与实现的第三方复核 base.html diff（focusout 早退仅看 `focusInInput()`，`inputBusy()`=焦点||dirty 保持轮询双条件，`hasUnsubmittedValues()` 排除按钮/hidden 类控件，setTimeout(0) 时序正确）+ 开发四场景 harness 证据（L3-20 复现场景翻正、submit/reset 对照、焦点保护保留，18/18 断言）。**判定 L2-4 关闭**。
+- **批次一门禁结论：L1（pytest 328 passed，基线 284 无回退）+ L2（修复后放行）+ L3（复验 6/7 关闭 + 本条关闭第 7 项）+ L4（放行无否决）→ 全部通过，批次一交付。**
+- L4 挂账移交：批次二（A1/A2 局部上屏+空仓解释；/bottom/watch 无效代码拦截；mock 视图 KPI 标签口径+/review 开关显示条件；通知积压强刷+扣住小字；/analyses mock 标注）、批次三（C2 落库补看、失败原因人话、toast 时长/悬停暂停）。

@@ -2,14 +2,16 @@
 from ..db import get_db
 
 
-def strategy_stats() -> list[dict]:
+def strategy_stats(include_mock: bool = False) -> list[dict]:
     """按策略版本聚合决策质量 + 模拟盘交易表现。
 
     命中定义：buy 决策在 T+5 上涨（t5_pct > 0）。
+    默认剔除 mock 测试版本（DECISION-1），include_mock=True 保留测试视图。
     """
     with get_db() as db:
+        cond = "" if include_mock else " WHERE strategy_version != 'mock'"
         versions = [r["strategy_version"] for r in db.execute(
-            "SELECT DISTINCT strategy_version FROM analyses"
+            f"SELECT DISTINCT strategy_version FROM analyses{cond}"
         ).fetchall()]
         stats = []
         for v in versions:
