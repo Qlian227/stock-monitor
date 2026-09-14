@@ -10,6 +10,7 @@
       <button class="btn" type="submit">跑一轮全量分析→结算→复盘</button>
     </form>
   </h2>
+  <div class="table-wrap">
   <table>
     <tr><th>策略</th><th>决策数</th><th>买/观/避</th><th>buy T+5命中</th><th>命中率</th><th>buy平均T+5</th><th>平均超额</th><th>交易数</th><th>已平仓</th><th>胜率</th><th>累计盈亏</th></tr>
     {% for s in stats_rows %}
@@ -30,13 +31,15 @@
     <tr><td colspan="11" class="muted">暂无数据。积累决策并等 T+5 结果产生后，这里会显示策略质量对比</td></tr>
     {% endfor %}
   </table>
+  </div>
   <p class="muted">迭代方法：改 strategy/v2.md（复制 v1 修改）→ 分析时用新版本 → 一段时间后在此对比两版命中率与超额收益，保留更优者。</p>
 </div>
 
 <div class="card">
   <h2>决策 vs 真实行情</h2>
+  <div class="table-wrap">
   <table>
-    <tr><th>时间</th><th>代码</th><th>决策</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深300</th><th>超额</th><th>策略</th><th></th></tr>
+    <tr><th>时间</th><th>代码</th><th>名称</th><th>决策</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深300</th><th>超额</th><th></th></tr>
     {% for r in rows %}
     <tr>
       <td class="muted">{{ r.created_at[:16] }}</td><td>{{ r.symbol }}</td><td>{{ r.name }}</td>
@@ -53,5 +56,37 @@
     <tr><td colspan="11" class="muted">暂无复盘数据</td></tr>
     {% endfor %}
   </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>做T建议复盘（T+1，仅建议层，不进模拟盘）</h2>
+  {% if tstats.n_events %}
+  <p>共 {{ tstats.n_events }} 条事件，已复盘 {{ tstats.n_evaluated }} 条，
+     有效（价差 &gt; 0.5%）<b>{{ tstats.n_effective }}</b> 条，
+     命中率 <b>{{ '%.1f'|format(tstats.hit_rate) ~ '%' if tstats.hit_rate is not none else '-' }}</b></p>
+  <div class="table-wrap">
+  <table>
+    <tr><th>交易日</th><th>时间</th><th>代码</th><th>事件</th><th>触发价</th><th>现价</th><th>LLM</th><th>T+1 价差</th><th>建议</th></tr>
+    {% for e in trows %}
+    <tr>
+      <td class="muted">{{ e.trade_date }}</td>
+      <td class="muted">{{ e.created_at[11:16] }}</td>
+      <td>{{ e.symbol }}</td>
+      <td><span class="badge {{ 'buy' if e.event_type == 'dip_buy' else 'avoid' }}">{{ t_event_label[e.event_type] }}</span></td>
+      <td>{{ e.trigger_price }}</td>
+      <td>{{ e.actual_price }}</td>
+      <td>{% if e.llm_confirmed == 1 %}<span class="up">已确认</span>
+          {% elif e.llm_confirmed == 0 %}<span class="down">证伪</span>
+          {% else %}<span class="muted">规则提醒</span>{% endif %}</td>
+      <td class="{{ 'up' if e.t1_result and e.t1_result > 0 else 'down' if e.t1_result and e.t1_result < 0 else 'muted' }}">{{ '%+.2f'|format(e.t1_result) ~ '%' if e.t1_result is not none else '-' }}</td>
+      <td class="muted" style="white-space:normal;max-width:420px">{{ e.advice_text }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">暂无做T事件。在看板给持仓股点「做T」生成当日计划，盘中触发后会出现在这里。</p>
+  {% endif %}
 </div>
 {% endblock %}

@@ -1,4 +1,5 @@
 """股民视角优化测试：看板持仓应对动作/买入触发/停牌标记、详情页策略战绩锚。"""
+import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -76,6 +77,26 @@ class TestDashboardRender:
              "latest_analysis": None},
         ])
         assert "停牌" in html
+
+
+class TestLayoutRobustness:
+    """全站布局兜底：每张表格必须有滚动容器，nowrap 内容不得顶破卡片（决策记录页溢出事故的回归测试）。"""
+
+    def test_every_table_wrapped(self):
+        for tpl in sorted(TPL_DIR.glob("*.html")):
+            text = tpl.read_text()
+            if "<table" not in text:
+                continue
+            assert text.count("<table") == text.count('<div class="table-wrap">'), \
+                f"{tpl.name}: 表格数与 table-wrap 容器数不一致"
+            for m in re.finditer(r"<table", text):
+                assert 'table-wrap">' in text[max(0, m.start() - 80):m.start()], \
+                    f"{tpl.name}: 偏移 {m.start()} 的表格缺少 table-wrap 包裹"
+
+    def test_card_overflow_safety_net_and_mono(self):
+        css = (TPL_DIR / "base.html").read_text()
+        assert ".card {" in css and "overflow-x: auto" in css  # 卡片级兜底，漏包裹也不破版
+        assert ".mono {" in css  # analysis_detail 引用的等宽样式必须真实定义
 
 
 class TestWatchlistRows:

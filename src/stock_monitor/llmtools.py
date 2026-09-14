@@ -27,6 +27,28 @@ log = logging.getLogger(__name__)
 # 单个工具结果回给模型的文本上限（防止超长 K 线/新闻刷爆上下文）
 RESULT_LIMIT = 1500
 
+
+def _ak_in_subprocess(expr: str, timeout: float = 60) -> str:
+    """在独立子进程里执行一条返回 DataFrame 的 akshare 表达式，JSON 序列化传回。
+
+    动机：akshare 部分接口（如 futures_main_sina）内部用 py_mini_racer 跑 V8 解密，
+    而本机服务进程里 V8 沙箱初始化会触发 PartitionAlloc CHECK 失败、SIGTRAP 杀死
+    整个进程（2026-09-13/14 两次崩溃报告同签名，见 trading_days.py docstring）。
+    子进程隔离后最坏只丢这一次工具数据，服务本身不受影响。
+    """
+    import subprocess
+    import sys
+
+    snippet = (
+        "import akshare as ak, pandas as pd, sys\n"
+        f"df = {expr}\n"
+        "df.to_json(sys.stdout, orient='records', force_ascii=False)\n"
+    )
+    r = subprocess.run([sys.executable, "-c", snippet], capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise ValueError(f"akshare 子进程失败 rc={r.returncode}: {r.stderr.strip()[-200:]}")
+    return r.stdout
+
 TOOL_SPECS = [
     {
         "type": "function",
@@ -615,11 +637,19 @@ def _commodity_trend(commodity: str) -> str:
     code = _COMMODITY_MAP.get(commodity.strip(), commodity.strip().upper())
     end = today().replace("-", "")
     start = (datetime.strptime(today(), "%Y-%m-%d") - timedelta(days=45)).strftime("%Y%m%d")
+
+    def _fetch():
+        import io
+
+        import pandas as pd
+
+        # futures_main_sina 内部走 py_mini_racer(V8)，必须子进程隔离（见 _ak_in_subprocess）
+        out = _ak_in_subprocess(
+            f"ak.futures_main_sina(symbol={code!r}, start_date={start!r}, end_date={end!r})")
+        return pd.read_json(io.StringIO(out))
+
     try:
-        df = cache.cached(
-            f"futures:{code}:{start}", 3600,
-            lambda: ak.futures_main_sina(symbol=code, start_date=start, end_date=end),
-        )
+        df = cache.cached(f"futures:{code}:{start}", 3600, _fetch)
     except Exception as e:
         return f"品种「{commodity}」（{code}）行情不可得: {e}"
     if df is None or len(df) < 2:

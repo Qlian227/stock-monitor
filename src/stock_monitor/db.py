@@ -6,6 +6,7 @@
 - sim_account        虚拟账户（单行）
 - sim_trades         模拟成交/持仓
 - decision_outcomes  决策 T+N 结果跟踪
+- bottom_watchlist   抄底观察名单（粘性状态机：阴跌中/已现止跌/收复MA20/已出池）
 """
 import json
 import sqlite3
@@ -85,6 +86,38 @@ CREATE TABLE IF NOT EXISTS settings (
     key        TEXT PRIMARY KEY,              -- llm_base_url / llm_api_key / llm_model
     value      TEXT,
     updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS intraday_plans (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol     TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    plan_json  TEXT NOT NULL,              -- 低吸价/高抛价/止损价/中性区/依据文本
+    status     TEXT NOT NULL DEFAULT 'active',  -- active / expired
+    created_at TEXT NOT NULL,
+    UNIQUE(symbol, trade_date)
+);
+CREATE TABLE IF NOT EXISTS intraday_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id       INTEGER NOT NULL,
+    symbol        TEXT NOT NULL,
+    event_type    TEXT NOT NULL,           -- dip_buy / rally_sell / stop_exit
+    trigger_price REAL,
+    actual_price  REAL,
+    llm_confirmed INTEGER,                 -- 1 确认 / 0 证伪 / NULL 规则提醒
+    advice_text   TEXT,
+    t1_result     REAL,                    -- T+1 复盘：可实现的价差收益 pct
+    created_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bottom_watchlist (
+    symbol      TEXT PRIMARY KEY,
+    name        TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL,             -- falling 阴跌中 / stabilizing 已现止跌 / recovered 收复MA20 / exited 已出池
+    industry    TEXT NOT NULL DEFAULT '',
+    first_seen  TEXT NOT NULL,             -- 本段观察周期的入池时间（重新入池会重置）
+    last_seen   TEXT NOT NULL,             -- 最近一次扫描确认时间
+    exit_reason TEXT,                      -- 仅 exited 非空：涨离击球区
+    stats       TEXT,                      -- JSON：kline_stats + price/pct_change 展示字段
+    updated_at  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS iteration_proposals (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,

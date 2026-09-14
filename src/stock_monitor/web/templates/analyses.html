@@ -3,6 +3,7 @@
 {% block body %}
 <div class="card">
   <h2>决策记录</h2>
+  <div class="table-wrap">
   <table>
     <tr><th>时间</th><th>代码</th><th>名称</th><th>决策</th><th>置信度</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深300 T+5</th><th>超额 T+5</th><th>策略</th><th></th></tr>
     {% for r in rows %}
@@ -25,5 +26,6 @@
     <tr><td colspan="13" class="muted">暂无决策记录，去看板点「分析」</td></tr>
     {% endfor %}
   </table>
+  </div>
 </div>
 {% endblock %}

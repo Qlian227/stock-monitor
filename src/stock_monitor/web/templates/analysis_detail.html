@@ -39,17 +39,19 @@
 {% if a.snapshot and a.snapshot.tool_calls %}
 <div class="card">
   <h2>LLM 工具调用轨迹（模型自主补充的证据）</h2>
+  <div class="table-wrap">
   <table>
     <tr><th>#</th><th>工具</th><th>参数</th><th>返回摘要</th></tr>
     {% for t in a.snapshot.tool_calls %}
     <tr>
       <td>{{ loop.index }}</td>
       <td class="mono">{{ t.name }}</td>
-      <td class="mono muted">{{ t.args | tojson }}</td>
+      <td class="mono muted" style="white-space:normal;overflow-wrap:break-word;max-width:340px">{{ t.args | tojson }}</td>
       <td class="muted" style="white-space:normal">{{ t.result }}</td>
     </tr>
     {% endfor %}
   </table>
+  </div>
 </div>
 {% endif %}
 

@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}抄底观察{% endblock %}
+{% block body %}
+
+<style>
+  /* 14 列大表（含板块/进池）需要 ~1110px，全局 main 的 1080px 会把「进池」列裁进横向滚动区 */
+  main { max-width: 1220px; }
+</style>
+
+<div class="card">
+  <h2>抄底观察名单 <span class="muted" style="font-weight:400;font-size:12px">（粘性名单：进池后持续跟踪状态，不因单日转涨丢失）</span></h2>
+  <p class="muted" style="font-size:13px;line-height:1.7">
+    进池门槛：<b>近20个交易日跌幅 ≤ -15%</b> · <b>近10日上涨 ≤ 4 次</b> · 非ST/退 · 现价≥3元，
+    由全市场逐只日K扫描判定（无榜位截断、无预筛盲区）。进池后按「连续未涨天数」标状态：
+    ≥3 天 <span class="badge st-falling">阴跌中</span>，出现上涨转
+    <span class="badge st-stabilizing">已现止跌</span>（最值得看的时刻）→ 收复均线转
+    <span class="badge st-recovered">收复MA20</span>。
+    名单<b>粘性</b>：进池后不因转涨丢失，仅当<b>近20日跌幅收窄至 -8% 以内</b>（涨离击球区）才自动出池留档，
+    重新深跌会自动复活。点「分析」由 LLM 评估当前适不适合分批抄底，结论进「决策记录」，由复盘自动跟踪验证（不进模拟盘）。
+    点<b>板块名</b>可弹窗查看该板块近 5/20/60 日走势。
+  </p>
+  <p class="muted" style="font-size:13px">
+    在池 <b>{{ rows|length }}</b> 只 · 累计出池 {{ exited_n }} 只 · 最近全市场扫描：{{ full_scan_at[:16] if full_scan_at else '尚未运行（每交易日 17:00 自动执行）' }}
+    {% if refresh %} · 状态刷新 {{ refresh.refreshed }}/{{ refresh.members }}{% if refresh.failed %}（失败 {{ refresh.failed }} 只保留旧状态）{% endif %}{% if refresh.transitions %} · 状态流转 {{ refresh.transitions }} 只{% endif %}{% endif %}
+  </p>
+  <form method="post" action="/bottom/scan/full" class="inline">
+    <button class="btn btn-primary" type="submit">运行全市场扫描（约3-5分钟）</button>
+  </form>
+  <form method="post" action="/bottom/watch" class="inline" style="margin-left:12px">
+    <input type="text" name="symbol" placeholder="股票代码" required>
+    <button class="btn" type="submit">手动加入观察</button>
+  </form>
+</div>
+
+{% if rows %}
+<div class="card">
+  <div class="table-wrap">
+  <table class="dense">
+    <tr><th>代码</th><th>名称</th><th>状态</th><th>现价</th><th>今日</th><th>近20日</th><th>连续未涨</th><th>10日涨次</th><th>MA20乖离</th><th>回撤80日</th><th>板块</th><th>量能</th><th>抄底评估</th><th>进池</th></tr>
+    {% for r in rows %}
+    <tr>
+      <td class="mono">{{ r.symbol }}</td>
+      <td>{{ r.name }}</td>
+      <td><span class="badge st-{{ r.status }}">{{ status_label[r.status] }}</span></td>
+      <td>{% if r.price is not none %}{{ '%.2f'|format(r.price) }}{% else %}—{% endif %}</td>
+      <td class="{{ 'up' if r.pct_change > 0 else 'down' if r.pct_change < 0 else 'muted' }}">{{ '%+.2f'|format(r.pct_change) }}%</td>
+      <td class="down"><b>{{ '%+.1f'|format(r.drop_20d) }}%</b></td>
+      <td><b>{{ r.consec_down }}</b> 日</td>
+      <td>{{ r.up_days_10 }} 次</td>
+      <td class="{{ 'up' if r.bias_ma20 >= 0 else 'down' }}">{{ '%+.1f'|format(r.bias_ma20) }}%</td>
+      <td class="down">{{ '%+.0f'|format(r.drawdown_80d) }}%</td>
+      <td class="muted" style="white-space:nowrap">
+        {% if r.industry %}
+          <a href="#" class="sector-link" onclick="openSector('{{ r.symbol }}');return false" title="点开看板块近期走势">{{ r.industry }}</a>{% set b = boards.get(r.industry) %}{% if b and b.pct_today is not none %} <span class="{{ 'up' if b.pct_today > 0 else 'down' if b.pct_today < 0 else 'muted' }}" style="font-size:11px">{{ '%+.1f'|format(b.pct_today) }}%</span>{% endif %}
+        {% else %}—{% endif %}
+      </td>
+      <td class="muted" style="white-space:nowrap" title="{{ r.vol_note }}">{{ r.vol_note.split('（')[0] }}</td>
+      <td>
+        {% if r.analysis %}
+          <a href="/analysis/{{ r.analysis.id }}"><span class="badge {{ r.analysis.decision }}">{{ badge[r.analysis.decision] }} {{ '%.0f'|format((r.analysis.confidence or 0) * 100) }}%</span></a>
+          {% if llm_ok %}<form method="post" action="/bottom/analyze/{{ r.symbol }}" style="margin-top:4px"><button class="btn" type="submit" style="padding:3px 8px;font-size:12px">重新分析</button></form>{% endif %}
+        {% else %}
+          {% if llm_ok %}
+          <form method="post" action="/bottom/analyze/{{ r.symbol }}"><button class="btn" type="submit" style="padding:3px 10px;font-size:12px">分析</button></form>
+          {% else %}<span class="muted" style="font-size:12px">未配置 LLM</span>{% endif %}
+        {% endif %}
+      </td>
+      <td class="muted">{{ r.first_seen[:10] }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+{% else %}
+<div class="card"><p class="muted">观察名单为空。点上方「运行全市场扫描」建立名单（约3-5分钟，完成后本页自动刷新），或用代码手动加入观察。</p></div>
+{% endif %}
+
+{% if today_rows %}
+<div class="card">
+  <h2>今日抄底评估记录</h2>
+  <div class="table-wrap">
+  <table>
+    <tr><th>时间</th><th>代码</th><th>名称</th><th>结论</th><th>置信度</th><th>结论摘要</th><th></th></tr>
+    {% for r in today_rows %}
+    <tr>
+      <td class="muted">{{ r.created_at[:16] }}</td>
+      <td class="mono">{{ r.symbol }}</td>
+      <td>{{ r.name }}</td>
+      <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
+      <td>{{ '%.0f'|format((r.confidence or 0) * 100) }}%</td>
+      <td class="muted" style="white-space:normal;overflow-wrap:break-word;max-width:420px">{{ r.summary }}</td>
+      <td><a href="/analysis/{{ r.id }}">详情</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+{% endif %}
+
+<div id="sector-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;align-items:center;justify-content:center" onclick="if(event.target===this)this.style.display='none'">
+  <div class="card" style="min-width:340px;max-width:460px;max-height:82vh;overflow:auto;margin:0">
+    <div id="sector-body"><p class="muted">加载中…</p></div>
+    <div style="text-align:right;margin-top:10px"><button class="btn" onclick="document.getElementById('sector-modal').style.display='none'">关闭</button></div>
+  </div>
+</div>
+<script>
+async function openSector(sym) {
+  const m = document.getElementById('sector-modal');
+  const body = document.getElementById('sector-body');
+  m.style.display = 'flex';
+  body.innerHTML = '<p class="muted">加载中…</p>';
+  try {
+    const r = await fetch(`/bottom/sector/${sym}`);
+    const d = await r.json();
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    if (!d.ok) { body.innerHTML = `<p class="muted">${esc(d.error)}</p>`; return; }
+    const fmt = v => (v === null || v === undefined) ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(2) + '%';
+    const cls = v => (v === null || v === undefined) ? 'muted' : v > 0 ? 'up' : v < 0 ? 'down' : 'muted';
+    const rows = d.recent.map(x =>
+      `<tr><td class="mono">${esc(x.date)}</td><td>${Number(x.close).toFixed(2)}</td><td class="${cls(x.pct)}">${fmt(x.pct)}</td></tr>`).join('');
+    body.innerHTML = `
+      <h2 style="margin:0 0 6px">板块：${esc(d.board)} <span class="muted mono" style="font-size:12px">${esc(d.code)}</span></h2>
+      <p style="margin:6px 0"><span style="white-space:nowrap">今日 <b class="${cls(d.pct_today)}">${fmt(d.pct_today)}</b></span> ·
+        <span style="white-space:nowrap">近5日 <b class="${cls(d.chg_5d)}">${fmt(d.chg_5d)}</b></span> ·
+        <span style="white-space:nowrap">近20日 <b class="${cls(d.chg_20d)}">${fmt(d.chg_20d)}</b></span> ·
+        <span style="white-space:nowrap">近60日 <b class="${cls(d.chg_60d)}">${fmt(d.chg_60d)}</b></span></p>
+      <p class="muted" style="margin:6px 0;font-size:12px">近5/20/60日为等权指数（前${esc(d.members)}大市值股合成，起点100；官方板块指数源在本网络不可达），今日为板块官方快照。个股对照：${esc(d.stock_name)}（${esc(d.symbol)}）近20日 <b class="${cls(d.stock_drop_20d)}">${fmt(d.stock_drop_20d)}</b> · 合成截至 ${esc(d.last_date)}</p>
+      <div class="table-wrap"><table class="dense" style="margin-top:6px"><tr><th>日期</th><th>等权指数</th><th>日涨跌</th></tr>${rows}</table></div>`;
+  } catch (e) {
+    body.innerHTML = '<p class="muted">加载失败，请稍后再试</p>';
+  }
+}
+</script>
+{% endblock %}

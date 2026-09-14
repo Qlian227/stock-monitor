@@ -13,15 +13,22 @@
   nav a { color: #b9c2cf; text-decoration: none; padding: 14px 14px; font-size: 14px; }
   nav a:hover, nav a.active { color: #fff; }
   main { max-width: 1080px; margin: 24px auto; padding: 0 16px; }
-  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; overflow-x: auto; }
   h2 { font-size: 16px; margin: 4px 0 12px; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th { text-align: left; color: var(--muted); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   td { padding: 9px 10px; border-bottom: 1px solid #f0f2f4; white-space: nowrap; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+  /* 自选股等 13 列密表：收紧字号与内边距，减少横向滚动 */
+  table.dense { font-size: 13px; }
+  table.dense th, table.dense td { padding: 7px 8px; }
   tr:hover td { background: #fafbfc; }
   .up { color: var(--up); } .down { color: var(--down); }
   .badge { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 12px; color: #fff; }
   .badge.buy { background: var(--up); } .badge.hold { background: #d08700; } .badge.avoid { background: var(--down); }
+  /* 抄底观察名单状态：已现止跌=蓝（最可操作）、阴跌中=琥珀、收复MA20=灰（接近出池） */
+  .badge.st-stabilizing { background: #2b5aed; } .badge.st-falling { background: #d08700; } .badge.st-recovered { background: #7a828c; }
   .muted { color: var(--muted); font-size: 13px; }
   .strip { display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 14px; }
   .strip b { font-size: 15px; }
@@ -40,6 +47,12 @@
   .disclaimer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px 0 30px; }
   pre.context { background: #f8f9fb; border: 1px solid var(--line); border-radius: 8px; padding: 14px; font-size: 12.5px; white-space: pre-wrap; word-break: break-all; }
   ul.reasons { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+  nav { flex-wrap: wrap; }
+  /* 看板持仓编辑：默认收起，点摘要展开，避免表格行被输入框撑高 */
+  details.hold-edit summary { list-style: none; cursor: pointer; color: var(--muted); font-size: 12px; display: inline-block; padding: 2px 0; }
+  details.hold-edit summary::-webkit-details-marker { display: none; }
+  details.hold-edit summary:hover { color: #2b5aed; }
+  details.hold-edit[open] summary { color: #2b5aed; }
 </style>
 </head>
 <body>
@@ -47,6 +60,7 @@
   <span class="brand">📈 A股监控决策</span>
   <a href="/">看板</a>
   <a href="/scan">扫描</a>
+  <a href="/bottom">抄底</a>
   <a href="/analyses">决策记录</a>
   <a href="/paper">模拟盘</a>
   <a href="/review">复盘</a>

@@ -50,6 +50,9 @@ def run_daily_cycle() -> dict:
             results["errors"] += 1
     results.update(engine.settle())
     results["evaluated"] = evaluator.evaluate_pending()
+    from . import intraday
+
+    results["t1_evaluated"] = intraday.evaluate_events_t1()
     log.info("日循环完成: %s", results)
     return results
 
@@ -60,6 +63,70 @@ def after_close_job() -> None:
     run_daily_cycle()
 
 
+def intraday_plan_job() -> None:
+    """交易日 09:25（集合竞价后）：为全部持仓股生成当日做T计划。"""
+    if not trading_days.is_trade_date(today()):
+        return
+    from . import intraday
+
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT symbol FROM watchlist WHERE cost_price IS NOT NULL AND quantity IS NOT NULL"
+        ).fetchall()
+    for r in rows:
+        try:
+            plan = intraday.generate_plan(r["symbol"])
+            if plan:
+                log.info("做T计划 %s：低吸 %s / 高抛 %s / 止损 %s",
+                         r["symbol"], plan["low"], plan["high"], plan["stop"])
+        except Exception as e:
+            log.exception("做T计划生成失败 %s: %s", r["symbol"], e)
+
+
+def intraday_watch_job() -> None:
+    """交易日 09:30–14:57 每 refresh_minutes：盯价一轮，穿越做T计划价位即触发事件。"""
+    n = datetime.now()
+    if n.weekday() >= 5 or not trading_days.is_trade_date(n.strftime("%Y-%m-%d")):
+        return
+    if not dtime(9, 30) <= n.time() <= dtime(14, 57):
+        return
+    from . import intraday
+
+    try:
+        intraday.watch_cycle()
+    except Exception:
+        log.exception("做T盯价一轮失败")
+
+
+def intraday_expire_job() -> None:
+    """交易日 15:05：当日做T计划标 expired，停止盯价。"""
+    if not trading_days.is_trade_date(today()):
+        return
+    from . import intraday
+
+    n = intraday.expire_plans()
+    if n:
+        log.info("做T计划已过期 %d 条", n)
+
+
+def bottom_full_scan_job() -> None:
+    """交易日 17:00：抄底观察名单全市场扫描（进池/流转/出池，约 3~6 分钟）。
+
+    放在 15:20 日循环之后，避免与全自选 LLM 分析抢行情源与 LLM 配额。
+    走 jobs.submit 与页面手动扫描同名互斥，防止 16:58 的手动扫描还在跑时并发再来一轮。
+    """
+    if not trading_days.is_trade_date(today()):
+        return
+    from . import bottom, jobs
+
+    def task():
+        counts = bottom.full_scan()
+        return f"定时全市场扫描完成：新入池 {counts['entered']}、状态流转 {counts['transitions']}、出池 {counts['exited']}"
+
+    if jobs.submit("抄底全市场扫描", task) is None:
+        log.info("定时抄底全市场扫描：上一轮仍在进行，本轮跳过")
+
+
 def start_scheduler() -> BackgroundScheduler | None:
     settings = get_settings()
     if not settings.scheduler_enabled:
@@ -68,6 +135,11 @@ def start_scheduler() -> BackgroundScheduler | None:
     sched = BackgroundScheduler(timezone="Asia/Shanghai")
     sched.add_job(refresh_quotes, "interval", minutes=settings.refresh_minutes, id="refresh")
     sched.add_job(after_close_job, "cron", day_of_week="mon-fri", hour=15, minute=20, id="daily_cycle")
+    sched.add_job(intraday_plan_job, "cron", day_of_week="mon-fri", hour=9, minute=25, id="tplan")
+    sched.add_job(intraday_watch_job, "interval", minutes=settings.refresh_minutes, id="twatch")
+    sched.add_job(intraday_expire_job, "cron", day_of_week="mon-fri", hour=15, minute=5, id="texpire")
+    sched.add_job(bottom_full_scan_job, "cron", day_of_week="mon-fri", hour=17, minute=0, id="bottom_full_scan")
     sched.start()
-    log.info("调度器已启动：每 %d 分钟盘中刷新，交易日 15:20 收盘流程", settings.refresh_minutes)
+    log.info("调度器已启动：每 %d 分钟盘中刷新与做T盯价，09:25 生成做T计划，15:05 计划过期，15:20 收盘流程，17:00 抄底全市场扫描",
+             settings.refresh_minutes)
     return sched

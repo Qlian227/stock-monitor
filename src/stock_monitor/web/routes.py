@@ -5,7 +5,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from .. import analyzer, cache, jobs
+from .. import analyzer, cache, intraday, jobs
 from ..config import get_settings
 from ..datasource import em, market
 from ..db import get_db, set_setting
@@ -84,6 +84,7 @@ def dashboard(request: Request, err: str | None = None, msg: str | None = None):
             "overview": overview, "rows": _watchlist_rows(),
             "account": engine.account_summary(), "err": err, "msg": msg,
             "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE,
+            "t_events": intraday.today_events(), "t_event_label": intraday.EVENT_LABEL,
             "llm_ok": bool(analyzer.llm_config()["api_key"]),
         },
     )
@@ -144,6 +145,30 @@ def watchlist_holding(symbol: str, cost_price: str = Form(""), quantity: str = F
         )
     cache.invalidate(f"ctx:{symbol}")
     return _redirect("/", msg=f"{symbol} 持仓已保存")
+
+
+@router.post("/watchlist/{symbol}/tplan")
+def watchlist_tplan(symbol: str):
+    """手动生成/查看当日做T计划（仅已录入持仓的自选股；已有计划直接查看）。"""
+    symbol = symbol.strip()
+    try:
+        existing = intraday.get_plan(symbol)
+        plan = existing["plan"] if existing else intraday.generate_plan(symbol)
+    except Exception as e:
+        return _redirect("/", err=f"做T计划生成失败: {e}")
+    if plan is None:
+        return _redirect("/", err=f"{symbol} 未录入持仓（成本+股数），不生成做T计划")
+    return _redirect("/", msg=plan["advice_text"])
+
+
+@router.get("/intraday/events")
+def intraday_events():
+    """今日做T触发事件（看板 30 秒轮询）。"""
+    from datetime import datetime
+
+    return JSONResponse(
+        {"events": intraday.today_events(), "time": datetime.now().strftime("%H:%M:%S")}
+    )
 
 
 @router.post("/analyze/{symbol}")
@@ -218,14 +243,17 @@ def paper_settle(request: Request):
 def review(request: Request, err: str | None = None):
     return templates.TemplateResponse(
         request, "review.html",
-        {"stats_rows": stats.strategy_stats(), "rows": evaluator.review_rows(100), "badge": DECISION_BADGE, "err": err},
+        {"stats_rows": stats.strategy_stats(), "rows": evaluator.review_rows(100),
+         "tstats": intraday.t1_stats(), "trows": intraday.event_rows(50),
+         "t_event_label": intraday.EVENT_LABEL, "badge": DECISION_BADGE, "err": err},
     )
 
 
 @router.post("/review/evaluate")
 def review_evaluate(request: Request):
     n = evaluator.evaluate_pending()
-    return _redirect("/review", err=f"已评估 {n} 条决策")
+    n_t = intraday.evaluate_events_t1()
+    return _redirect("/review", err=f"已评估 {n} 条决策、{n_t} 条做T事件")
 
 
 @router.get("/iterate", response_class=HTMLResponse)
@@ -339,6 +367,109 @@ def scan_analyze(request: Request, n: int = Form(5)):
     if jobs.submit(f"LLM精选{n}只", lambda: analyze_top(n)) is None:
         return _redirect("/scan", err="精选任务已在进行中")
     return _redirect("/scan", msg=f"已提交精选前 {n} 只，后台运行中（完成后自动刷新）")
+
+
+@router.get("/bottom", response_class=HTMLResponse)
+def bottom(request: Request, err: str | None = None, msg: str | None = None):
+    """抄底观察名单：粘性状态机（阴跌中→已现止跌→收复MA20→出池），进池后不因转涨丢失。"""
+    from .. import bottom as bottom_mod
+    from ..db import get_setting
+
+    try:
+        # 心跳：刷新在池成员状态（TTL 缓存，冷启动对名单逐只拉K线，约几秒到十几秒）
+        refresh = cache.cached("bottom:watch", bottom_mod.cache_ttl(), bottom_mod.refresh_members)
+    except Exception as e:
+        log.warning("抄底观察刷新失败: %s", e)
+        refresh = None
+        err = err or "观察名单状态刷新失败（行情源异常），当前显示上次结果"
+    rows = bottom_mod.watch_rows()
+    latest = bottom_mod.latest_analyses([r["symbol"] for r in rows])
+    # 渲染前浅拷贝：不把展示字段写进共享缓存对象
+    rows = [{**r, "analysis": latest.get(r["symbol"])} for r in rows]
+    boards = bottom_mod.board_map() if rows else {}  # 空名单不发板块清单请求
+    return templates.TemplateResponse(
+        request, "bottom.html",
+        {"rows": rows, "refresh": refresh, "exited_n": bottom_mod.exited_count(),
+         "full_scan_at": get_setting(bottom_mod.FULL_SCAN_KEY),
+         "status_label": bottom_mod.STATUS_LABEL, "today_rows": bottom_mod.today_records(),
+         "boards": boards,
+         "badge": DECISION_BADGE, "llm_ok": bool(analyzer.llm_config()["api_key"]),
+         "err": err, "msg": msg},
+    )
+
+
+@router.get("/bottom/sector/{symbol}")
+def bottom_sector(symbol: str):
+    """板块走势弹窗数据：板块概要 + 近 5/20/60 日涨跌 + 最近 10 个交易日明细。"""
+    from .. import bottom as bottom_mod
+    from ..datasource import stock as ds
+
+    try:
+        sym, _ = ds.normalize_symbol(symbol)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)})
+    return JSONResponse(bottom_mod.sector_info(sym))
+
+
+@router.post("/bottom/watch")
+def bottom_watch_add(request: Request, symbol: str = Form(...)):
+    """手动点名加入观察：不受进池三门槛限制，只需在深跌区（近20日跌幅≤-8%）。"""
+    from .. import bottom as bottom_mod
+    from ..datasource import stock as ds
+
+    symbol = symbol.strip()
+    try:
+        symbol, _ = ds.normalize_symbol(symbol)
+        name = ds.fetch_name(symbol)
+        ok, text = bottom_mod.watch_add(symbol, name)
+    except Exception as e:
+        return _redirect("/bottom", err=f"加入观察失败: {symbol}（{e}）")
+    if ok:
+        return _redirect("/bottom", msg=text)
+    return _redirect("/bottom", err=text)
+
+
+@router.post("/bottom/scan/full")
+def bottom_full_scan(request: Request):
+    """后台跑全市场完美扫描：全清单逐只日K → 进池/流转/出池（约 3~6 分钟，零预筛盲区）。"""
+    from .. import bottom as bottom_mod
+
+    def task():
+        r = bottom_mod.full_scan()
+        return (f"全市场扫描完成：清单 {r['universe']} 只、K线成功 {r['kline_ok']}（失败 {r['kline_failed']}），"
+                f"新入池 {r['entered']}、状态流转 {r['transitions']}、出池 {r['exited']}")
+
+    if jobs.submit("抄底全市场扫描", task) is None:
+        return _redirect("/bottom", err="全市场扫描已在进行中")
+    return _redirect("/bottom", msg="已提交全市场扫描（约3-5分钟），完成后本页自动刷新")
+
+
+@router.post("/bottom/analyze/{symbol}")
+def bottom_analyze(symbol: str, request: Request):
+    """提交单股抄底评估：只出分析与建议，不进模拟盘（复盘页自动跟踪 T+5 验证）。"""
+    from .. import bottom as bottom_mod
+
+    symbol = symbol.strip()
+    if jobs.find_running(f"bottom-analyze:{symbol}"):
+        return _redirect("/bottom", err=f"{symbol} 已在分析中，请稍候")
+    if not analyzer.llm_config()["api_key"]:
+        return _redirect("/bottom", err="未配置 LLM API Key，请到「设置」页填写")
+    with get_db() as db:
+        row = db.execute("SELECT name, status FROM bottom_watchlist WHERE symbol = ?", (symbol,)).fetchone()
+    if row is None:
+        return _redirect("/bottom", err=f"{symbol} 不在抄底观察名单（可在页面下方手动加入观察后再评估）")
+    if row["status"] == "exited":
+        return _redirect("/bottom", err=f"{row['name']} 已出池（{bottom_mod.EXIT_REASON}），不再提供抄底评估")
+
+    def task():
+        # 用最新 K 线重算证据：页面缓存最长 1 小时，旧值会与实时【技术指标】段矛盾
+        ev = bottom_mod.analyze_evidence(symbol)
+        record = analyzer.analyze(symbol, strategy_version="bottom", extra_evidence=ev)
+        return f"{record['name']} 抄底评估: {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
+
+    if jobs.submit(f"bottom-analyze:{symbol}", task) is None:
+        return _redirect("/bottom", err=f"{symbol} 已在分析中，请稍候")
+    return _redirect("/bottom", msg=f"已提交 {symbol} 抄底评估，正在后台运行（完成后本页自动刷新）")
 
 
 @router.get("/settings", response_class=HTMLResponse)

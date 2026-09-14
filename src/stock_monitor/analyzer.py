@@ -110,6 +110,11 @@ def format_context(snapshot: dict) -> str:
     else:
         lines.append("【资金】缺失")
 
+    # 扫描模块补充的规则证据（如抄底观察池的连跌/跌幅统计）；快照落库后详情页可回放溯源
+    ev = s.get("extra_evidence")
+    if ev:
+        lines.append("【补充证据】（来自规则扫描，供本策略参考）\n" + "\n".join(f"  - {e}" for e in ev))
+
     # 真实持仓（仅决策输入信息）：持有者与空仓者对同一证据的行动含义不同
     holding = s.get("holding")
     if holding:
@@ -274,7 +279,7 @@ def normalize_base_url(url: str) -> str:
     return url
 
 
-def chat_llm(system: str, user: str, cfg: dict | None = None) -> str:
+def chat_llm(system: str, user: str, cfg: dict | None = None, temperature: float = 0.3) -> str:
     cfg = dict(cfg or llm_config())
     cfg["base_url"] = normalize_base_url(cfg["base_url"])
     if not cfg["api_key"]:
@@ -285,7 +290,7 @@ def chat_llm(system: str, user: str, cfg: dict | None = None) -> str:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "temperature": 0.3,
+        "temperature": temperature,
     }
     return _post_chat(cfg, payload)["choices"][0]["message"]["content"]
 
@@ -392,9 +397,14 @@ def analyze_snapshot(snapshot: dict, strategy_version: str = "v1") -> dict:
     }
 
 
-def analyze(symbol: str, strategy_version: str = "v1") -> dict:
-    """实时分析并落库。返回含 analysis id 的完整记录。"""
+def analyze(symbol: str, strategy_version: str = "v1", extra_evidence: list[str] | None = None) -> dict:
+    """实时分析并落库。返回含 analysis id 的完整记录。
+
+    extra_evidence：扫描模块的规则证据行（如抄底观察池），注入 LLM 上下文并随快照落库。
+    """
     snapshot = full_snapshot(symbol)
+    if extra_evidence:
+        snapshot["stock"]["extra_evidence"] = extra_evidence
     # 真实持仓（若 watchlist 录入）注入快照：持有者视角的行动建议输入
     with get_db() as db:
         row = db.execute(

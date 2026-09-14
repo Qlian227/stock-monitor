@@ -8,6 +8,7 @@
     规则：同策略版本 <b>≥50 条已跟踪满 T+5 的 buy 决策</b>，或版本跨度 <b>≥20 个交易日</b>，二者满足其一才允许生成提案。
     不达标时只展示统计，不产出提案。提案<b>必须人工审核</b>：通过仅写入新策略文件，<b>系统不会自动切换默认版本</b>。
   </p>
+  <div class="table-wrap">
   <table>
     <tr><th>策略版本</th><th>已跟踪 T+5 的 buy</th><th>版本跨度（交易日）</th><th>门槛</th><th>操作</th></tr>
     {% for t in thresholds %}
@@ -25,6 +26,7 @@
     </tr>
     {% endfor %}
   </table>
+  </div>
   {% if msg %}<p class="muted">{{ msg }}</p>{% endif %}
 </div>
 
@@ -39,6 +41,7 @@
   <p class="muted" style="margin-top:0">
     触发依据：{{ p.trigger_stats.n_tracked_buys }} 条已跟踪 buy（跨度 {{ p.trigger_stats.days_span }} 交易日）
   </p>
+  <div class="table-wrap">
   <table>
     <tr><th>修订点</th><th>原规则</th><th>新规则</th><th>统计依据</th></tr>
     {% for c in p.changes %}
@@ -50,6 +53,7 @@
     </tr>
     {% endfor %}
   </table>
+  </div>
   {% if p.status == 'pending' %}
   <form method="post" action="/iterate/decide" style="display:flex; gap:8px">
     <input type="hidden" name="id" value="{{ p.id }}">

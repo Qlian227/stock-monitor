@@ -18,6 +18,7 @@
 
 <div class="card">
   <h2>当前持仓 / 待成交</h2>
+  <div class="table-wrap">
   <table>
     <tr><th>状态</th><th>代码</th><th>名称</th><th>数量</th><th>入场价</th><th>最新价</th><th>浮动盈亏</th><th>入场日</th><th>策略</th></tr>
     {% for p in positions %}
@@ -37,10 +38,12 @@
     </tr>
     {% else %}<tr><td colspan="9" class="muted">空仓</td></tr>{% endfor %}
   </table>
+  </div>
 </div>
 
 <div class="card">
   <h2>成交流水</h2>
+  <div class="table-wrap">
   <table>
     <tr><th>代码</th><th>名称</th><th>状态</th><th>数量</th><th>入场价</th><th>入场日</th><th>出场价</th><th>出场日</th><th>平仓原因</th><th>盈亏</th></tr>
     {% for t in trades %}
@@ -55,5 +58,6 @@
     </tr>
     {% else %}<tr><td colspan="10" class="muted">暂无成交</td></tr>{% endfor %}
   </table>
+  </div>
 </div>
 {% endblock %}

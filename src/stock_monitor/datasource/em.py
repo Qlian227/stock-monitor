@@ -60,6 +60,22 @@ def secid_of(symbol: str) -> str:
     return f"{market}.{code}"
 
 
+def index_update_date() -> str | None:
+    """上证指数行情最近更新日期。集合竞价 09:15 起即为当日，供交易日历在当日K线
+    生成前确认"今天是否交易日"；拿不到返回 None。个股 f124 在 stock/get 上恒 0，
+    指数要用 ulist.np 取（实测）。"""
+    from datetime import datetime
+
+    data = _get("/api/qt/ulist.np/get", {"secids": "1.000001", "fields": "f124"}).get("data") or {}
+    diff = data.get("diff") or []
+    if isinstance(diff, dict):
+        diff = list(diff.values())
+    ts = diff[0].get("f124") if diff else None
+    if not ts:
+        return None
+    return datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d")
+
+
 def stock_spot(symbol: str) -> dict:
     """个股实时（延时）快照：名称、最新价、涨跌幅、开盘、最高最低、量额、总股本。"""
     data = _get(
@@ -87,22 +103,25 @@ def stock_spot(symbol: str) -> dict:
 
 
 def batch_spot(symbols: list[str]) -> dict[str, dict]:
-    """批量个股实时（延时）快照，一次请求。返回 {code: {price, pct_change, name}}。"""
+    """批量个股实时（延时）快照，一次请求。返回 {code: {price, pct_change, name}}。
+
+    f1 是 f2（价格）的小数位精度；批量接口的 f59 不是精度（实测返回 0.0/垃圾值，
+    若按它还原，3 位小数的沪市 ETF 会被放大 10 倍——562590 曾显示 9.22，实为 0.922。
+    """
     if not symbols:
         return {}
     secids = ",".join(secid_of(s) for s in symbols)
     data = _get(
         "/api/qt/ulist.np/get",
-        {"secids": secids, "fields": "f2,f3,f12,f13,f14,f59"},
+        {"secids": secids, "fields": "f1,f2,f3,f12,f13,f14"},
     ).get("data") or {}
     diff = data.get("diff") or []
     if isinstance(diff, dict):  # 东财在部分场景返回 {secid: row} 对象
         diff = list(diff.values())
     out = {}
     for row in diff:
-        p = row.get("f59")
         out[row.get("f12")] = {
-            "price": _scale(row.get("f2"), p),
+            "price": _scale(row.get("f2"), row.get("f1")),
             "pct_change": _scale(row.get("f3"), 2),
             "name": row.get("f14"),
         }

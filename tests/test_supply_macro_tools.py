@@ -114,19 +114,20 @@ class TestCommodityTrend:
     def test_copper(self, monkeypatch):
         cache._cache.clear()
         closes = [70000.0 + i * 500 for i in range(20)]
-        monkeypatch.setattr(ak, "futures_main_sina", lambda symbol, start_date, end_date: pd.DataFrame({
-            "日期": [f"2026-08-{i + 1:02d}" for i in range(20)], "收盘价": closes,
-        }))
+        # futures_main_sina 内部走 py_mini_racer(V8)，生产路径已隔离到子进程，
+        # 这里打桩 _ak_in_subprocess 返回其 JSON 约定（records 形态）
+        rows = pd.DataFrame({"日期": [f"2026-08-{i + 1:02d}" for i in range(20)], "收盘价": closes})
+        monkeypatch.setattr(llmtools, "_ak_in_subprocess", lambda expr, timeout=60: rows.to_json(orient="records", force_ascii=False))
         out = llmtools.execute_tool("get_commodity_trend", {"commodity": "铜"}, snap())
         assert "CU0" in out and "+13.6%" in out  # 79500/70000-1
 
     def test_unavailable(self, monkeypatch):
         cache._cache.clear()
 
-        def boom(symbol, start_date, end_date):
+        def boom(expr, timeout=60):
             raise RuntimeError("无此品种")
 
-        monkeypatch.setattr(ak, "futures_main_sina", boom)
+        monkeypatch.setattr(llmtools, "_ak_in_subprocess", boom)
         out = llmtools.execute_tool("get_commodity_trend", {"commodity": "黄金"}, snap())
         assert "不可得" in out
 
