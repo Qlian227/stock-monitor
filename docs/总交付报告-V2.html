@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>stock-monitor 体验优化 V2 · 总交付报告</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.65; padding: 24px; max-width: 1080px; margin: 0 auto;
+    background: #fff; color: #1a1a1a;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0f1115; color: #d8dce3; }
+    a { color: #6cb2ff; }
+    .card { background: #171a21 !important; border-color: #2a2f3a !important; }
+    .dim { background: #1c2029 !important; }
+    th { background: #20242e !important; }
+    tr:nth-child(even) td { background: #151922 !important; }
+    .ok { color: #5dd39e !important; } .bad { color: #ff7b72 !important; }
+    code { background: #232833 !important; }
+    .hero { background: #171a21 !important; border-color: #2a4a3a !important; }
+    .warn { background: #2a2117 !important; border-color: #6b4a1a !important; }
+  }
+  h1 { font-size: 1.5em; margin-bottom: 4px; }
+  h2 { font-size: 1.2em; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 2px solid #8884; }
+  h3 { font-size: 1.05em; margin: 16px 0 8px; }
+  .meta { color: #888; font-size: 0.9em; margin-bottom: 16px; }
+  .notice { padding: 10px 14px; border-radius: 8px; background: #2b6cb018; border: 1px solid #2b6cb044; margin: 12px 0; font-size: 0.95em; }
+  .warn { padding: 12px 14px; border-radius: 8px; background: #b4530915; border: 1.5px solid #b4530966; margin: 12px 0; font-size: 0.95em; }
+  .card { background: #f7f8fa; border: 1px solid #e2e5ea; border-radius: 10px; padding: 14px 18px; margin: 12px 0; }
+  .dim { background: #f0f2f5; border-radius: 8px; padding: 10px 14px; margin: 8px 0; font-size: 0.95em; }
+  .hero { background: #f0f7f2; border: 1.5px solid #2f7d4f66; border-radius: 10px; padding: 14px 18px; margin: 14px 0; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.92em; }
+  th, td { border: 1px solid #d5d9e0; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eceff3; }
+  tr:nth-child(even) td { background: #fafbfc; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.82em; font-weight: 600; margin-right: 6px; }
+  .t1 { background: #b4530922; color: #b45309; }
+  .t2 { background: #1d4ed822; color: #1d4ed8; }
+  .t3 { background: #04785722; color: #047857; }
+  .t4 { background: #9333ea22; color: #9333ea; }
+  .ok { color: #0a7d43; font-weight: 600; } .bad { color: #c02626; font-weight: 600; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; background: #eceff3; padding: 1px 5px; border-radius: 4px; }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; }
+  ul { padding-left: 1.4em; } li { margin: 3px 0; }
+  .small { font-size: 0.88em; color: #777; }
+  .big { font-size: 1.6em; font-weight: 700; }
+</style>
+</head>
+<body>
+
+<h1>stock-monitor 体验优化（V2）· 总交付报告</h1>
+<div class="meta">交付时间 2026-09-15 · 依据 OPTIMIZATION-BRIEF-V2.md · 范围=您勾选的 18 项 DECISION（docs/phase0-v2-确认清单.html）· 过程全程记录 docs/collab/shared-worklog.md</div>
+
+<div class="hero">
+<b>✅ 最终验收官已签字交付</b>（全程未参与实现的独立第三方，2026-09-15）：六项硬约束全过（禁自动切换版本 / mock 不进决策链路 / 不碰真实交易 / 测试 575 全绿且测试期间业务库零写入 / 无 git 远端操作 / 无清单外加戏）；三大任务成功标准逐项实测通过（细节见下）；<b>无 blocker</b>。<br>
+<b>交付范围：</b>5 个提交（9cd23b6 → ac8a83f），18 项 DECISION 全部落地，测试 284 → <b>575</b>，全部评审记录在 shared-worklog.md §7（每批 L1 机器检查→L2 代码走查→L3 实测→L4 红队，独立复验关闭）。
+</div>
+
+<div class="warn">
+<b>⚠️ 需要您知道的一件事（验收官条件提示）：</b>您在确认清单 D3 选择了「仅页面内提醒」（不做飞书推送）。这意味着：<b>做T触发、止损临近这类盘中时效提醒，只有您打开页面才看得见——人不在电脑前收不到</b>。您当初走查时的致命痛点「盘中零提醒」（S2-1）只解决了一半：页面内有提醒中心（做T触发/持仓警报/异常信号三式样，去重不刷屏），但缺"推到手机"那一步。虚拟盘止损不受影响（您拍板的 D6 已让它盘中自动平仓，不依赖您在看）。<b>哪天想要手机推送了说一声即可</b>——飞书机器人链路已探明可达（~5 分钟配置），代码留了增量空间。
+</div>
+
+<h2>一、您当初的四个日常诉求：3 击标准实测（验收官独立验证）</h2>
+<table>
+<tr><th>诉求</th><th>交付前（走查实测）</th><th>交付后（验收官实测）</th></tr>
+<tr><td>a. 今天最该盯的几只、为什么</td><td class="bad">8 次点击 + 冷启动 21 秒，无重点</td><td class="ok">0 击——看板顶部"今日要点"+ 自选股第一行即唯一持仓股（带结论与决策徽章）</td></tr>
+<tr><td>b. 连跌最久的股票</td><td class="bad">不可达（答案埋在第 449 行）</td><td class="ok">2 击——抄底页排序下拉选"连续未涨"，首行即答案（与数据库全量复算一致）</td></tr>
+<tr><td>c. 跌得最狠的股票</td><td class="bad">误导（首行是组内最深，全场最深在第 448 行）</td><td class="ok">1 击——默认首行=全场最深（-41.4%，与 DB 一致）</td></tr>
+<tr><td>d. 某板块有哪些票</td><td class="bad">不可达（只有当日强势 Top8）</td><td class="ok">3 击——全量板块选择器（589 个板块），"银行"42 只实时成份股</td></tr>
+</table>
+
+<h2>二、闭环飞轮：从"摆设"到能转（任务 B）</h2>
+<div class="card">
+<ul>
+<li><b>系统不再失忆</b>：服务启动自动检测"最近交易日该跑没跑"，错过 15:20 晚上开机自动补跑（走统一任务入口+行级幂等，重复不会双跑）；今日要点区随时显示 ✅已跑 / ⏳未跑 / 🔁补跑了什么（验收官端到端实测：注入时间触发→整轮跑完→页面显示"🔁 今日补跑…评估 91 条"）。</li>
+<li><b>迭代门槛从"2.4 年"改到"下周"</b>：新口径=跨度 ≥20 个交易日 或 已跟踪决策 ≥50 条（不限 buy）。您当前进度摆页面（还差多少、预计几天）；真实 LLM 的 buy 产出率仅 1% 导致旧门槛统计不可达的问题成为历史。</li>
+<li><b>达标后提案不会再空</b>：归因从"只看 buy"扩展为错杀率（avoid 的票后来涨了）/ 踏空率（hold 的票后来大涨，同时报亏损侧）/ 置信度校准三切片——0 条 buy 也能产出提案（实测验证）。</li>
+<li><b>闭环走完了</b>：生成提案 → 逐条审核 → <b>版本隔离账户试跑</b>（v2 账户与正式账户并行对赌，分文不混）→ 复盘页新旧对比 → <b>您手动切换</b>默认版本（全系统唯一入口，服务日志留痕，验收官确认无任何自动切换路径）。回填加速按钮带人民币预估与"约一个月前"窗口说明，记录显著标注不混实盘。</li>
+<li><b>复盘能看出对错</b>：本周 vs 上周对比 + 本周错误决策清单（错杀/踏空/亏损，各带 T+5 实际涨幅）——周末研究从这里开始。</li>
+</ul>
+</div>
+
+<h2>三、批量分析：别再一只一只点（任务 C）</h2>
+<div class="card">
+<ul>
+<li><b>勾选批量</b>：复选框+全选/反选，默认勾选=今日未分析+有持仓（规则写在页面可改）；提交前明示「N 次 LLM 调用，约 X~Y 元（估算），单只 30~90 秒」；buy 照常进模拟盘，不夹带结算复盘（按钮文案随时提醒您收盘全流程用「跑一轮」）。</li>
+<li><b>进度全程可见</b>：「3/8 · 当前：贵州茅台 · 失败 1」实时刷新；失败原因人话分类（限流/超时/行情缺失/任务冲突…）；完成结果落库，页面晚开也能补看；单只失败不中断整批。</li>
+<li><b>不再互相踩</b>：LLM/行情双资源池排队（显示队列位次，不粗暴拒绝）；同股在任何入口都不会双跑（评审探针实证翻转）；15:20 定时与手动全量互斥——此前六种可并发双跑的组合全部关闭，不再浪费您 key 的钱。</li>
+</ul>
+</div>
+
+<h2>四、信任与体验地基（任务 A + 批次一）</h2>
+<div class="card">
+<ul>
+<li><b>假盈亏清零</b>：mock 测试数据 +11,823 元不再冒充盈利——KPI/复盘默认只算真实交易，对账行「现金 = 初始资金 + 已实现盈亏」随时可验；测试数据保留在"含测试数据"视图。</li>
+<li><b>提示不再骗人</b>：全站成功=绿条、失败=黄条（此前成功显示警告、失败显示成功共 6 处），无 Python 原文、无异常堆栈。</li>
+<li><b>加错代码会被拦</b>：999999 这类查无此股的代码报人话错误不入库（真实代码含 ETF/北交所实测不误伤）。</li>
+<li><b>填表不再被打断</b>：后台任务完成/做T事件改为顶部 toast + 局部刷新，正在填的表单自动保护；冷启动看板 21 秒→<b>2 秒</b>、抄底 13 秒→<b>1 秒</b>（先出内容后台刷新）。</li>
+<li><b>手机能用了</b>：三页大表 375px 下改卡片式（名称/现价/涨跌/决策/结论五要素保留）；抄底页 608KB/631 行 → 默认重点 20 只 57KB，其余分组懒加载。</li>
+<li><b>盘中止损自动执行</b>（您的 D6 拍板）：持仓穿越止损价时虚拟盘盘中即时平仓（不再等日终），警报与平仓记录带账户名、与日终结算幂等。</li>
+</ul>
+</div>
+
+<h2>五、18 项 DECISION 交付溯源</h2>
+<table>
+<tr><th>项</th><th>内容</th><th>主要文件</th><th>门禁结论</th></tr>
+<tr><td class="mono">D1</td><td>mock 数据隔离+账户重置（D2 拍板）</td><td class="mono">paper/engine.py, review/stats.py, scripts/reset_paper_account.py</td><td class="ok">批一通过</td></tr>
+<tr><td class="mono">D2</td><td>提示通道语义全站修复（8 处反转+文案人话化）</td><td class="mono">web/routes.py, base.html</td><td class="ok">批一通过（P1 渲染链路复验关闭）</td></tr>
+<tr><td class="mono">D3</td><td>无效代码拦截</td><td class="mono">web/routes.py, datasource/stock.py</td><td class="ok">批一通过</td></tr>
+<tr><td class="mono">D4</td><td>刷新打断修复（toast+dirty 保护）</td><td class="mono">dashboard.html, base.html</td><td class="ok">批一通过（死代码二次修复+浏览器级复验）</td></tr>
+<tr><td class="mono">D5</td><td>今日要点聚合区（含日循环三态/空仓解释/盘前态）</td><td class="mono">routes.py, dashboard.html</td><td class="ok">批二通过</td></tr>
+<tr><td class="mono">D6</td><td>自选股 13→9 列重点化+局部上屏</td><td class="mono">routes.py, dashboard.html</td><td class="ok">批二通过</td></tr>
+<tr><td class="mono">D7</td><td>抄底页重点 20+全场排序+懒加载</td><td class="mono">bottom.py, bottom.html, _bottom_rows.html</td><td class="ok">批二通过（P1 表单透传浏览器级复验）</td></tr>
+<tr><td class="mono">D8</td><td>扫描页分层+全量板块选择器</td><td class="mono">scan.html, routes.py, datasource/em.py</td><td class="ok">批二通过</td></tr>
+<tr><td class="mono">D9</td><td>移动端卡片式适配</td><td class="mono">base.html + 三模板</td><td class="ok">批二通过</td></tr>
+<tr><td class="mono">D10</td><td>冷启动优化（看板 21s→2s；抄底 0.9s）</td><td class="mono">main.py, routes.py, scheduler.py</td><td class="ok">批二+批四兑现</td></tr>
+<tr><td class="mono">D11</td><td>勾选批量+智能默认+人民币估算</td><td class="mono">dashboard.html, routes.py</td><td class="ok">批三通过</td></tr>
+<tr><td class="mono">D12</td><td>结构化进度+job_runs 落库补看</td><td class="mono">jobs.py, db.py, base.html</td><td class="ok">批三通过</td></tr>
+<tr><td class="mono">D13</td><td>双池排队+同股登记+互斥六缺口全堵</td><td class="mono">jobs.py, scheduler.py, scanner.py</td><td class="ok">批三通过（探针翻转复验）</td></tr>
+<tr><td class="mono">D14</td><td>错过补跑+行级幂等+统一入口</td><td class="mono">main.py, scheduler.py</td><td class="ok">批四通过（验收官端到端实测）</td></tr>
+<tr><td class="mono">D15</td><td>提醒中心（D3 页面内）+止损盘中即时平仓（D6）</td><td class="mono">alerts.py(新), paper/engine.py, scheduler.py</td><td class="ok">批四通过</td></tr>
+<tr><td class="mono">D16</td><td>门槛新口径（D1 拍板）+归因三切片+回填标注</td><td class="mono">iterate.py, report.py, backfill.py</td><td class="ok">批四通过</td></tr>
+<tr><td class="mono">D17</td><td>版本隔离账户试跑+人工切换（D5 拍板）</td><td class="mono">paper/engine.py, analyzer.py, iterate/review/settings.html</td><td class="ok">批四通过（无自动切换红线三重验证）</td></tr>
+<tr><td class="mono">D18</td><td>本周对比+错误决策清单+口径统一</td><td class="mono">review/stats.py, review.html</td><td class="ok">批四通过</td></tr>
+</table>
+<div class="small">每批门禁=L1 pytest 全绿 → L2 代码走查（逐条溯源+横向排查）→ L3 起服务实测 → L4 红队挑战；P0/P1 发现全部修复并经另一人复验关闭。完整记录：shared-worklog.md §7（REVIEW 批次一~四 + 最终验收）。</div>
+
+<h2>六、五个老痛点终查（红队打分）</h2>
+<table>
+<tr><th>痛点</th><th>交付前</th><th>现在</th></tr>
+<tr><td>系统失忆（跑没跑不知道）</td><td class="bad">只能翻数据库</td><td class="ok">9/10 一行看清+自动补跑</td></tr>
+<tr><td>盘中零提醒</td><td class="bad">马后炮</td><td>6.5/10 页面内三式样提醒+虚拟盘自动止损；<b>"推到手机"缺位=D3 您的拍板代价</b>（见顶部提示）</td></tr>
+<tr><td>"越用越准"空头支票</td><td class="bad">门槛 2.4 年+提案恒空+闭环断</td><td class="ok">8.5/10 下周可达标+全链路走通；v2 是否真的更准还需数周样本</td></tr>
+<tr><td>空仓无解释</td><td class="bad">不知道为什么没交易</td><td class="ok">9/10 "今日无新开仓：N 条决策 0 buy"</td></tr>
+<tr><td>人肉调度器</td><td class="bad">78 条积压靠人记</td><td class="ok">9/10 补跑+自动结算评估</td></tr>
+</table>
+
+<h2>七、遗留问题（全部登记在案，shared-worklog §8）</h2>
+<div class="dim">
+<ul>
+<li><b>外部推送缺位</b>（D3 拍板代价，见顶部提示）——想启用飞书随时可加；</li>
+<li>日历故障日的补跑会静默跳过（页面如实显示"未跑"+手动跑一轮兜底；要不要自动重试待您拍板）；</li>
+<li>止损临近阈值 1.5% 为常量、月度 LLM 花费累计无入口、抄底"亏损买入"含微亏——均为登记项，按需再排；</li>
+<li>历史 8 月断档 19 个交易日不回补（既定边界：只保证未来不再断档）；</li>
+<li>v2 是否真的比 v1 准：需要数周真实样本，当前所有对比视图已就位。</li>
+</ul>
+</div>
+
+<h2>八、您现在怎么用（新系统速览）</h2>
+<div class="card">
+<ul>
+<li><b>每天打开看板</b>：顶部"今日要点"告诉您日循环跑没跑、今天出了什么决策、该盯什么；手机打开同款（卡片式）。</li>
+<li><b>收盘后想手动跑</b>：点「跑一轮：全量分析→结算→复盘」（独立按钮，不再藏在输入框旁）；只想分析某几只→勾选→「分析选中 N 只」。</li>
+<li><b>错过 15:20？</b>晚上开机即可，系统自动补跑并在要点区告诉您补了什么。</li>
+<li><b>盘中</b>：做T触发/持仓警报/异常信号出现在看板提醒区；虚拟盘止损已自动执行（D6）。</li>
+<li><b>周末研究</b>：复盘页「本周错误决策清单」+ 版本对比卡；抄底页排序找连跌/深跌；扫描页板块选择器查任意板块。</li>
+<li><b>想迭代策略</b>：迭代页看门槛进度（预计达标日）→ 达标后生成提案 → 逐条审核 → 试跑（v2 账户对赌）→ 复盘对比 → 设置页手动切换默认版本（只有您能按）。</li>
+<li><b>启动方式不变</b>：<code>uv run uvicorn stock_monitor.main:app --port 8301</code>；测试 <code>uv run pytest -q</code>（575 个，全程离线零 token）。</li>
+</ul>
+</div>
+
+<div class="small" style="margin-top:20px">
+报告生成：主控 agent · 2026-09-15 · 验收签字记录 shared-worklog.md §7「最终验收」· 逐项证据均可溯源到 DECISION 编号与走查/评审证据编号（A-xx/B-xx/S-x/N-x/TA-x/CB-x/L2x-x/L3x-x/L4x-x）
+</div>
+
+</body>
+</html>
