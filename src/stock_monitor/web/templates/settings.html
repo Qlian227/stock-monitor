@@ -38,6 +38,24 @@
 </div>
 
 <div class="card" style="max-width:640px">
+  <h2>默认策略版本 <span class="badge st-stabilizing" style="font-size:12px">{{ default_version }}</span></h2>
+  <p class="muted">
+    日循环与单股分析使用的策略模板。只有在这里<b>人工点击</b>才会切换——系统任何情况下（定时任务/迭代提案/回填）
+    都<b>不会自动切换</b>默认版本（安全红线）；每次切换都会记入服务日志，可审计。
+    新版本先在「迭代」页用隔离账户试跑、到「复盘」页对比确认后再切。
+  </p>
+  <form method="post" action="/settings/default-version"
+        onsubmit="return confirm('确认把默认策略版本切换为选中的版本？\n切换即刻生效（日循环/单股分析使用新版本），且不会自动切回。')">
+    <select name="version">
+      {% for v in versions %}
+      <option value="{{ v }}" {% if v == default_version %}selected{% endif %}>{{ v }}{% if v == default_version %}（当前默认）{% endif %}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary" type="submit" style="margin-left:8px">切换默认版本</button>
+  </form>
+</div>
+
+<div class="card" style="max-width:640px">
   <h2 class="muted">常用模型参考</h2>
   <div class="table-wrap">
   <table>

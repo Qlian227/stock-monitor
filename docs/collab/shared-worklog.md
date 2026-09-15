@@ -539,6 +539,8 @@
 | Phase 1 批次二第一段 · DECISION-5/6/10 + 批次一挂账兑现 | 已完成开发与自测（2026-09-15 01:50，未 commit，待 L2~L4；第二段 A3/A4/A5 未动） | 开发 | 见 §7 批次二第一段自测记录 |
 | Phase 1 批次二第二段 · DECISION-7/8/9（A3 抄底重点化 / A4 扫描+板块选择器 / A5 移动端） | 已完成开发与自测（2026-09-15 02:20，未 commit，待 L2~L4） | 开发 | 见 §7 批次二第二段自测记录 |
 | Phase 1 批次三 · C 批量分析（DECISION-11/12/13：勾选批量+人民币估算 / 结构化进度+job_runs 落库 / llm+quote 资源池排队互斥+堵定时双跑） | 已完成开发与自测（2026-09-15 05:05，未 commit，待 L2~L4） | 开发 | 见 §6 批次三自测记录 |
+| Phase 1 批次四第一段 · DECISION-14/15（B1 错过补跑+行级幂等+统一入口 / B2 盘中时效提醒：D3=仅页面内、D6=盘中即时虚拟平仓；第二段 B3/B4/B5 未动） | 已完成开发与自测（2026-09-15 06:30，未 commit，待 L2~L4） | 开发 | 见 §7 批次四第一段自测记录 |
+| Phase 1 批次四第二段 · DECISION-16/17/18（B3 门槛新口径 D1+归因三切片+回填加速 / B4 迭代闭环：D5=版本隔离账户、试跑→对比→人工切换 / B5 复盘可感知：周对比+错误清单+B-9 口径统一） | 已完成开发与自测（2026-09-15 08:00，未 commit，待 L2~L4；pytest 562 全绿，段1 基线 524 无回退） | 开发 | 见 §6 批次四第二段自测记录 |
 
 ### 批次一自测记录（2026-09-14 23:28，开发）
 
@@ -730,6 +732,137 @@
 
 **交付状态**：批次三全部改动（含本修复）在工作区未 commit，待主控复核后统一提交。
 
+### 批次四第一段自测记录（2026-09-15 06:30，开发；DECISION-14/15）
+
+> 范围：B1 错过补跑+统一入口（DECISION-14）、B2 盘中时效提醒（DECISION-15，D3 拍板=仅页面内提醒、D6 拍板=盘中即时虚拟平仓）。**第二段（B3 门槛归因 / B4 版本隔离账户 / B5 复盘）未动**，迭代门槛口径/归因/试跑未触碰。
+
+**改动文件清单（对应 DECISION）**
+
+| 文件 | DECISION | 内容 |
+|---|---|---|
+| `src/stock_monitor/scheduler.py` | D14+D15 | ①`run_daily_cycle(trigger="manual")` 加触发方式参数（scheduled/manual/catchup），**行级幂等**（CB-4④：逐只分析前查 `_analyzed_today`——当日同版本 v1 已分析则跳过，手动/批量分析算，bottom 等其它版本不算；跳过计入 `results["skipped_today"]` 与进度 skipped 字段，**settle/evaluate 不受跳过影响照常全跑**）；daily_cycle_at 写键新增 `trigger` 与 `skipped` 字段（防半程"完成才写"设计不动——CB-4② 确认批次二实现无 running 残留态，无陈旧标记判定需求）；②`after_close_job` 定时提交改 `partial(run_daily_cycle, "scheduled")`；③新 `catchup_needed(now_dt)` 三态判定（非交易日不跑 / 未到 15:20 等定时 / daily_cycle_at 非今日→需补跑；历史断档不回补只管今天——CB-4⑤）；④新 `catchup_once(now_dt)`+`start_catchup()`：后台守护线程判定后走 `jobs.submit(DAILY_CYCLE_NAME, partial(run_daily_cycle, "catchup"), resources=("llm","quote"))` 稳定名补跑（与手动/定时天然同名互斥；与 17:00 抄底扫描撞车由 quote 池排队串行——CB-4③，无额外让行逻辑）；⑤新 `stop_watch_job`（interval refresh_minutes，09:30–14:57 窗口与做T盯价同款）调 `engine.check_stops()`；⑥日循环尾部 evaluate_pending 后挂 `alerts.run_anomaly_checks()` + `record_equity_snapshot()`（逐项容错，失败只告警） |
+| `src/stock_monitor/main.py` | D14 | lifespan 在 `start_scheduler()` 之后挂 `start_catchup()`（仅调度器在场时；SCHEDULER_ENABLED=false 不补跑——无定时在场即无"错过定时"可言）。与启动预热同款守护线程，不阻塞 serve（CB-4①） |
+| `src/stock_monitor/jobs.py` | D14 | `report()` 加 `skipped` 参数（进度 dict 新增 skipped 字段，done+skipped+failed=total 闭合；不传沿用原值，旧调用方/批量/精选不受影响） |
+| `src/stock_monitor/paper/engine.py` | D15 | ①新 `stop_price_of(trade)`：entry×(1−stop_pct)，旧行无值回退全局 stop_loss；②新 `intraday_stop_exit(symbol, price, exit_time)`（**D6 拍板**）：只处理 status='open' 的该股持仓（同股多笔全平），exit_reason='intraday_stop'、exit_date=当日、pnl 按触发时市价计算（gap 按真实可成交价，不假设按止损价成交）、现金即时结算（`_close_position` 复用，只动虚拟资金）；**与日终 settle 幂等**（settle 只扫 open，盘中已平/当日重复调用均查不到 open 返回 None）；③新 `check_stops(spot_map)`：open 持仓×最新价，现价 ≤ 止损价（≤ 边界与 settle 的 pnl_pct≤−stop_thr 一致）→ 即时平仓+「已止损平仓」警报；距止损价 ≤1.5%（`STOP_NEAR_RATIO`）→「临近止损」警报（alerts.dedup_key 每持仓每日 ≤1 条防刷屏）；停牌/0 价/未成交单跳过 |
+| `src/stock_monitor/alerts.py`（新增） | D15 | 页面内提醒中心（D3 拍板=仅页面内，确认清单原案 notify.py 的 webhook 外推不做，存储+查询+异常信号判定合一）：①新表 `alerts`（kind/symbol/dedup_key UNIQUE/title/text）读写——`record_alert`（INSERT OR IGNORE 去重，落库失败只告警）、`today_alerts()`（异常降级空列表不炸轮询接口）；②新表 `equity_curve`（date PK/equity）`record_equity_snapshot`（日循环尾部快照，同日覆盖幂等）；③异常信号（复盘评估完成后检查，**数据不足静默**）：信号A 命中率下滑——策略版本 buy T+5 命中率较前一周下滑 ≥10pp（口径同复盘页 hit_rate_t5；每周样本 <3 静默；mock 剔除）；信号B 连续跑输——模拟盘净值连续 5 个交易日跑输沪深300（快照 <6 天静默、快照日期与指数日K未对齐静默防误报、有一天跑赢即不成立）；同信号 7 天冷却（settings 键 anomaly_alert_at）+ dedup 双保险防刷屏 |
+| `src/stock_monitor/db.py` | D15 | SCHEMA 新表 `alerts`（dedup_key UNIQUE）与 `equity_curve`（date PK）；init_db executescript IF NOT EXISTS 自动建表（存量库下次服务启动生效，无迁移需求） |
+| `src/stock_monitor/web/routes.py` | D14+D15 | ①`/run/daily` 提交改 `partial(run_daily_cycle, "manual")`；②`/intraday/events` 返回加 `alerts` 字段（提醒区 30s 轮询数据源）；③dashboard context 加 `alerts`+`alert_kind`；④`/review/evaluate` 手动评估后同款异常信号检查（冷却去重，重复评估不重复提醒），msg 追加"发现 N 条异常信号（见看板提醒区）" |
+| `templates/dashboard.html` | D14+D15 | ①做T条扩展为**提醒区**三式样（D15）：做T触发（原 tev 红底不动）/持仓警报（临近=琥珀底、已平仓=红底）/异常信号（蓝底）；JS alertHTML + renderTBar(evts, alerts) + tFp 指纹扩展 alerts，轮询 DOM 插入沿用批次一 T4 机制（whenIdle+指纹比对，无 reload）；②今日要点区日循环行按 trigger 分三态：catchup=「🔁 今日 HH:MM 补跑（15:20 定时不在场，启动时自动补）：分析 N 只（跳过 X · 失败 M） · 结算… · 评估 K 条」、scheduled=「已跑（HH:MM · 定时）」、旧键无 trigger 字段按普通已跑渲染（兼容批次二存量数据） |
+| `templates/base.html` | D14 | progressText 渲染「跳过 N」（行级幂等跳过计入任务条进度） |
+| `templates/paper.html` | D15 | 模拟盘流水 exit_reason 标签映射补 `intraday_stop: 盘中止损`（D6 新枚举的必要配套：原映射 dict 取值缺键渲染为空白） |
+| `tests/test_batch4_catchup.py`（新增） | D14 | 19 测：补跑三态（未到 15:20/今日已跑/键缺失或昨日需补跑/非交易日）；catchup_once 提交（稳定名+resources+partial args=catchup）、无需补跑不提交、同名在跑不重复；/run/daily trigger=manual；lifespan 护栏（无调度器不挂补跑）；行级幂等（当日 v1 已分析跳过且无重复行/其它版本与昨日不算/**全跳过时 settle+evaluate 仍全跑**/daily_cycle_at 带 trigger+skipped/默认参数 manual 不破旧调用/进度 skipped 字段）；补跑可见性（_today_brief 透传 trigger/skipped、页面渲染补跑行、scheduled 行无补跑标记、旧键兼容） |
+| `tests/test_batch4_alerts.py`（新增） | D15 | 31 测：**intraday_stop_exit 四硬覆盖**（触发价按参数平仓+exit_reason/exit_date/pnl、现金一致性=数量×平仓价、当日已平不重复不覆盖、与 settle 幂等 settle 不再处理；另 stop_price_of ATR/全局回退、同股多笔全平）；check_stops（**边界**：现价==止损价即触发 ≤ 边界与 settle 一致/距 2% 无动作/距 1% 与恰 1.5% 临近、同持仓同日只 1 条去重、临近后真破位两类警报并存、停牌 0 价跳过、pending 单不盯）；stop_watch_job（窗口内执行/窗口外与非交易日跳过）；alerts 去重与异常降级；净值快照写入与同日覆盖；异常信号（命中率跌 ≥10pp 触发/样本 <3 静默/mock 剔除；连续 5 日跑输触发/任一天跑赢不成立/快照不足静默/日期不对齐静默；触发入提醒区+同日重跑不重发+7 天冷却窗口与按信号独立）；提醒区通道（/intraday/events 带 alerts、dashboard 三式样渲染、无提醒不渲染卡、T4 护栏 renderTBar(evts,alerts)/whenIdle/无 reload） |
+| `tests/test_batch3_batch.py` / `tests/test_intraday.py` | 契约跟随 | 2 处既有断言跟随新契约（非掩盖回归）：①test_after_close_submits_daily_cycle 的 `fn is run_daily_cycle` → partial 断言（统一入口带 trigger 标记正是本批交付物）；②test_event_alert_bar 的「做T 触发提醒」标题断言 →「提醒区」（D15 明确"做T条扩展为提醒区"） |
+
+**pytest**：`uv run pytest -q` → **524 passed**（基线 474 + 新增 50，0 回退；2 处既有断言跟随新契约如上）；`import stock_monitor.main` OK；dashboard/base 内联 JS `node --check` 全过（含 catchup 行+提醒区渲染后的真实模板渲染产物）。
+
+**8304 自测证据**（`DB_PATH=/tmp/batch4_selftest.db` 共享库隔离副本起步 + `SCHEDULER_ENABLED=false`，全程零 LLM、共享库零写入；收尾已 kill 全部 8304 进程并删除隔离副本；共享 DB 复核 watchlist=8 / cash=1,000,000 / bottom_watchlist=637 / settings 4 键原样 / alerts、equity_curve 表未在共享库创建——将由服务正常升级时 init_db 创建）：
+
+- **止损盯价全链路（sqlite 造数 → engine.check_stops 注入假快照 → 页面渲染）**：隔离副本造 open 持仓（600519，entry 10.0、qty 1000、stop_pct 8% → 止损价 9.2）；注入现价 9.29（距止损 0.98%）→ `check_stops` 产出 stop_near 动作，alerts 表落 1 条「持仓警报·临近止损 600519」，`GET /intraday/events` 返回该警报，`GET /` 渲染琥珀底警报卡；注入现价 9.0（穿越）→ 盘中即时平仓：trade 置 closed/intraday_stop/exit_price 9.0/exit_date 当日/pnl −1000，**现金 1,000,000→1,009,000（=+1000×9.0，精确一致）**，新增「已止损平仓」警报（与临近警报并存两类）；同价重跑一轮 → 无动作、警报数不变（幂等）；`GET /paper` 显示现金 1,009,000 与「盘中止损」平仓原因。
+- **补跑可见性（页面分支验证——改系统时间不可行，按任务书以单测+页面分支覆盖）**：隔离副本 settings 写 daily_cycle_at（trigger=catchup, analyzed 6/skipped 2/errors 0/evaluated 5/结算平仓 1）→ `GET /` 今日要点区渲染「🔁 今日 19:40 补跑（15:20 定时不在场，启动时自动补）：分析 6 只（跳过 2 · 失败 0） · 今日结算：平仓 1 · 评估 5 条」。
+- **lifespan 真实挂载验证**：SCHEDULER_ENABLED=true 起服（隔离副本）→ 日志见「调度器已启动：…持仓止损盯价…」+「启动补跑检查：无需补跑（今日非交易日，不补跑）」（自测时刻 06:14 早于日历确认窗口，is_trade_date 按"宁可少跑"口径返回 False——见 §8 边界登记）+ `GET /` 200；catchup 需补跑分支由单测 catchup_once 三态覆盖。
+- **全站回归**：/ /scan /bottom /paper /review /analyses /iterate /settings /jobs/status /intraday/events 全 200；服务日志 0 Traceback / 0 Internal Server Error。
+
+**验收自评（对照 DECISION-14/15 验收句）**：
+- **D14「模拟 15:20 不在场→晚上启动自动补跑、不重复、页面可见补了什么」**：自动补跑=catchup_needed 三态单测（缺键/昨日键+过 15:20 → 提交 catchup 任务）+ lifespan 真实挂载；不重复=行级幂等（当日同版本跳过，单测含"无重复行"断言与全跳过时 settle/evaluate 仍全跑）+ 稳定名同名互斥（与手动/定时共用）；页面可见=补跑行单测（trigger/skipped 透传+渲染文案）+ 8304 真实页面渲染。补跑是"排队不拒绝"（走 jobs.submit 稳定名，17:00 扫描在跑则 quote 池排队——批次三机制天然串行）。
+- **D15 时效提醒**：做T触发提醒已有（本批并入提醒区统一展示，检查节奏/30s 轮询不变）；止损临近=盘中盯价 interval refresh_minutes（CB-5③ 口径：时效 ≤refresh_minutes+30s 由检查频率保证）+ 平仓即时性实测秒级；异常信号=评估完成后检查+冷却去重+数据不足静默（单测 10 例）；提醒中心=页面内三式样（D3：不建外部推送，无 T1/T2 依赖）。
+- **D6 盘中即时虚拟平仓**：触发价精确性（≤ 边界与日终 settle 一致）、当日已平不重复、现金一致性、与 settle 幂等——四项硬覆盖单测 + 8304 端到端实测；只动虚拟资金。
+
+**开发登记的实现选择与边界（供 L2~L4 核对）**：
+- **CB-4② 确认**：批次二实现的 daily_cycle_at 是"完成才写"（run_daily_cycle 整轮跑完尾部 set_setting），无 running 残留态 → 无需确认清单原案的"running 带时间戳判陈旧"两段标记，判定简化为"键日期≠今日即需补跑"。
+- **CB-4③ 确认**：16:5x 启动补跑与 17:00 抄底扫描撞车由批次三资源池排队天然串行（日循环声明 llm+quote 双池、扫描声明 quote 池，同池信号量互斥等待），未加"17:00 让行"逻辑。
+- **trigger 传递形态**：`partial(run_daily_cycle, "scheduled"/"manual"/"catchup")`——jobs.submit 的 fn 为无参调用，参数经 partial 绑定；批次三一处断言（fn is run_daily_cycle）随契约更新为 partial 断言。
+- **skipped 双语义错开**：日循环行级幂等跳过数记 `results["skipped_today"]`，engine.settle() 返回的 skipped（结算顺延）键名不动——update 合并时互不覆盖；daily_cycle_at 内部分别落 `skipped` 与 `settle_skipped`。
+- **行级幂等版本口径**：`_DEFAULT_VERSION="v1"` 与 analyzer.analyze 签名默认值一致（手动单股同款）；**段2 若把默认版本改为读 settings 键，需联动此常量**（已登记 §8）。
+- **catchup 时钟边界**：补跑判定用启动时刻真实时间；08:30 前启动时当日尚未被日历确认（批次二已登记的同款口径）→ 按"非交易日"跳过。无害性：服务若持续在场，15:20 定时本身会跑；补跑只服务于"15:20 不在场→之后启动"场景，届时（≥15:20）当日日历必已确认。残余边界见 §8。
+- **止损平仓价语义**：按触发时市价（batch_spot price）平仓而非理论止损价——跳空/快速下跌时只能按真实可成交价成交，更贴近实盘且不虚增模拟盘收益；文案已写明"按 X 元盘中即时平仓"。
+- **做T stop_exit 与 D6 是两套体系**：做T事件=建议层（不进模拟盘）；D6=模拟盘持仓止损平仓。持仓警报文案统一带"模拟盘"字样防混淆；做T盯价窗口与止损盯价窗口一致但相互独立。
+- **check_stops 不滤 mock 持仓**：与 settle 全量处理 open 的口径一致（mock open 仓同样止损平仓+警报）；当前共享库 mock 全为 closed，实际无影响面。
+- **异常信号①常态静默**：v1 现状 buy 极少（根因 §4.1 实测 1.0%），每周 buy+T+5 样本 <3 → 信号①常态静默；v2 试跑 buy 增多后生效——符合"数据不足时静默"规格，非缺陷。
+- **异常信号②需要 6 个交易日净值快照**：equity_curve 只由日循环尾部写入，上线初期（约下周中起）才可能触发；只手动结算不复盘的日子缺快照 → 窗口对不齐自动静默不误报。
+
+### 批次四第二段自测记录（2026-09-15 08:00，开发；DECISION-16/17/18）
+
+> 范围：B3 门槛改造+归因扩展+回填加速（DECISION-16，D1 拍板口径）、B4 迭代闭环走完（DECISION-17，**D5 拍板=版本隔离账户（非 dry_run），v1/v2 各一个模拟账户并行对赌**）、B5 复盘可感知（DECISION-18）。段1（B1/B2）文件除必要接口衔接外未动（衔接点见下）。
+
+**改动文件清单（对应 DECISION）**
+
+| 文件 | DECISION | 内容 |
+|---|---|---|
+| `src/stock_monitor/db.py` | D16+D17 | ①analyses 新增 `source TEXT NOT NULL DEFAULT 'live'` 列（SCHEMA+迁移清单，旧库 ALTER 自动补列；回填标注载体——CB-6③，版本串不掺水、门槛精确匹配不受影响）；②sim_account **多账户迁移**：旧表带 `CHECK(id=1)` 单行约束 SQLite 无法 ALTER 去除，走「建新表→拷贝→改名」重建（`_migrate_sim_account_multi`，唯一既有行落 name='default' 且 id 保留 1，旧查询语义等价；新库 SCHEMA 直接含 name UNIQUE）；③sim_trades 新增 `account TEXT NOT NULL DEFAULT 'default'` 列（旧数据回填 default）；④init_db 保证 default 账户存在，试跑账户懒创建 |
+| `src/stock_monitor/review/stats.py` | D16+D17+D18 | ①**错杀/踏空判定阈值常量定义于此**（MISS_T5=3.0 / MISS_EXCESS=1.5 / JUMP_T5=5.0 / HOLD_LOSS_T5=-5.0），report.attribution_slices 与 B5 错误清单共用同一组数字（CB-8 防双口径）；②strategy_stats：n_analyses 口径改=买/观/避合计（**B-9 统一**，原错用 outcomes 条数），新增 n_tracked / n_backfill 标注数；③新 `weekly_compare(today_str, include_mock)` 本周 vs 上周（**周窗口=周一~周日**，命中率/超额/决策数）；④新 `weekly_errors(today_str, include_mock, limit)` 本周错误决策清单（错杀回避/踏空观望/亏损买入，按损失/错过幅度倒序，mock 剔除、backfill 标注透传）；⑤新 `version_compare(include_mock)` 每版本全决策指标组（错杀率/踏空率+亏损侧/置信度三桶单调/buy 命中率/超额/胜率——CB-7④ 试跑初期 buy=0 也有数字） |
+| `src/stock_monitor/report.py` | D16 | ①attribution_slices 改为全决策入池：buy 系四切片不变（大盘环境/板块顺逆势/置信度校准/建议仓位相关性），**新增全决策三切片**（CB-6② 落地定义）：avoid 错杀率（分母=avoid 且 t5 非空，分子=t5≥+3% 或超额≥+1.5%——带涨幅门槛防把正确回避误判；大盘涨跌/板块顺逆/置信度三刀）、hold 踏空率（分子=t5≥+5%，**同时报 t5≤−5% 亏损侧**防「hold 一刀切改 buy」过拟合）、置信度-收益单调性（<0.5/0.5~0.7/≥0.7 三桶平均 t5）；grp() 扩展 miss_rate/jump_rate/loss_rate；②**「风格档位」切片移除（正名决策）**：analyses 表无风格字段，原切片实为按 strategy_version 分组（v1 恒单组、名不副实），版本维度对比已由复盘页「策略版本对比」承担——选择删除而非改名，render_html 的 groups 分支一并清理；③equity_series 只重建 default 账户（DECISION-17 账户隔离防试跑交易污染净值）；render_html 支持三新切片形态 |
+| `src/stock_monitor/iterate.py` | D16 | ①**门槛新口径（D1）**：`threshold_status` 改为 跨度≥20 交易日 OR 已跟踪满 T+5 决策（**不限 buy，买/观/避合计**）≥50 条；两条路径进度数字都算（tracked/tracked_buys/days_span），**ETA 引导**：tracked_eta 按近期日均决策量推算（`_recent_daily_rate` 最近 14 自然日÷有决策日数，数据不足给 None 页面显示"—"）、span_eta=确定性差值，faster 字段标出哪条路径更近；保留 n_tracked_buys 旧键兼容；②新 `slice_gap_note`（切片距每组 n≥10 的最大缺口）+`significant_gap`（n≥10 且组间差≥15pp）；③`_build_changes` 新增三切片修订模板（回避三分组/观望三分组/置信度校准，每条 evidence 引用具体数字与组间差 pp；hold 侧 evidence 强制附亏损侧数字防过拟合）；generate_proposal 拒绝文案改新口径；④**decide() 返回 {ok, msg}**（L2-7：「已处理过/拒绝覆盖」ok=False 供路由走 err 黄条） |
+| `src/stock_monitor/paper/engine.py` | D17 | **全链路账户维度（D5 版本隔离账户）**：①`DEFAULT_ACCOUNT='default'` 常量；②`get_account(name)`/`_cash`/`_set_cash`/`_exposure`/`_equity` 全部带账户；③新 `ensure_account(name)`（不存在则按 default 初始资金懒创建，事务提交后再读）；新 `list_accounts()`（default 排最前+持仓计数，paper 页切换用）；④`handle_decision(analysis, decision_time, account='default')`：同股活跃单检查、组合约束（总仓位/单票/同板块）、现金核对均**账户内独立计算**，buy INSERT 带 account，avoid 只平**本账户**该股持仓（CB-7③ 深坑：v2 试跑不再平掉 v1/default 的仓）；调用前 ensure_account 防漏建；⑤`settle(date, account=None)` 缺省结算**全部账户**（试跑账户同样成交/止损/到期，对赌口径真实；拆 `_settle_account` 单账户实现，summary 跨账户累加）；⑥`intraday_stop_exit(account)`/`check_stops(account=None 全账户)` 按账户平仓与盯价；⑦`positions/trades/account_summary(account='default')` 单账户口径，account_summary 缺账户防御返回零结构；现有真实链路全部走 'default'（行为不变），段1 新增的 intraday_stop_exit/stop_price_of 接口原样保留（衔接 ✓） |
+| `src/stock_monitor/analyzer.py` | D17 | 新 `DEFAULT_VERSION_KEY='default_strategy_version'` 键 + `default_version()`（读键，未设置/模板缺失回退 v1——L2B-4 联动）+ `set_default_version(version)`（**唯一写入路径**，log.info 显式记录供红队审计）；`analyze(strategy_version=None)` 缺省改读 default_version()——CB-7②：不能只改签名默认值；显式传参调用方（bottom/精选风格/试跑 vN）不受影响 |
+| `src/stock_monitor/scheduler.py` | D17（段1 衔接） | `_analyzed_today` 的幂等版本口径由硬编码 `_DEFAULT_VERSION="v1"` 改为 `_current_default_version()` 动态读取（人工切换后日循环/幂等自动跟随；读取失败回退 v1 宁可多分析不静默跳过）——风险12①联动点兑现 |
+| `src/stock_monitor/backfill.py` | D16 | ①CLI `run()` 的 analyses INSERT 补 `source='backfill'` 标注（LLM 与 mock 同标）；②新 `run_decisions(symbols, days, version, progress)`：Web 回填任务体——真 LLM 逐日回填**只落决策与跟踪**（不调 handle_decision/settle，防止用历史价格在正式账户登记假想交易；评估由 15:20 日循环兜底——T+5 本就要数日后）；行级幂等（同 symbol+version+date 跳过）；progress 供 jobs.report 上报 |
+| `src/stock_monitor/review/evaluator.py` | D16 | review_rows SELECT 补 a.source（复盘页回填标注） |
+| `src/stock_monitor/web/routes.py` | D16+D17+D18 | ①`_today_brief` 门槛行改 `threshold_status(analyzer.default_version())`（**L2B-4 修复：不再硬编码 v1**）+ 新口径字段（version/tracked/faster/eta_days）；②新 `POST /iterate/trial`（**用 vN 试跑**）：校验（vN 存在/非默认版本/LLM Key/自选非空）→ `engine.ensure_account(vN)` → jobs.submit 稳定名 `试跑分析:{version}` resources=("llm",)，任务体复用 `_run_batch`（参数化 version+account+task_label，缺省行为不变——批次三测试适配点）；③新 `POST /iterate/backfill`（**回填加速**）：BACKFILL_NEEDS_B4 绑定开关（**与 B4 绑定交付**：B4 未验收回填不得启用——本批同批交付开关开启，B4 若被回滚置 False 即整体禁用；注释留档）+版本/天数护栏（1~20）+LLM Key 拒绝+成本预估入 msg（llm_cost_est 常量口径）→ jobs.submit「回填加速」exclusive=False+count_queued 防堆积；④`GET /iterate`：门槛表新口径+进度条+ETA、`_slice_notes`（三切片样本缺口「还差 N 条预计 X 个交易日」或显著性判定）、回填预估（symbols×days→calls→元，JS 联动）、default_version 标注；⑤`iterate_decide` 按新返回结构分流 msg/err（**L2-7 关闭**）；⑥`GET /paper` 加 `?account=` 账户切换（白名单校验回退 default）+list_accounts；⑦`GET /review` 加 version_compare/weekly_compare/weekly_errors/proposal_links（proposed_version→提案锚点）；⑧`GET/POST /settings` +新 `POST /settings/default-version`（**全系统唯一切换写入入口**：校验模板存在、幂等提示、显式 log；确认清单 B.7 安全红线） |
+| `web/templates/iterate.html` | D16+D17 | 门槛规则一句话重写（D1 口径可复述）+双路径进度条（哪条更近+预计 X 个交易日/数据不足"—"）；回填加速卡（版本+天数选择、预估随选联动、bfConfirm 确认弹窗、B4 绑定禁用态）；归因切片样本进度卡（缺口引导）；approved 提案卡加「用 vN 试跑」按钮（confirm 弹窗说明隔离账户语义）+提案锚点 id |
+| `web/templates/review.html` | D17+D18 | 版本对比表头口径标注（**B-9：「决策数（=买/观/避合计）」**+新「已跟踪 T+5」列+回填数徽章）；新「新旧版本对比（试跑验收）」并排卡（指标×版本转置，全决策指标+置信度三桶+提案修订依据链接）；新「本周 vs 上周」对比行（周一~周日窗口）；新「本周错误决策清单」（类型徽章+T+5 实际数字+回填标注+详情链接，判定口径脚注与切片同源） |
+| `web/templates/paper.html` | D17 | 账户切换按钮组（default=正式账户/vN=试跑账户，>1 账户才渲染）+KPI 标注所属账户+「账户间资金与持仓互相独立」说明 |
+| `web/templates/settings.html` | D17 | 新「默认策略版本」卡（当前默认徽章+下拉+切换按钮+confirm 二次确认+「仅人工、系统不自动切换、记日志」红线说明） |
+| `web/templates/dashboard.html` | D16（L2B-4②） | 门槛行改新口径文案「已跟踪 T+5 决策 N/50（不限买/观/避，口径同迭代页）」+较快路径 ETA |
+| `tests/test_batch4_seg2.py`（新增） | 全部 | 38 条用例：门槛新口径（不限 buy 达标/跨度路径/ETA 推算与数据不足）、归因三切片（0-buy 产出/涨幅门槛边界/亏损侧/单调性/缺口引导/提案新模板含 evidence 数字）、回填（source 标注+created_at 格式+不进模拟盘+账户分文未动+行级幂等）、账户隔离（同股双账户并存/avoid 只平本账户/settle 全账户现金一致性对账恒等式/单账户结算范围/组合约束独立/盘中止损账户隔离+重复触发幂等不动钱/check_stops 默认全账户）、默认版本切换（default_version 读键回退/切换路由写键+log 断言/未知版本拒绝/scheduler+今日要点跟随/**源码扫描护栏：写入点全仓仅 analyzer 一处**）、试跑与回填路由（校验/稳定名/资源声明/预估文案/天数护栏/B4 开关拒绝/L2-7 err 通道/页面渲染）、周对比与错误清单（周窗口/三类判定与倒序/mock 剔除/B-9 同源口径/version_compare/复盘页渲染）、迁移兼容（旧库 CHECK(id=1)+缺列 → init_db 迁移后数据保全+可建试跑账户） |
+| `tests/test_batch3_batch.py`、`tests/test_iterate.py`（适配） | 接口衔接 | 批量测试的 handle_decision mock 加 `**kw`（新 account 形参）；TestDecide 断言改 {ok, msg} 结构 |
+| `scripts/reset_paper_account.py` | D17 | 账户查询 id=1 → name='default'（语义跟随多账户模型） |
+
+**pytest**：`uv run pytest -q` → **562 passed**（段1 基线 524 无回退，新增 38）；两处 warning 为 starlette/httpx 弃用提示（基线既有）。
+
+**验收自评（对照 DECISION-16/17/18 验收句 + 8304 实测）**
+
+1. **门槛一句话讲得清**：迭代页规则句「同策略版本决策跨度 ≥20 个交易日，或已跟踪满 T+5 的决策 ≥50 条（买/观/避都算），满足其一即可生成提案」；新口径数字：单测证明 50 条全 hold/avoid（0 buy）即达标（旧口径永远不可达→修复）；ETA 按近期日均决策量推算（10 条/日×还差 30 条=3 个交易日，单测断言），近两周无产出显示"—"不拍脑袋。
+2. **0-buy 数据仍能产出归因切片**：单测 `test_zero_buy_produces_three_slices`（纯 avoid/hold 数据产出三切片、miss_rate/jump_rate 正确）+ 8304 报告渲染冒烟（avoid 错杀率 50%、三桶数据落表）；提案侧 `test_build_changes_new_slice_templates` 产出带具体数字的回避修订。
+3. **回填有成本预估与显著标注**：8304 实测——迭代页「预估 20 次调用，约 0.2~0.4 元（估算）」（2 只×10 天）；未配置 Key 提交被拒（黄条，不真跑 LLM——任务约束遵守）；单测证明回填记录 source='backfill'、created_at=D 15:15、不进模拟盘、账户分文未动、重复执行行级幂等。复盘页版本行带「回填 N」徽章。
+4. **账户隔离一致性**：8304 实测+单测双证——同股双账户并行持仓；v2 avoid 只平 v2（default 仓完好、现金分文不动）；settle 一轮全账户成交后 default=900,000+98,000 市值、v2=900,000+102,000 市值，权益恒等式成立、盈亏各归各（−2000 vs +2000）；default 打满 80% 总仓位后 v2 照常买入（约束按账户独立）；盘中止损只平目标账户、重复触发返回 None 不再动钱（段1 幂等测试风格的账户版）；paper 页账户切换按钮+「试跑账户 v2 · 总权益」独立渲染。
+5. **切换无自动路径证据**：8304 实测——POST /settings/default-version v2 → 绿条「v1 → v2（人工操作，已记入服务日志…）」+服务日志 `默认策略版本已人工切换 → v2（设置页人工操作；系统不会自动切换默认版本）`；切回 v1 同样留痕；v2 成为默认后 /iterate/trial 提交 v2 被拒（已是默认版本）。代码护栏：`test_no_auto_switch_write_path` 源码扫描——default_strategy_version 键的写入调用全仓仅 analyzer.py 一处（routes 校验后委托）；全系统无任何定时/迭代/回填路径调用 set_default_version。
+6. **对比视图**：8304 实测复盘页渲染「新旧版本对比」并排卡（v1/v2 列：已跟踪数/错杀率/踏空率+亏损侧/置信度三桶/buy 命中率/超额/胜率）+「提案 #1（v1 → v2）每条修订的统计依据」链接跳迭代页锚点；B-9 口径统一后表头「决策数（=买/观/避合计）」与同行合计恒等（单测断言）。
+7. **B5 复盘可感知**：8304 实测「本周 vs 上周」行（2026-09-14 ~ 2026-09-15 窗口）与「本周错误决策清单」（错杀回避/踏空观望/亏损买入三类带 T+5 实际数字、按幅度倒序、mock 不出现）；错误清单阈值与迭代切片同源常量（CB-8，代码层 import 同一组数字）。
+8. **迁移兼容**：单测构造旧库（CHECK(id=1) 单行账户+无新列）→ init_db 迁移后现金/初始资金保全、name='default'、sim_trades 补 account 列、可正常懒创建试跑账户——共享库 data/stock.db 未触碰（sha256 前后一致）。
+
+**8304 自测过程**：`DB_PATH=data/stock-8304.db SCHEDULER_ENABLED=false uvicorn :8304`（隔离全新库，零 LLM——回填/试跑路由均被 Key 校验拦截或用 mock analyze 直驱引擎）；试跑链路以脚本直调 engine.handle_decision(account=…)+settle（mock 行情）验证账户隔离数字后，经 HTTP 验证页面渲染。测后已 kill 服务（端口释放）、删除隔离 DB 与临时脚本、删除自测产生的 strategy/v2.md（审核写入产物，属被测行为），共享库 sha256 零变化。
+
+
+### 批次四微修包记录（2026-09-15 09:30，开发；L2D-1 + L4B-10 挂账兑现）
+
+> 前置：段2（B3/B4/B5）工作区改动已在（引擎账户化 account 列 + default_version 跟随），pytest 基线 562。两处均在批次四段1 开发的文件域（_today_brief / bottom 页）。
+
+**改动文件清单**
+
+| 文件 | 编号 | 内容 |
+|---|---|---|
+| `src/stock_monitor/web/routes.py` | L2D-1 | `_today_brief` 两查询收口：①空仓解释开仓查询加 `AND account = 'default'`——试跑账户（vN）今日登记的 pending 不再让正式账户空仓解释错误承诺「已登记待成交」（L2B-2 复发路径封堵；空仓解释讲的就是正式账户，与看板 KPI 默认视图同口径）；②今日决策查询 `strategy_version != 'mock'` 改 `= analyzer.default_version()`——**选型说明：二选一中选「只显示默认版本」**（实现最简，且与看板已收口口径统一：KPI/结算=default 账户、门槛行=default_version）。不走「试跑带标注」的原因：试跑 buy 登记在试跑账户，若混入主列表，n_buy 计数与空仓解释的「已登记」承诺会再次指向错误账户，标注治标不治本；试跑决策在迭代页（试跑任务/对比视图）与 /analyses 决策记录页仍可见（护栏单测锁定）。附带口径收紧（行为变化说明，非加戏）：bottom（抄底评估）版本决策此前混入「今日新决策」——本不进正式决策流/模拟盘，混入还会触发"buy 均未进入模拟盘"误报，一并排除 |
+| `src/stock_monitor/web/routes.py` | L4B-10 | `/bottom` 心跳 stale-while-revalidate：`cache.cached(同步拉K)` 改 `cache.peek`——命中（TTL 内）照旧渲染计数；未命中（冷启动/过期）不再阻塞首请求，改 `_bottom_heartbeat_async()` 后台单飞线程（`_bh_lock/_bh_active`，防并发重复拉K）跑原 `refresh_members`（完成自然写回 TTL 缓存），页面立即用 DB 上次扫描结果渲染（watch_rows 纯 DB 读不拉网），`refreshing` 标志传模板。**改动量评估结论**：routes ~35 行 + 模板 ~45 行 ≈ 80 行，超出"最小版（骨架页）"口径但在可控范围——与看板 A6 同款机制可直接复用，主要风险点是分组懒加载重绑（已处理，见下），故**做了完整版**（stale 渲染+提示条+自动换新）而非仅骨架页 |
+| `src/stock_monitor/web/templates/bottom.html` | L4B-10 | ①`refreshing` 时顶部出提示条「⏳ 名单状态刷新中……当前显示上次扫描结果，完成后自动更新」（含手动刷新指引兜底）；②数据卡区（首卡~今日评估卡）包 `#bottom-main` 容器；③心跳后台完成后局部换新：JS 每 5s fetch 当前页解析（≤6 次约 30s 上限，超时保留提示条），服务端提示条消失即整块替换 `#bottom-main`——whenIdle/inputBusy 填表保护与看板 A6/swapWarmTable 同款，无整页导航（T4 契约）；④分组懒加载监听从一次性绑定抽成可重入 `initGroupLazyLoad()`（dataset.bound 防重绑，EXCLUDE 随新容器 data-exclude 更新），换新后调用重绑——修复换容器后 details.toggle 监听丢失的隐患 |
+| `tests/test_batch4_fixpack.py`（新增） | 全部 | 9 测：L2D-1 两分支（**v2 试跑 pending + default buy 被拒同日 → 空仓解释「均未进入模拟盘」且无「已登记」**；default 账户真有 pending → 照常承诺「已登记待成交」）+ 今日决策版本过滤（v2/bottom 不混入；人工切默认版本后跟随新版本）+ 试跑决策仍可见于 /analyses 护栏；L4B-10（**冷缓存首请求 <2s 返回** stale 数据 + refreshing=True + 后台线程被触发且收尾复位单飞锁；缓存热照旧渲染计数不重跑；单飞重复调用只起一个线程；模板护栏 whenIdle/initGroupLazyLoad/无 location.reload） |
+| `tests/test_bottom.py` | 契约跟随 | 1 处既有断言跟随 L4B-10 新契约（非掩盖回归）：`test_bottom_page_refresh_failure_degrades` 原锁定「同步心跳失败 → err 黄条」——心跳后台化后失败发生在后台线程（log 告警），页面降级形态变为 stale 渲染 + `refreshing=True`（「显示上次落库结果」的降级语义保留，断言随之更新） |
+
+**pytest**：`uv run pytest -q` → **571 passed**（微修包前基线 562 + 新增 9，0 回退；1 处既有断言跟随新契约如上）。
+
+**8304 自测证据**（`DB_PATH=/tmp/batch4_fixpack.db` 隔离副本 + SCHEDULER_ENABLED=false，全程零 LLM、共享库零写入；init_db 对副本执行段2 账户化迁移后造数；收尾已 kill 8304、删除隔离副本与临时文件）：
+
+- **L2D-1 两分支（隔离库造数 → 真实路由函数 `_today_brief` 对同一隔离库执行）**：造数 = 002437 今日 v1 buy 决策（default 账户无开仓=被拒）+ 002747 今日 v2 试跑 hold 决策 + v2 试跑账户今日 pending_entry。实测：`n_today=1`（**v2 试跑决策不混入今日新决策**）、`buys=[002437 buy]`、空仓解释=「今日 1 条 buy 均未进入模拟盘（已有持仓/组合约束/资金不足等被拒）…」且**无「已登记」字样**（试跑账户 pending 未冒充正式承诺）——两分支 PASS。补充说明：自测时刻真服务时钟处于盘前窗（premarket 分支不渲染今日决策区），故函数级验证用 now_dt 注入 20:00 走与页面完全相同的 SQL 分支；页面渲染链路本微修包未改（只改查询口径）。
+- **L4B-10 端到端（631 只在池名单真实心跳）**：服务启动后首次 `GET /bottom` **0.90s 返回 200**（改造前同场景 12~19s 白屏），页面含提示条「名单状态刷新中…当前显示上次扫描结果」+ 完整 stale 数据（在池 20+611）；22s 后二次 GET **0.035s**、提示条消失、心跳计数「状态刷新 631/631」渲染、服务日志「抄底名单后台心跳完成」——后台刷新→写缓存→换新链路闭环。换新 JS 的浏览器内点击 harness 未做（无 browser-use；fetch 解析/whenIdle/单飞时序由单测+node --check 兜底），建议 L3 走查补一次真实冷启动观察。
+- **全站回归**：/ /scan /bottom /paper /review /analyses /iterate /settings /jobs/status /bottom?sort=… 全 200；服务日志 0 Traceback / 0 Internal Server Error。
+
+**遗留与边界（供复核）**：
+- 换新整块替换 `#bottom-main` 会重置已展开的分组懒加载行（回到折叠态）——冷启动后 30s 内已展开分组的场景罕见，且数据本就是懒加载拉取的；如需保展开态需逐卡 diff，复杂度不成比例，未做。
+- 提示条 30s 超时上限：心跳超过 30s 未完成（行情源极慢）提示条保留（含手动刷新指引），不无限轮询。
+- `test_bottom_page_refresh_failure_degrades` 的 err 黄条断言移除后，后台心跳失败仍有 log.warning + 提示条超时文案兜底；若评审认为需要"后台失败主动通知"（toast 通道），需任务完成事件，属增量待拍板。
+
+### 批次四提交前收尾微修（2026-09-15 10:00，开发；L4 红队条件 L4D-2 + L4D-6 兑现）
+
+| 文件 | 编号 | 内容 |
+|---|---|---|
+| `src/stock_monitor/paper/engine.py` | L4D-2 | `check_stops` 两处警报文案（stop_exit / stop_near 的 title+text）在非 default 账户时加「（试跑账户 vN）」标注——双账户同股持仓时用户分不清警报说的是谁的仓；default 正式账户不加标注（常态简洁）。实现：`acct_tag = "" if t["account"] == DEFAULT_ACCOUNT else f"（试跑账户 {t['account']}）"`，title 追加于股名后、text 融入句中（「模拟盘（试跑账户 v2）已按…」）；dedup_key 不变（含 trade id，双账户同股各自去重天然正确） |
+| `src/stock_monitor/web/templates/iterate.html` | L4D-6 | 回填卡说明段追加一句话窗口说明：「**回填的是约一个月前的交易日**（决策窗口往前留 21 根 K 线余量，保证每条回填决策的 T+20 可验证），**不是最近 N 天**」——防「回填了怎么看不到最近几天」的困惑（依据根因 §4.1：backfill 决策窗口 = all_dates[-(days+21):-21]，回填日落在最近 21 根 K 线之前） |
+| `tests/test_batch4_alerts.py` | L4D-2 | +2 测：`test_near_alert_labels_trial_account`（双账户同股各一笔临止损 → v2 警报 title/text 带「（试跑账户 v2）」、default 无标注）；`test_exit_alert_labels_trial_account`（试跑账户穿越止损 → 平仓警报带标注 + 平的确实是 v2 账户的仓）。`_open_trade` helper 补 account 参数 |
+| `tests/test_batch4_seg2.py` | L4D-6 | +1 测：`test_backfill_card_window_note`（/iterate 页渲染含「约一个月前的交易日 / 21 根 K 线余量 / T+20 可验证 / 不是最近 N 天」四要素） |
+
+**pytest**：`uv run pytest -q` → **574 passed**（571 + 新增 3，0 回退）。
+
+**快速自测**（`/tmp/l4d_check.db` 隔离副本，测后已删）：双账户同股各一笔 open 持仓（default + v2）同价临止损 → check_stops 产出两条警报，v2 的 title/text 带「（试跑账户 v2）」、default 无标注，逐条断言 PASS；/iterate 页四要素文案渲染 PASS（GET 只读，共享库零写入）。
 
 ## 7. 评审记录
 
@@ -1118,6 +1251,99 @@
 
 —— A股用户，2026-09-15
 
+### REVIEW 批次四·L2 代码走查（2026-09-15，评审员L2D）
+
+> 对象：未提交工作区改动（基线 e17bab1 之后，批次四两段合计）：22 个修改文件 + 4 个新增（`alerts.py`、`tests/test_batch4_alerts.py`、`tests/test_batch4_catchup.py`、`tests/test_batch4_seg2.py`）。方法：全量 diff 溯源 + engine/db/scheduler/alerts/iterate/report/stats/routes 全文核读 + **账户维度横向 grep**（`sim_trades`/`sim_account` 全部消费者逐处查 account 过滤）+ **无自动切换红线独立 grep**（`default_strategy_version`/`set_default_version` 全仓写入点）+ 88 个新测试抽读 41（账户隔离现金一致性/迁移/切换 log/止损幂等/补跑三态全文）+ 共享库只读实查（确认 `data/stock.db` 尚未迁移=升级前正常态）+ 复跑 `uv run pytest -q` = **562 passed**（与自测一致，0 回退；tmp_db 隔离，共享库零写入）。只读评审，未改任何业务文件。
+
+**发现（L2D-N：严重度 + file:line + 状态）**
+
+- **L2D-1【P2·建议随批修复】今日要点两查询未随账户化/试跑收口——L2B-2 修掉的「永不兑现承诺」经账户维度复发，且试跑决策无版本标注混入正式「今日新决策」**。`routes.py:347-352` 空仓解释的开仓查询（`FROM sim_trades WHERE created_at >= ? AND strategy_version != 'mock' AND status IN ('pending_entry','open')`）**无 account 过滤**：v2 试跑当日登记 pending、同时 default 账户的 buy 被拒（组合约束/已有持仓）时，opens>0 → 页面显示「今日 N 条 buy 已登记，待下一交易日开盘价成交」——其中 default 的 buy 实际被拒，承诺不兑现（正是 L2B-2 修复并加测试锁定的场景，`routes.py:316-323` 的 today_rows 同理无版本过滤，v2 试跑决策混入 brief 的 n_today/buys 且看板 buy 单列不带版本徽章）。触发前提=试跑与被拒 buy 同日，面窄但踩用户「空头支票」红线。修法：两查询按 `account='default'` 收口（或 buys 列表带版本标注）。状态：建议随批或下批小修包（不阻塞）。
+- **L2D-2【P3·仅登记】`ensure_account` 并发懒创建的 UNIQUE 冲突未捕获**（engine.py `ensure_account`）：两线程同名同时 SELECT-none→INSERT，后者 `sqlite3.IntegrityError` 裸抛——日循环/批量路径由任务级 try/except 兜住记失败（该股决策丢交易登记），`iterate_trial` 路由直调则 500（面极窄：需同版本双提交在提交间隙竞态）。建议 `INSERT ... ON CONFLICT(name) DO NOTHING` 后重读，2 行。
+- **L2D-3【P3·仅登记】sim_account 迁移 executescript 非原子**（db.py `_migrate_sim_account_multi`）：CREATE/INSERT/DROP/RENAME 四语句逐条自动提交，DROP 与 RENAME 之间进程崩溃会留下无 sim_account 的库——下次 init_db 经 SCHEMA IF NOT EXISTS 重建空表并插 default（**旧现金丢失**）。窗口=单次迁移的毫秒级，单机单用户可接受；建议后续版本包 `BEGIN/COMMIT`（SQLite 官方 11 步法建议）。
+- **L2D-4【P3·仅登记】试跑/回填提交的反馈与防堆积小缺口**：①`routes.iterate_trial` 的 `find_running` 只查 running——首个任务在 queued 时二次提交被 `submit` 的 exclusive 挡回 None，但**返回值未检查**仍返「已提交」绿条（对照 `run_daily`/`after_close_job`/`catchup_once` 均检查了返回值；不会双跑，仅假成功反馈）；②`iterate_backfill` 用 `count_queued` 防堆积但 running 中可再提交并发跑（llm 池限流）——`run_decisions` 的 existing 集合在双任务起步窗口竞态可重复落同日记录（多标签才可达，L2C-2 家族）。
+- **L2D-5【P3·仅登记】异常信号①两版本同日触发共用 dedup_key 与冷却键**（alerts.py `run_anomaly_checks`：`dedup_key=f"anomaly:{kind}:{tday}"` 不含 version）：v1/v2 同日都命中「命中率下滑」时第二条被 INSERT OR IGNORE 吞掉（其文案丢失），且冷却按 kind 不按 version——「宁紧勿松」方向可接受，备案防漏报误判为判定失灵。
+- **L2D-6【P3·仅登记】版本统计对 sim_trades 无账户维度（人工切换后两账户同版本交易合并）**：`stats.strategy_stats`/`version_compare` 的 trades 按 `strategy_version` 关联——人工切默认到 v2 后，default 账户新产生的 v2 交易与试跑账户 v2 交易合并进同一版本行（胜率/累计盈亏混合两账户资金）。语义可辩护（按版本聚合策略表现），备案防误读；**净值曲线 equity_series/equity_curve 快照已正确锁 default**（report.py:94、alerts.record_equity_snapshot），试跑不污染真实 KPI 的验收成立。
+- **L2D-7【P3·仅登记】「同日试跑 vN→人工切默认 vN」时行级幂等把试跑记录算作已分析**：`scheduler._analyzed_today` 按当前默认版本匹配，切换后当日日循环对试跑分析过的股跳过 → default 账户当日不登记这些决策（analyses 有行、sim_trades 无登记，差一天）。风险17 的邻接变体，备案（若要堵：幂等查询排除 `source='backfill'` 之外再排除「trade_account≠default 的分析」，或接受一天差）。
+- **L2D-8【P3·仅登记】ETA 推算窗口混用 UTC 与本地时区**：`iterate._recent_daily_rate` 用 `date('now', …)`（SQLite UTC）而 created_at/其余窗口用本地 `datetime.now()`——上海时区 00:00~07:59 相差一天，仅影响 ETA 估值窗口边缘（L2B-5 时区家族，非本批回归）。
+- **L2D-9【P3·仅登记·测试力】两处断言力不足**：①`test_batch4_alerts.py` test_near_stop_records_alert_once 的「恰 1.5% 也算临近」子断言被 dedup 掩蔽（首次 1% 已发，二次无论是否达边界都只剩 1 条，未真证边界含 1.5%）；②`test_no_auto_switch_write_path` 只扫 `set_setting(DEFAULT_VERSION_KEY` 两种字面模式，raw SQL 写 settings 键不在护栏内——本评审以独立 grep 补证：**键写入点全仓确仅 analyzer.py:46（set_default_version）← routes.py:1467（/settings/default-version 人工路由）一处**，红线今日成立，护栏定位为绊线。
+- **L2D-10【移交缺口·不阻塞】L4B-10（/bottom 冷启动骨架）未兑现**：批次三收尾移交批次四 4 项中，L2-7（decide err 通道 ✓ routes.py:962-966）、L2B-4（门槛行跟随默认版本 ✓ routes.py:330+dashboard 新文案）、B1 到期 N-4（补跑+「本批不含结算复盘」文案 ✓）三项兑现；L4B-10 开发自登记「继续挂账」（§8 批次四第二段）。不在 DECISION-14~18 验收句内，不阻塞本批；**需主控确认继续挂账的排期**（resource_slot timeout 观察项同）。
+- **L2D-11【P2·提交前必须澄清·评审窗口内新出现】工作区在评审进行中出现未跟踪文件 `src/stock_monitor/strategy/v2.md`（mtime 07:40，与 v1.md 逐字节相同）**。评审起点 git status 无此文件、评审期间出现；已排除测试产物（全部策略文件写入均 monkeypatch 到 tmp_path，`generate_proposal`+approve 的产物必含「## 迭代修订」段且体积大于 v1.md，逐字节相同不可能是测试/正常提案链路产物）——判断为开发侧并发手工操作残留（或与 §8 自测记录「已删除 v2.md」的申报相抵）。**风险**：若带此文件提交，「策略版本列表/门槛表/切换下拉」会多出一个与 v1 完全相同的假版本 v2，人工切换到 v2 属无意义切换且统计表多一行空行。要求：开发在提交前删除该文件或书面说明其来历；主控 commit 前核对 `git status` 无此未跟踪文件。
+
+**两处自报偏离的判定（均认可）**
+
+- **CB-6③「统计不过滤 backfill、改标注」：合理**。过滤会造成「门槛 50 条 vs 复盘 30 条」第二套口径（B-9 复发）；标注已落地（复盘页版本行「回填 N」徽章 + 错误清单行内「回填」标 + evaluator.review_rows 透传 source）；残余仅归因切片本体无 backfill 占比展示（知悉即可）。风险13（存量 mock 回填被标 live）已自登记、影响≈0，认可。
+- **风格档位切片「移除而非正名」：合理**。原切片实为按 strategy_version 分组（v1 恒单组、名不副实），DECISION-16 底层意图是消除误导；版本维度对比由复盘页「新旧版本对比」卡承接，信息无丢失，report.py 模块头已留档。偏离已在 §7 申报，认可备案。
+
+**三专项判定**
+
+- **① 账户隔离：通过**。迁移：CHECK(id=1) 旧表→建新表拷贝改名（db.py `_migrate_sim_account_multi`），单测构造真旧库验证数据保全（cash=888888 保全、name='default'、sim_trades 补 account 列、可懒建试跑账户）；幂等（name 列存在即跳过）与旧代码兼容（旧行 id=1 保留、旧 UPDATE id=1 语义等价）核实。handle_decision 全链路账户维度完备：buy 活跃单检查/组合约束（总仓/单票/同板块）/现金核对均账户内（engine.py:135-176）、avoid 只平本账户（:179-196，CB-7③ 深坑修复有真断言单测）、`_close_position` 按 trade.account 记账（:203）。横向 grep `sim_trades` 全部消费者：report.py（锁 default ✓）、stats.py（按 version 关联=L2D-6 备案）、routes 空仓解释（漏过滤=L2D-1）、evaluator/review（不带 account 维度、按 version 合理）——**无漏网的账户污染路径**。paper 页 `?account=` 白名单校验回退 default（routes.py:761-765）；试跑入口 account 硬编码=version 且 version≠当前默认校验，**无法越权写 default 账户**。现金一致性：settle 全账户对账恒等式单测（default/v2 各 900k+100k、盈亏各归各）+ avoid 账户隔离现金分文不动单测（995k/900k 精确断言）——真断言，非冒烟。
+- **② 盘中止损幂等：通过**。`intraday_stop_exit` 只扫 `status='open'`（当日重复调用/盘中已平→查无 open 返回 None 不动钱，单测锁定 exit_price 不被覆盖+cash 不变）；settle 只扫 open/pending（`_settle_account`）→ 盘中平后当日 settle 天然跳过（单测：settle 后 exit_reason 仍 intraday_stop、cash 不动）；「盘中平后当日又跌」不构成路径（已 closed 无处可平）。触发边界：`price <= entry×(1−stop_pct)` 与 settle 的 `pnl_pct ≤ −stop_thr` 数学等价（同为 ≤，单测==边界触发）；stop_pct 缺失回退全局 stop_loss 与 settle 同口径；平仓价=触发时市价（不假设按止损价成交，自登记合理）。去重键：stop_exit 含 trade id（永久、closed 后不可再触发）、stop_near 含日期（每持仓每日 ≤1 条），临近+破位两类并存互不去重（单测）；停牌/0 价/未成交单跳过。alerts 表 INSERT OR IGNORE + 异常降级空列表（不炸 30s 轮询）；异常信号样本门槛（<3 条/周静默、快照 <6 天静默、指数日K不对齐静默）与 mock 剔除均有测试。清单原案「每日限额」未做全局计数器——D3 改页面内后由「每持仓每日 ≤1+1 条 + LIMIT 20」有界替代，备案认可。
+- **③ 无自动切换：通过**。独立全仓 grep：`default_strategy_version` 键的写入仅 `analyzer.set_default_version`（analyzer.py:46），其唯一调用方=`/settings/default-version` 人工路由（routes.py:1467，校验模板存在+幂等提示+log.info 显式留痕，有 caplog 断言测试）；定时/迭代/提案审批/回填/分析链路均无写键路径；`default_version()` 每次直读 DB（无缓存），运行中进程切换即时生效（scheduler 幂等口径 `_current_default_version` 动态跟随=风险12①兑现，读取失败回退 v1 宁多分析）；v2 成为默认后 `/iterate/trial` 提交 v2 被拒（「已是默认版本」，代码+测试双证）；护栏测试在位（覆盖面有限见 L2D-9②，已独立补证）。
+
+**其余核对通过项（正判定，摘要）**：catchup 三态边界（非交易日/未到 15:20/键缺失或昨日；旧键无 trigger 兼容渲染与判定双侧有测试）+ 稳定名经 jobs.submit 与手动/定时互斥、与 17:00 扫描由 quote 池串行（批次三机制复用正确）；行级幂等 `_analyzed_today` 版本口径（手动算/bottom 不算/昨日不算、全跳过时 settle+evaluate 仍全跑、skipped 双语义键名错开 `skipped_today` vs settle `skipped` 核实无覆盖）；门槛新口径 SQL 与 D1 文字逐字对齐（跨度=DISTINCT 日期、已跟踪=不限 buy 且 t5 非空、保留 n_tracked_buys 兼容键）、ETA 除零/数据不足 None 防护完备；归因三切片与 CB-6② 逐条对齐（miss=t5≥3% OR excess≥1.5% 双门槛、hold 双侧同报、三桶单调，阈值常量 stats.py 定义 report.py import=CB-8 同源，错误清单 footnote 同源）；`BACKFILL_NEEDS_B4=True` 与「B3/B4 同批交付」自洽（本评审通过 B4 即满足绑定条款；B4 被打回则须置 False，注释留档清晰）；周窗口周一~周日（含跨年由 timedelta 自然处理，本周 label 截到今日）——评审独立复算 `min(str,str)` 无类型问题；B-9 统一口径（n_analyses=买/观/避合计，恒等式有测试）。测试质量：88 个新测试抽读 41，账户/迁移/幂等/红队护栏断言主体为真断言（DB 行级+现金精确值+log 捕获+源码扫描）；3 个既有测试文件的适配均为语义跟随（`**kw` 形参、partial 断言、「提醒区」改名、decide {ok,msg}），非掩盖回归。约束遵守：pyproject/uv.lock 零改动=无新依赖 ✓；无真 LLM 新路径（回填/试跑入口 Key 校验前置，评审复跑 562 passed 全程零网络）✓；default 账户语义=改造前（settle 缺省扩为全账户是唯一语义扩展，单账户时代数学等价，迁移测试+批次一→四 KPI 对账单测链锁定）✓；中文注释/决策溯源风格一致 ✓。
+
+**总结论：放行（代码）；提交前置 1 项= L2D-11（v2.md 来历澄清/删除，非代码缺陷、工作区卫生问题）。** 无必须修复的代码项。建议尽快（随批或下批小修包）：**L2D-1（P2，今日要点空仓解释/今日决策按 default 账户与默认版本收口，约 2~6 行）**。仅登记：L2D-2~L2D-9。移交缺口需主控确认：L4B-10（/bottom 冷启动骨架）继续挂账的排期。三专项（账户隔离/盘中止损幂等/无自动切换）全部通过——本批「钱和账」核心改造的正确性成立，562 passed 复跑证实。
+
+本次评审操作申报：仅 `uv run pytest -q` 复跑（tmp_db 隔离、共享库零写入）与一次对共享库的只读 SELECT（weekly_compare/weekly_errors 复算）；未改任何业务文件；唯一写入=本文档 §7 本条记录。
+
+—— 评审员L2D，2026-09-15
+
+### REVIEW 批次四·L3 实测走查（2026-09-15 07:27–07:52，体验官L3D）
+
+> 对象：批次四全部未提交改动（B1 补跑 / B2 提醒+盘中止损 / B3 门槛归因回填 / B4 版本隔离账户 / B5 复盘；与 L2D 各自独立）。方法：**真起服务**（`uv run uvicorn stock_monitor.main:app --port 8304`）+ curl 真操作 + headless Chrome 真渲染截图（1440/375px，`/tmp/b4_l3/*.png`）+ 引擎级实测脚本直调 engine（注入 spot_map/假快照/注入时钟，沿用开发者自测手段）+ 复跑 `uv run pytest -q` = **562 passed**（与开发/L2D 复跑一致）。**隔离库为全新库**（`DB_PATH=/tmp/b4_l3/l3.db`，非共享库副本）——原因：共享 settings 含真实 LLM Key，副本会让「零 LLM」约束失守；全新库另有一个好处：无 Key 状态可先实测全部「拒绝路径」。零 LLM 双阶段：①无 Key 阶段（拒绝路径+日循环自然失败）；②隔离库写**黑洞地址** `http://127.0.0.1:9`（连接即拒，curl 实测 exit 7 零外呼）+ 假 Key，验证「入队 → 任务失败人话」路径。补跑触发（L3D-3）用进程内边界补丁启动器（`/tmp/b4_l3/launch_catchup.py`：`CATCHUP_AFTER=00:00` + `is_trade_date≡True`，模拟「交易日 15:20 后启动」——真实时钟 07:3x 无法自然满足且日历 09:15 才确认当日；**业务代码零改动**，补丁范围在此完整披露）。收尾：8304 已 kill、隔离库已删、v2.md 被测产物已删、共享库零写入（sha256 前后一致）。8301 旧进程（PID 9028）未动。
+
+**发现（L3D-N：逐条判定 + 验证级别；1~18 对应任务书实测清单）**
+
+- **L3D-1 日循环行三态（含补跑标记）：通过**。真实页面四态实测：键缺失 →「暂无日循环执行记录」；daily_cycle_at=昨日 →「⏳ 今日日循环未跑（上次：2026-09-14 15:20）——服务在场时每个交易日 15:20 自动执行」；trigger=scheduled →「✅ 今日日循环已跑（07:35 · 定时）：分析 0 只 · 失败 2 · 评估 0 条」；trigger=catchup →「🔁 今日 07:35 补跑（15:20 定时不在场，启动时自动补）：分析 0 只（跳过 1 · 失败 2） · 今日结算：无变化 · 评估 0 条」（真实服务渲染+截图 dash_catchup_1440.png）；非交易日态真实服务无法自然渲染（走查日为周二），注入时钟（周六 10:00）引擎级+模板直渲染 →「📅 今日非交易日（周末或节假日），无日循环…」+「今日非交易日，暂无新决策」。级别：运行时页面渲染（三态）+ 注入时钟渲染（非交易日态）。
+- **L3D-2 行级幂等：通过**。隔离库预置当日 v1 分析 1 条（600519）→ `POST /run/daily` 真实触发（该路由无 Key 门槛，零 LLM 下逐只自然失败不落库）→ `/jobs/status` **实时进度 `skipped:1`**（total 3、current_label 五粮液；base.html:206「· 跳过 N」渲染结构实证）→ 完成态 `skipped=1 / failed=2`（失败原因人话「模型未配置（缺少 API Key）」），done+skipped+failed=3 闭合；analyses 保持 1 条**无重复落库**；settle/evaluate 照常全跑（results 含 filled/closed/evaluated 键）；补跑轮再次 skipped=1 双证。级别：运行时实测（开发者自述的「分析失败但不落库」路径成立）。
+- **L3D-3 补跑触发：通过**。daily_cycle_at 改昨日 + 边界补丁启动器重启（SCHEDULER_ENABLED=true）→ 服务日志「启动补跑检查：今日日循环缺失（服务 15:20 不在场），需补跑，提交补跑任务」→「收盘日循环」任务经 jobs.submit 真实执行（/jobs/status last_run，失败 2 条人话）→ daily_cycle_at 写入 `trigger=catchup` → 看板渲染补跑行。验证目标是"触发"非"成功"，零 LLM 失败属预期。级别：运行时实测（时钟边界补丁已披露）。
+- **L3D-4 临近止损警报：通过**。造 open 持仓（600519 entry 10.0 / qty 1000 / stop_pct 0.08 → 止损价 9.2；现金按入场扣至 990,000 保持账务自洽）→ `engine.check_stops({'600519': {'price': 9.29}})`（距止损 0.98%）→ stop_near 动作 + alerts 落库（dedup `stop_near:{trade_id}:{日期}`）→ `/intraday/events` 返回 + 看板琥珀底卡（#fff8e6）「现价 9.29 距止损价 9.2 不足 1.5%…每只每日最多提醒 1 次」。级别：引擎级注入+页面渲染。
+- **L3D-5 盘中平仓：通过**。注入 9.0（穿越）→ trade 置 closed / exit_price 9.0 / exit_date 当日 / exit_reason `intraday_stop` / pnl −1000；**现金 990,000→999,000（=初始资金+已实现盈亏，/paper 对账行「初始资金 1,000,000 · 已实现盈亏 -1,000 · 现金 999,000（= 初始资金 + 已实现盈亏）」恒等式成立）**；「已止损平仓」红卡（#fff5f5）与临近琥珀卡并存，文案含「按 9 盘中即时平仓（盈亏 -1000 元，虚拟资金）；日终结算将自动跳过该持仓」；同价重跑 → 返回空、alerts 数不变（不重复平）；/paper 流水「盘中止损」标签渲染（截图 dash_alerts_1440.png 三式样同屏）。级别：引擎级+页面渲染。
+- **L3D-6 settle 幂等：通过**。盘中平后 `POST /paper/settle`（真实路由）→ 303 →「结算完成：无变化」；cash 不变、600519 单行。级别：运行时 HTTP 实测。
+- **L3D-7 异常信号+7 天冷却：通过**。造前周 3 buy 全中（t5 +6%）/本周 3 buy 全亏（t5 −4%）→ `POST /review/evaluate` → msg「已评估 0 条决策、0 条做T事件、**发现 1 条异常信号（见看板提醒区）**」+ alerts 落 1 条蓝底卡（#eef3ff）「策略 v1 buy 命中率较前一周下滑 100 个百分点（100% → 0%，样本 前 3 / 本 3 条）」+ 冷却键 `anomaly_alert_at={"hit_drop":"2026-09-15"}`；**二次 evaluate → msg 无信号后缀、alerts 仍 1 条**（冷却生效，不重复提醒）。级别：运行时 HTTP 实测（真实用户路径触发）。
+- **L3D-8 门槛双路径+ETA 双态：通过**。引擎级 `threshold_status`：v1 {ok:false, 11/50, 跨度 3/20, tracked_eta 11, span_eta 17, faster=tracked}；**v2 {ok:true, 50/50 其中 buy 0}——新口径 0-buy 达标关键验收成立**（50 条全 hold/avoid 即达标，旧口径不可达问题确认已修）。页面双态实测：路径②更快「还差 39 条，预计 11 个交易日」（数值 ETA）；旧决策整体外移 14 天外（近期无产出节奏）→「走跨度路径更快：还差 17 个交易日」；切片进度区双态：「还差 10 条（最少的是「大盘涨跌日·大盘收涨日」组），预计 1 个交易日」↔「预计 **—** 个交易日」；门槛规则一句话可复读（迭代页顶部）。级别：引擎级+页面渲染（两态各取真实 HTML）。
+- **L3D-9 归因切片（0-buy 产出）：通过（关键验收）**。v1/v2 造数后 /review「新旧版本对比（试跑验收）」卡与 `version_compare()` 模块输出**逐数一致**：v1 错杀率 100.0%(n=1) / 踏空率 50.0%(n=2) / 三桶 —(n=0)/4.1%(n=2)/−0.22%(n=9)；v2 错杀率 60.0%(n=20) / 踏空率 50.0%(n=30) / 拖延亏损侧 50.0% / 三桶 0.88(n=16)/0.76(n=17)/0.76(n=17)；**v2 全程 0 buy：错杀率/踏空率/置信度三桶全部产出，buy 行「- (n=0)」不炸**——"0-buy 数据下能产出"验收通过。级别：引擎级+页面渲染交叉核对。
+- **L3D-10 回填入口：通过**。入口文案「预估 30 次调用，约 0.3~0.6 元（估算）」（3 自选×10 天；bfEst 联动/bfConfirm 弹窗在位）；无 Key 提交拒绝「未配置 LLM API Key，请到「设置」页填写后再回填（回填要花真钱）」；天数护栏 days=99 →「回填天数须在 1~20 之间（成本护栏）」；黑洞 Key 下真实入队 → 任务体跑完「新增决策 0 条（跳过已有 0 · 失败 30）」逐日人话失败（「2026-08-03 决策失败（模型或行情异常）」）、零落库，msg 边界披露「只补决策与 T+5 跟踪，不进模拟盘、不改默认版本」；`source='backfill'` 标注零 LLM 下无运行时产物可验——由单测锁定（test_batch4_seg2.py:234 断言全部记录 source='backfill'）。级别：运行时入队+失败人话实测；标注=单测（如实登记）。
+- **L3D-11 paper 账户切换（B4 最重项①）：通过**。`ensure_account('v2')` 懒创建初始资金 1,000,000（与 default 同起点）；/paper 双按钮「正式账户 / 试跑账户 v2」+「账户间资金与持仓互相独立（并行对赌，互不干扰）」；default KPI（权益 999,000/盈亏 −1,000）与 v2 KPI（权益 1,006,985/盈亏 +6,985）各归各，**default 页无 v2 持仓泄漏**；`?account=hammer` 白名单回退正式账户（KPI 标签「正式账户 · 总权益」精确断言，三态核对）。级别：运行时页面渲染。
+- **L3D-12 试跑入口（B4 最重项②）：通过**。approved 提案卡渲染「用 v2 试跑（自选股 × 隔离账户）」按钮+confirm 隔离语义弹窗；无 Key 拒绝路径实测；黑洞 Key 下 `POST /iterate/trial v2` → 入队 msg 含预估「0.03~0.06 元」+「分析与模拟交易全部走隔离账户 v2，不影响 default 账户」→ 任务「**试跑分析（v2）**完成：成功 0 · 失败 3」人话失败；**v2 账户零污染**（sim_trades 仍 default=1/v2=1、无新增 v2 analyses）——account=vN 传递由任务标签+零污染侧证+单测断言族（`handle_decision(account='v2')` 同股双账户/只平本账户/约束独立）锁定。级别：运行时入队实测+单测。
+- **L3D-13 账户隔离引擎级实测（B4 最重项③）：通过**。同股 000858 双账户并存（default open 1000 股 + v2 open 100 股）→ `handle_decision(avoid, account='v2')` → **仅 v2 平仓**（llm_avoid @69.85 真实最新K、pnl +85）；default 持仓完好、现金 929,000 **分文未动**；account_summary 互不含（default 权益 998,850 含自家市值 69,850；v2 权益 1,006,985）——批次三 L2 发现的「avoid 平仓不看版本」深坑在真实引擎调用下确认已闭合。级别：引擎级实测（脚本与输出 /tmp/b4_l3/t_b4_isolation.py 留档）。
+- **L3D-14 人工切换入口+v2 默认后试跑被拒：通过**。`POST /settings/default-version v2` → 绿条「默认策略版本已切换：v1 → v2（人工操作，已记入服务日志；系统不会自动切换/切回…）」+ 服务日志 `默认策略版本已人工切换 → v2（设置页人工操作；系统不会自动切换默认版本）`；settings 徽章 v2、iterate 门槛表 v2 行「默认」徽章+50/50 达标；**v2 成为默认后 /iterate/trial v2 被拒「v2 已是默认版本，走正常分析链路即可，无需试跑」**；未知版本 v9 拒绝「策略模板不存在」；切回 v1 二次留痕（服务日志共 2 条切换记录）。看板门槛行盘前时段不渲染（L4B-1 既定设计），15:30 注入视角 threshold.version 跟随默认版本（L2B-4 联动证实）。级别：运行时 HTTP+服务日志实测。
+- **L3D-15 自动切换红线：通过**。独立全仓 grep `default_strategy_version|set_default_version`：写入仅 analyzer.py:41 定义 + routes.py:1467 唯一调用（scheduler/iterate/backfill/提案审批/分析链路零写入），与单测 `test_no_auto_switch_write_path` 源码扫描互证；模板扫描无任何「一键启用/设为默认」自动语义按钮（迭代「通过」按钮文案明示「不改默认版本」；settings 切换带 confirm+红线说明文字）。级别：grep+页面结构核对+单测。
+- **L3D-16 复盘页（B5）：通过**。「策略版本对比」表头 B-9 口径「决策数（=买/观/避合计）」与同行买/观/避合计恒等（v1 11=8/2/1 ✓）+回填徽章；「新旧版本对比（试跑验收）」并排卡 v1/v2 全指标+「提案 #1（v1 → v2）每条修订的统计依据」锚点链接（/iterate#proposal-1，跳转目标卡在迭代页实测存在）；「本周 vs 上周」行（本周 2026-09-14~09-15：5 决策 2/2/1 vs 上周 53）；「本周错误决策清单」**三类各出一条**（错杀回避/踏空观望/亏损买入）+backfill 徽章、按严重度 9>8>7>6 倒序、mock 种子不入清单、判定口径脚注「与迭代页切片同一组数字」。级别：造数+页面渲染（截图 review_1440.png）。
+- **L3D-17 全站回归+375px：通过**。10 路由（/ /scan /bottom /paper /review /analyses /iterate /settings /jobs/status /intraday/events）全 200；5 页无模板崩坏标记（0 处 Internal Server Error/Traceback/jinja2 异常）；375px 真渲染截图 iterate_375.png / review_375.png 无布局崩坏（卡片堆叠+表格横向滚动兜底）；桌面截图 review_1440.png / paper_v2_1440.png / dash_alerts_1440.png / dash_catchup_1440.png 布局正常。级别：运行时实测+真渲染截图。
+- **L3D-18 DB 终态：通过**。共享库 sha256 走查前后**逐字节一致**（f4d4397c…）；watchlist=8、cash=1,000,000、bottom_watchlist=637、settings=4 键原样；alerts/equity_curve 未在共享库创建（=升级前正常态，正式服务下次启动 init_db 自动建表）；隔离库 /tmp/b4_l3/l3.db 已删除（截图/日志/脚本留 /tmp/b4_l3/ 作证据）；strategy/v2.md 被测产物已删（恢复原 5 模板）；8304 已 kill（端口释放）、8301 旧进程未动；git 工作区与走查前一致。级别：只读对账。
+
+**新发现（均不阻塞）**
+
+- **L3D-N1【P3·登记】`stop_price_of` 对异常 stop_pct 无上界防御**：走查首轮误把种子 stop_pct 造为 8.0（百分比而非小数），止损价算出 **−70**（10×(1−8)），且 check_stops 临近分支 `price/stop−1 ≤ 1.5%` 在负止损价下**恒真**（任何价格都报「临近」）。真实链路不可达：stop_pct 仅由 `_settle_account` 成交时写入且 clamp 在 [0.04, 0.15]，回填/试跑不进 sim_trades、旧行 NULL 回退 0.08——仅直接改库可触发。建议（随批或下批一行）：`stop_price_of` 对 stop≤0 或 pct 越界返回 None（check_stops 已有 not stop 跳过分支，接得上）。修正种子后全链路复测通过（L3D-4/5 即修正后数据）。
+- **L3D-N2【P3·登记】看板日循环行仅补跑分支渲染「跳过 N」**：dashboard.html manual/scheduled 分支不含 skipped（补跑分支含）——手动「跑一轮」场景的跳过数需看任务进度条（/jobs/status skipped 字段实测实时可见）与 job_runs。语义无缺失（字段全链路在），纯展示口径，登记备后续统一。
+- **L3D-N3【澄清→关闭 L2D-11】**：L2D-11 报告的「评审窗口内出现 mtime 07:40、与 v1.md 逐字节相同的 strategy/v2.md」系**本体验官走查的测试产物**——07:40 前后为验证「试跑入口需 v2 模板存在」执行 `cp v1.md v2.md`（L3D-12/14 前置），收尾 07:48 已删除并核实 strategy/ 恢复原 5 文件（本条目 L3D-18 已申报）。非开发侧残留，与开发 §6「已删除 v2.md」申报不矛盾；L2D-11 可关闭（主控 commit 前照常核对 git status，当前工作区无该文件）。走查与 L2D 并行共用工作区产生的交叉观察，特此对齐。
+
+**总结论：放行。** 18/18 实测通过（B1 触发与幂等 / B2 止损全链路+幂等+冷却 / B3 门槛新口径 0-buy 达标+归因 0-buy 产出+回填预估与拒绝与入队失败人话 / B4 账户隔离三重证据 / B5 复盘对比与错误清单 / 回归与 DB 终态），无必须修复项；L3D-N1/N2 两条 P3 登记随批或下批顺手处理均可。批次四「钱和账」核心改造（版本隔离账户+盘中止损）在引擎级真实调用下数字精确、幂等成立、红线无越权路径。
+
+本次走查操作申报：全部写入仅发生在隔离库 /tmp/b4_l3/l3.db 与 /tmp/b4_l3/（已按上文清理）；共享库唯一触达=收尾只读 SELECT+sha256 对账（零写入）；唯一业务区写入=本文档 §7 本条记录；strategy/v2.md 为被测产物已删除恢复原状。
+
+—— 体验官L3D，2026-09-15
+
+### REVIEW 批次四·L4 红队挑战（2026-09-15，A股用户）
+
+> 立场：25 年股龄老股民，行使"我会不会用"否决权，逐条挑战 DECISION-14~18 交付物。方法：只读——通读批次四全量工作区改动（e17bab1 之后，25 文件 +2005/−219）+ 抽读 dashboard.html（提醒区/补跑行/门槛行）、iterate.html（门槛/回填/试跑）、review.html（版本对比/错误清单）、paper.html（账户切换）、settings.html（版本切换）+ 核读 alerts.py、paper/engine.py（check_stops/intraday_stop_exit 文案与去重键）、scheduler.py（catchup 三态）、iterate.py（threshold_status/ETA）、backfill.py（run_decisions 窗口）、web/routes.py（试跑/回填/切换路由）+ 复用 L2D/L3D 已留实测证据不重复造数 + 对照 §4.4 我的历史条件（S2-1/N-4/S3-3/B-12/"补的作业不能混进实盘记录"/策略换不换我拍板）逐条核销。未改任何业务文件、未起服务、未碰 DB；唯一写入=本文档 §7 本条记录。
+
+- **L4D-1 补跑（错过 15:20 晚上开机自动补）：通过（有用），登记 1 条**。分得清：🔁 补跑行带时间+原因+结果（"🔁 今日 19:40 补跑（15:20 定时不在场，启动时自动补）：分析 6 只（跳过 2 · 失败 0）· 今日结算… · 评估 5 条"，dashboard.html:45-47），与 ✅ 已跑（HH:MM · 定时）一眼区分，"补了什么"五个数全在。"跳过 2"我能懂个八九不离十（今天已分析过的不再重复跑、不重复花我的钱）——但页面没有一个字的解释，全靠猜。**登记（不阻塞）**：跳过旁补一句 title（"当日已分析过，自动跳过不重复花钱"），顺带把 L3D-N2（manual/scheduled 分支不显示跳过数）一并统一。
+- **L4D-2 盘中止损即时平仓（D6 我的拍板落地）：有条件通过，条件 1 条**。三个必答全有答案：①是不是动了真持仓——正文两处钉死"模拟盘…虚拟资金"（engine.py:416-417"模拟盘已按 X 盘中即时平仓（盈亏 −1000 元，虚拟资金）；日终结算将自动跳过该持仓"），流水平仓原因"盘中止损"单独成标（paper.html:80）；②平仓价与盈亏——现价/止损价/成交价/盈亏数字齐全，按触发时真实可成交价不虚增（跳空按市价，我喜欢这个老实劲）；③与日终结算混淆——"日终结算将自动跳过该持仓"一句话划清。**条件（一行，随批或微修包）**：警报不带账户名——check_stops 缺省盯全部账户（engine.py:385/392），v2 试跑持仓止损后警报与正式账户同标题同构文案，同一股双账户并存时我分不清平的是谁的仓，会误读成正式账户被动了；kind=stop_near/stop_exit 在非 default 账户时 title/text 加「（试跑账户 vN）」。
+- **L4D-3 临近止损 1.5%：通过（有用）**。我不用理解 1.5% 为什么不是 1% 或 3%——警报直接给两个真实价格（"现价 9.29 距止损价 9.2 不足 1.5%"），一对比就是"快到止损了"，百分比只是配菜。轰炸担忧核实：每持仓每日 ≤1 条（dedup_key 含日期，engine.py:424）+ 异常信号 7 天冷却 + 展示 LIMIT 20，我的误报刷屏零容忍底线守住了；次日仍在带内会再提醒一次——真要破位的票我需要这个持续性，不算骚扰。备注（不阻塞）：1.5% 是引擎常量（STOP_NEAR_RATIO，engine.py:33）写死，日后嫌吵/嫌晚要改代码，登记可配置化。
+- **L4D-4 门槛新口径（B-12 黑箱终结）：通过（有用），无保留**。一句话我能复述："跨度 ≥20 个交易日，或已跟踪满 T+5 的决策 ≥50 条，买/观/避都算，满足其一"（iterate.html:8-9）；哪条先到不靠我口算——进度列直接说"走跟踪路径更快：还差 39 条，预计 11 个交易日"/"走跨度路径更快：还差 17 个交易日"，看板门槛行还有"较快路径还差约 X 个交易日"；数据不足显示"—"不拍脑袋（近两周无产出提示"保持日循环在场即自动积累"）。2.4 年死路废除、ETA 摆在页面上——我第一次能回答"什么时候能迭代"。
+- **L4D-5 归因三切片：通过（有用）**。错杀/踏空就是我柜台骂了 25 年的词（割在地板上/看着它涨），系统头一回用我的语言给我归因。数字出来我知道系统错在哪：错杀率带涨幅门槛（t5≥+3% 或超额≥+1.5%）——"回避后只涨 0.1%"不算错杀，这刀加得对，不然全是冤案；踏空率报 t5≥+5% 同时强制附"拖延亏损侧"（t5≤−5%），防把观望一刀切判死刑；置信度三桶单调=它自己打分的准头。样本不足时"还差 N 条、预计 X 个交易日"（迭代页样本进度卡）——B-12 的病根"无引导"一直修到了切片层。小刺（不阻塞）："置信度"是系统词，三桶平均 T+5 要读两遍，读得懂。
+- **L4D-6 回填按钮：有条件通过，条件 1 条**。敢点：预估随天数联动（iterate.html:156-164）+ confirm 写明"只落决策与 T+5 跟踪，不进模拟盘" + 未配 Key 拒绝（"回填要花真钱"）+ 天数 1~20 护栏，几毛钱的事两次确认后我敢点。分得清：source='backfill' 全链标注——复盘版本行"回填 N"徽章（review.html:28）+ 错误清单行内"回填"标（review.html:126），"门槛计入、模拟盘不涉及"写在 title 里，"补的作业不能混进实盘记录"的兄弟条款兑现。**条件（一句话文案，随批）**：回填窗口没讲清——实测决策窗口= `all_dates[-(days+21):-21]`（backfill.py:211），回填的是**约一个月前**的 N 个交易日（留 21 根K保 T+20 可评估），不是最近 N 天；页面"用过去 N 个交易日的历史行情"（iterate.html:52）我读了必以为是最近 N 天，点了"回填 10 天"以为补上上周、复盘对不上日子会懵（风险 18 开发自登记"可后续加一句"，我要求升格为随批条件：写明补的是哪段日子+为什么留 T+20 余量）。
+- **L4D-7 版本隔离账户+试跑（D5 拍板落地）：通过（有用）**。区分：paper 页账户按钮组"正式账户/试跑账户 v2"+ KPI 标签带账户名 + "账户间资金与持仓互相独立（并行对赌，互不干扰）"（paper.html:14-25）；看板 KPI 恒为正式账户（routes.py:496 缺省 default；净值曲线/快照锁 default），试跑污染不了真实 KPI——我最担心的"对比数据不干净"（CB-7③ 深坑），L3D-13 引擎级实测（同股双账户、avoid 只平本账户、现金分文未动）确认闭合。看错 KPI 风险低：标签带账户名 + `?account=` 白名单校验回退 default（L3D-11）。**v2 战绩专门去哪看——三处且入口有指路**：①复盘页"新旧版本对比（试跑验收）"并排卡（全决策指标，v2 头几天 buy=0 也有数字，不重演 B-8 全"-"）；②`/paper?account=v2` 试跑账户盈亏；③/analyses 试跑决策可见（微修包护栏单测锁定看板主列表不混入）；试跑提交 msg 末尾就写着"积累 T+5 后到「复盘」页看新旧版本对比"（routes.py:1013）。备注（知悉）：L2D-6 同版本跨账户交易合并统计属版本聚合语义，不影响我读数。
+- **L4D-8 默认版本切换（策略换不换我拍板——红线兑现）：通过，无保留**。入口在设置页独立卡，下拉+按钮+confirm 三步（"切换即刻生效…不会自动切回"），不在看板/迭代页顺手可及处，误触风险低。切换后我不用做任何事：日循环/单股分析缺省读 default_version()，scheduler 幂等口径动态跟随——15:20 自动按 v2 跑我的自选，"我拍板、系统执行"正是我要的分工。留痕：服务日志显式一条（L3D-14 实测捕获）+ 绿条原文。无自动切换：L2D 三专项③与 L3D-15 独立双证——全仓唯一写键路径=设置页人工路由，试跑/提案审批/回填/定时全无写键；v2 已是默认再提交试跑被拒。红线有代码级保障，不只是文案承诺。
+- **L4D-9 复盘页（周末研究入口）：通过（有用）**。本周错误决策清单就是我 N-5 的原话形态："类型（错杀回避/踏空观望/亏损买入）+ T+5 实际涨幅 + 超额 + 详情链接，按幅度倒序"（review.html:116-134）——周末打开复盘页滚一屏就是这张表，每行能点回当时决策详情验证"系统是不是真说错了"。判定口径脚注与迭代切片同一组数字（CB-8），没再犯 B-9 两套数的老病。本周 vs 上周（周一~周日）给"变准没"第一层答案。小刺（不阻塞）：亏损买入=T+5<0，−0.3% 也算错、与深亏混一档，好在倒序把最差的顶在前面。
+- **L4D-10 五个老痛点终查（用我的场景打分）**：**S1-4/S3-4（系统失忆）9/10**——三态+补跑行每天一眼可判，"今天跑没跑"从翻库变看一行字；扣 1 分：日历确认失败日的静默丢日残余（风险9）与历史 19 天断档不回补（既定边界不重罚）。**S2-1（盘中零提醒）6.5/10**——页面内三式样+去重+冷却做到位，D6 让"我不在看时虚拟盘也会自己止损"（钱的那半边最坏后果已兜住）；但做T触发这类时效建议"人不在场=马后炮"的原病没解，这是 D3 拍板（仅页面内）的已知代价（风险7 如实登记）——哪天我因为没开页面错过一波真做T机会，这条我会翻成否决项催外部通道上线。**S3-3（越用越准空头支票）8.5/10**——门槛 09-19 前后可达+ETA 可见、0-buy 出切片出提案（L3D-9 关键验收）、生成→审核→试跑→对比→人工切换全链路页面内走通、对比用全决策指标不重演 B-8；扣分：v2 样本积累依赖服务在场+T+5 周期，第一次自证"变准"还要数周（结构性，非缺陷）。**S3-7（空仓无解释）9/10**——解释在位，且微修包把"试跑账户 pending 冒充正式承诺"的复发路径封了（L2D-1 两分支实测）。**N-4（人肉调度器）9/10**——错过 15:20 晚上开机自动补、settle/evaluate 不用我记、批量后评估有兜底；扣 1 分：日历故障日不重试补跑（风险9，"是否挂 interval 重查"挂产品拍板）。
+
+**总结论：放行，无否决项。2 条有条件通过（均一行级，随批或下批微修包兑现，不阻塞提交）**：① **L4D-2** 止损警报（临近/已平仓）在非 default 账户时 title/text 加「（试跑账户 vN）」——"平的是谁的仓都要猜"的警报我不用，且该缺口是本批自造组合（D5 账户×D6 警报同批落地才出现）；② **L4D-6** 回填卡一句话写明窗口（回填的是约一个月前的 N 个交易日、为何留 T+20 余量），防"以为补的是最近几天"。3 条登记不阻塞：跳过 tooltip+manual/scheduled 分支跳过数统一（L3D-N2 同条）、1.5% 常量可配置化、亏损买入阈值含微亏。批次四是五批里第一次让我觉得"这套东西是给我用的"：补跑不用我记、警报说人话不刷屏、门槛什么时候够摆在页面上、错杀踏空用我的词、试跑和正式账分账对赌、切不切版本只有我能按。风险7（页面内通道的天然边界）记录在案：D6 兜住了钱的那半边，做T那半边等哪天老板点头开飞书，随时可加。
+
+—— A股用户，2026-09-15
+
 ## 8. 遗留问题与风险
 
 - 2026-09-14 19:20 主控：走查端口约定——体验官A 用 8301、体验官B 用 8302（避免冲突）；走查禁止真 LLM 调用（页面 mock 按钮除外，`--mock` 回填零 token）；两服务共用同一 SQLite，写操作仅限页面手动按钮（任务书允许用来制造体验数据）。
@@ -1188,3 +1414,32 @@
 - **门禁结论**：L1（pytest 474 passed，批次二基线 426 无回退）+ L2C（修复后放行 → L2C-1 同股登记三处缺口修复，复验探针级翻转 6/6 关闭）+ L3C（15 条全达标）+ L4C（放行无否决，2 条有条件通过的条件已兑现：批量边界一句话/排队防堆积）→ **批次三交付**。
 - 六缺口终判：#1/#2/#3 同股登记全入口（探针实证翻转）、#4 精选稳定名、#5 日循环占双池、#6 定时走 submit——全部关闭。
 - 挂账移交批次四：B1 到期验收（N-4 批量后结算复盘兜底）、/bottom 冷启动骨架（L4B-10）、iterate.decide 绿条（L2-7）、门槛行硬编码 v1（L2B-4 随 B3）、resource_slot acquire 无 timeout（观察项）、月度成本累计（N-2 后半句，未立项）。
+
+### 批次四第一段实现中发现的边界与新风险（2026-09-15 06:30，开发，供 L2~L4 核对）
+
+- **风险9（P2）补跑判定的静默丢日残余面**：补跑判定在启动时刻执行一次。若服务在 15:20 后启动且当日交易日历确认失败（行情源故障致 is_trade_date=False），补跑静默跳过且当日不再重试——与 CB-4⑤"日历故障日静默丢日"同类。缓解：A1 今日要点区仍会显示「今日日循环未跑」，人工可点「跑一轮」兜底；是否需要"日历恢复后重试补跑"（如挂 interval 重查）待产品拍板，本批未做（最小实现）。
+- **风险10（P2）D6 盘中平仓的滑点假设**：check_stops 按 batch_spot 现价判定与平仓，判定到平仓同价（无滑点模拟）；停牌/0 价跳过、盯价间隔=refresh_minutes（默认 5 分钟）——interval 间隙内穿越后反弹的场景，按下一轮现价平仓可能优于/劣于止损价。模拟盘简化假设口径（与"平仓价取最新可得价"既有规则一致），复盘统计 exit_reason='intraday_stop' 新枚举不影响既有四类归组。
+- **风险11（P3）异常信号②依赖快照连续性**：equity_curve 只由日循环尾部写入，某交易日服务全程不在场且补跑未触发（风险9 场景）则该日无快照 → 连续跑输窗口对不齐自动静默（不误报，但可能漏报）；B1 补跑在场时可补齐快照（补跑路径同样调用 record_equity_snapshot）。
+- **风险12（P3）段2 联动点登记**：①行级幂等 `_DEFAULT_VERSION="v1"`——段2（B4）把 analyze 默认版本改为读 settings 键 default_strategy_version 时需联动（scheduler.py 有注释标记）；②本次 `report()` 加 skipped 参数、`run_daily_cycle` 改 partial 触发方式，段2 若复用日循环入口请沿用 partial 形态。
+- **提醒区展示容量**：alerts 表查询上限 20 条/日、无已读/消除交互（D3 仅页面内的最小实现）；盘中警报风暴（多持仓同时临止损）每持仓每日 ≤1 条 + 异常信号 7 天冷却，刷屏风险已按用户红线压制；若评审认为需要「全部已读」按钮属一行改动，待反馈。
+- **pollTEvents 指纹含 alerts 后轮询语义不变**：30 秒间隔、指纹比对无变化不动 DOM、whenIdle 填表保护沿用；alerts 表异常时 today_alerts() 降级空列表，/intraday/events 不会 500。
+- **自测零共享库写入确认**：全程 DB_PATH 隔离副本 + check_stops/catchup 用注入参数（spot_map/now_dt）不触网；唯一共享库触达是只读 cp 复制；8301 旧进程（PID 9028）未动；8304 已全部 kill，隔离副本已删除。
+
+### 批次四第二段实现中发现的边界与新风险（2026-09-15 08:00，开发，供 L2~L4 核对）
+
+- **风险13（P2）回填标注的存量盲区**：source 列迁移时旧数据一律默认 'live'——历史上 `backfill --mock` 产的 mock 行实际是回填，迁移后标成 live（它们 strategy_version='mock' 本就被版本过滤挡在门槛/统计外，实际影响≈0，但「含测试数据」视图里来源标注不准）；本次开发的 8304 隔离库不涉此事，正式库首次部署本批代码后如需精确回溯，可按 created_at 形态（`D 15:15:00` 整点特征）人工订正，未立项。
+- **风险14（P2）回填与实盘分析的口径交叉**：回填记录计入门槛（跨度+已跟踪数，这正是回填的目的）且计入归因切片与复盘统计（带标注可见）；若评审认为「统计默认应排除 backfill」（CB-6③ 原建议），会造成「门槛 50 条 vs 复盘只显示 30 条」的第二套口径（B-9 复发）——开发选择「标注可见、口径统一」而非「默认过滤」，依据：门槛匹配不受影响（版本串精确匹配）+ 用户方向f只要求"分得清"。如评审维持 CB-6③ 原案，属一行 WHERE 改动。
+- **风险15（P2）试跑账户的 T+5 前提是服务在场**：vN 试跑账户与 default 同用 decision_outcomes 跟踪（评估由日循环/手动触发）——服务长期不在场则试跑样本 T+5 永远填不出来（B1 补跑缓解今日、历史断档不回补是 CB-4⑤ 既定边界）；对赌"并行积累样本"的节奏因此依赖 B1 到位，属已知依赖非新缺陷。
+- **风险16（P3）多账户的资源占用翻倍**：settle/check_stops 缺省处理全部账户——vN 账户的成交/盯价会按账户数放大 `_latest_bar`（K 线拉取）与告警量；当前 1+1 账户规模无感，若未来多版本并行试跑（v2~v5）建议给 check_stops 的 batch_spot 按账户合并去重（现已按 symbol 去重合并快照，仅结算逐只拉K仍在）。
+- **风险17（P3）默认版本切换对当日幂等口径的边界**：行级幂等按「当日同版本」判断——若用户当日盘中把默认版本 v1 切到 v2，日循环会对同股再跑一次 v2（v1 的当日记录不再挡 v2）。语义上可辩护（版本不同=分析不同），但意味着切换动作当日可能产生同股双版本记录（各归各版本统计，不算重复落库）；是否需要「切换后当日冻结」待产品拍板。
+- **风险18（P3）回填按钮的天数窗口语义**：可回填窗口=「最近 days+21 根K线之前」的 days 个交易日（backfill_snapshot 需 26 根历史K + T+20 余量 21 根）——即回填的是"约一个月前"的历史而非最近 days 天；这是既有 CLI 回填的防前视设计，页面文案已写「过去 N 个交易日的历史行情」，用户若误以为能回填昨天会困惑，可后续加一句窗口说明。
+- **风险19（P3）版本对比卡的样本错位提示**：v2 试跑与 v1 的样本窗口天然不同期（v1 样本跨月、v2 集中在试跑后）——并排数字不构成严格同期对照（无 A/B 随机化）；卡片读法说明已写「并行积累同样的 T+5 样本后逐行对比」，更强口径（同窗口过滤）待产品需要再做。
+- **挂账核销**：L2-7（iterate.decide 绿条）✓ 本批关闭；L2B-4（门槛行硬编码 v1+标签口径）✓ 本批关闭；批次四段1 移交的「风险12① scheduler 联动」✓ 兑现。/bottom 冷启动骨架（L4B-10）与 resource_slot timeout（观察项）继续挂账。
+- **自测零共享库写入确认**：全程 DB_PATH 隔离新库（data/stock-8304.db，测后已删）+ mock analyze/行情直驱引擎（零 LLM、试跑与回填路由被 Key 校验拦截验证入口）；8301/8304 旧进程未动、8304 新进程已 kill（端口释放）；共享 data/stock.db sha256 前后一致（f4d4397c…）；自测中被审核提案写入的 strategy/v2.md 已删除（strategy/ 目录恢复原 5 文件）；工作区未 commit。
+
+### 批次四收尾（2026-09-15 12:00，主控）
+
+- **门禁结论**：L1（pytest 574 passed，批次三基线 474 无回退）+ L2D（放行：三条专项——账户隔离/盘中止损幂等/无自动切换红线——全部通过；L2D-1 今日要点账户收口已在微修包关闭；L2D-11 神秘 v2.md 经 L3D-N3 澄清为体验官测试产物已删除）+ L3D（18/18 达标）+ L4D（放行无否决，2 条一行条件已兑现：止损警报试跑账户标注/回填窗口说明）→ **批次四交付**。
+- 主控复核：L4D-2 账户标注 diff（dedup_key 不变双账户各自去重）、回填窗口文案四要素在位、574 复跑一致。
+- 挂账核销：L4B-10（/bottom 冷启动 0.9s 兑现）、L2-7、L2B-4、N-4/B1 到期、B-9 全部关闭。
+- 遗留移交 Phase 2/后续：L4D-2 登记项（1.5% 常量可配置化、跳过 tooltip、亏损买入微亏阈值）、风险9（日历故障日补跑静默跳过待拍板）、月度成本累计（未立项）、S2-1 外部推送通道（D3 拍板代价，老板改主意随时可加飞书——链路已探明）。

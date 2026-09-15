@@ -7,8 +7,16 @@
 4. 最大回撤 ≤ 15%
 四项全过 = 跑对；未达标项按维度切片归因。
 
+归因切片（DECISION-16 扩展）：buy 系切片（大盘环境/板块顺逆势/置信度校准/建议仓位
+相关性）+ 全决策三切片（avoid 错杀率 / hold 踏空率 / 置信度-收益单调性，落地定义
+CB-6②：错杀=t5≥+3% 或超额≥+1.5%、踏空=t5≥+5% 且同时报 t5≤−5% 亏损侧、置信度三桶
+单调；阈值常量与 B5 错误清单同一组——review.stats，CB-8）。
+原「风格档位」切片移除（正名决策）：analyses 表无风格字段，该切片实为按
+strategy_version 分组（v1 恒单组、名不副实），版本维度对比已由复盘页「策略版本对比」
+承担，故删除而非改名（DECISION-16）。
+
 净值重建：equity(d) = 初始资金 + Σ已平仓 pnl(≤d) + Σ持仓浮动盈亏(@d 收盘)，
-与引擎成交/平仓模型一致，是忠实重建。
+与引擎成交/平仓模型一致，是忠实重建；只重建正式账户（default，DECISION-17 账户隔离）。
 
 用法: uv run python -m stock_monitor.report [--out docs/review-report.html]
 """
@@ -22,7 +30,13 @@ import pandas as pd
 from . import cache
 from .datasource import kline, stock
 from .db import get_db, loads
-from .review.stats import strategy_stats
+from .review.stats import (
+    HOLD_LOSS_T5,
+    MISS_EXCESS,
+    MISS_T5,
+    JUMP_T5,
+    strategy_stats,
+)
 
 log = logging.getLogger(__name__)
 
@@ -67,12 +81,17 @@ def _close_asof(closes: dict[str, float], dates: list[str], d: str) -> float | N
 
 
 def equity_series() -> dict:
-    """重建模拟盘逐日净值并对比沪深300。返回 {dates, equity, csi_pct, ret, csi_ret, max_dd, range}。"""
+    """重建模拟盘逐日净值并对比沪深300。返回 {dates, equity, csi_pct, ret, csi_ret, max_dd, range}。
+
+    只重建正式账户（account='default'，DECISION-17）：试跑账户与正式账户资金独立，
+    混入会污染净值曲线与「连续跑输」判定。
+    """
     with get_db() as db:
-        initial = db.execute("SELECT initial_capital FROM sim_account WHERE id = 1").fetchone()[0]
+        acc = db.execute("SELECT initial_capital FROM sim_account WHERE name = 'default'").fetchone()
+        initial = acc["initial_capital"] if acc else 0
         trades = [dict(r) for r in db.execute(
             """SELECT symbol, quantity, entry_price, entry_date, exit_date, pnl, status
-               FROM sim_trades WHERE entry_date IS NOT NULL""").fetchall()]
+               FROM sim_trades WHERE account = 'default' AND entry_date IS NOT NULL""").fetchall()]
     if not trades:
         return {"dates": [], "equity": [], "max_dd": None, "range": None}
 
@@ -128,14 +147,16 @@ def _index_daily_pct() -> dict[str, float]:
 
 
 def attribution_slices(version: str | None = None) -> list[dict]:
-    """偏差归因切片：大盘环境 / 板块顺逆势 / 置信度 / 风格档位 / 建议仓位相关性。
+    """偏差归因切片：buy 系四切片 + 全决策三切片（DECISION-16，定义见模块 docstring）。
 
     version 指定时只统计该策略版本（迭代提案用），否则全量（复盘报告用）。
+    切片顺序：大盘环境 / 板块顺逆势 / 置信度校准 / 建议仓位相关性（buy）→
+    avoid 错杀率 / hold 踏空率 / 置信度-收益单调性（全决策，0-buy 也能出数字）。
     """
     q = """SELECT a.symbol, a.decision, a.confidence, a.strategy_version, a.suggested_position,
                   a.snapshot, a.created_at, o.t5_pct, o.excess_t5_pct
            FROM analyses a JOIN decision_outcomes o ON o.analysis_id = a.id
-           WHERE a.decision = 'buy' AND o.t5_pct IS NOT NULL"""
+           WHERE o.t5_pct IS NOT NULL"""
     params: tuple = ()
     if version:
         q += " AND a.strategy_version = ?"
@@ -143,52 +164,55 @@ def attribution_slices(version: str | None = None) -> list[dict]:
     with get_db() as db:
         rows = db.execute(q, params).fetchall()
     idx_pct = _index_daily_pct()
-    buys = []
+    tracked = []
     for r in rows:
         snap = loads(r["snapshot"]) or {}
         board = ((snap.get("stock") or {}).get("board_today") or {}).get("pct_change")
-        buys.append({
+        tracked.append({
+            "decision": r["decision"],
             "date": r["created_at"][:10], "t5": r["t5_pct"], "excess": r["excess_t5_pct"],
             "conf": r["confidence"] or 0, "version": r["strategy_version"],
             "pos": r["suggested_position"], "board_pct": board, "idx_pct": idx_pct.get(r["created_at"][:10]),
         })
-    if not buys:
+    buys = [x for x in tracked if x["decision"] == "buy"]
+    if not tracked:
         return []
 
     def grp(items):
         n = len(items)
         hit = sum(1 for x in items if x["t5"] > 0)
+        miss = sum(1 for x in items if (x["t5"] is not None and x["t5"] >= MISS_T5)
+                   or (x["excess"] is not None and x["excess"] >= MISS_EXCESS))
+        jump = sum(1 for x in items if x["t5"] is not None and x["t5"] >= JUMP_T5)
+        holdloss = sum(1 for x in items if x["t5"] is not None and x["t5"] <= HOLD_LOSS_T5)
         ex = [x["excess"] for x in items if x["excess"] is not None]
         return {
             "n": n, "hit_rate": round(hit / n * 100, 1) if n else None,
+            "miss_rate": round(miss / n * 100, 1) if n else None,
+            "jump_rate": round(jump / n * 100, 1) if n else None,
+            "loss_rate": round(holdloss / n * 100, 1) if n else None,
             "avg_t5": round(sum(x["t5"] for x in items) / n, 2) if n else None,
             "avg_excess": round(sum(ex) / len(ex), 2) if ex else None,
         }
 
-    def split(pred):
-        a = [b for b in buys if pred(b) is True]
-        b = [x for x in buys if pred(x) is False]
-        return grp(a), grp(b), len(buys) - len(a) - len(b)
+    def split(items, pred):
+        a = [x for x in items if pred(x) is True]
+        b = [x for x in items if pred(x) is False]
+        return grp(a), grp(b), len(items) - len(a) - len(b)
 
     slices = []
 
-    up, down, na = split(lambda b: (b["idx_pct"] > 0) if b["idx_pct"] is not None else None)
+    up, down, na = split(buys, lambda b: (b["idx_pct"] > 0) if b["idx_pct"] is not None else None)
     slices.append({"name": "大盘环境", "a_label": "大盘收涨日买入", "a": up, "b_label": "大盘收跌日买入", "b": down, "na": na,
                    "hint": "若收跌日买入亏损率显著更高 → 提案应加严大盘弱势时的 buy 门槛"})
 
-    tail, head, na = split(lambda b: (b["board_pct"] < 0) if b["board_pct"] is not None else None)
+    tail, head, na = split(buys, lambda b: (b["board_pct"] < 0) if b["board_pct"] is not None else None)
     slices.append({"name": "板块顺逆势", "a_label": "板块下跌日逆势买入", "a": tail, "b_label": "板块上涨日顺势买入", "b": head, "na": na,
                    "hint": "逆势买入胜率低 → 提案应提高板块共振权重"})
 
-    hi, lo, na = split(lambda b: b["conf"] >= 0.7)
+    hi, lo, na = split(buys, lambda b: b["conf"] >= 0.7)
     slices.append({"name": "置信度校准", "a_label": "高置信度(≥0.7)", "a": hi, "b_label": "低置信度(<0.7)", "b": lo, "na": na,
                    "hint": "高置信度若不比低置信度更准 → 置信度字段失准，提案应要求校准或改变其使用方式"})
-
-    by_ver: dict[str, list] = {}
-    for b in buys:
-        by_ver.setdefault(b["version"], []).append(b)
-    slices.append({"name": "风格档位", "groups": [{"label": v, **grp(items)} for v, items in sorted(by_ver.items())],
-                   "hint": "某档位持续跑输 → 提案应收紧该档门槛或调整该档模板"})
 
     pos_pairs = [(b["pos"], b["t5"]) for b in buys if b["pos"] is not None]
     corr = None
@@ -198,6 +222,42 @@ def attribution_slices(version: str | None = None) -> list[dict]:
         corr = round(float(xs.corr(ys)), 3)
     slices.append({"name": "建议仓位相关性", "corr": corr, "n": len(pos_pairs),
                    "hint": "仓位系数与 T+5 收益的相关性应为正；不显著说明模型仓位建议无信息量"})
+
+    # —— 全决策三切片（DECISION-16/CB-6②）：0-buy 数据也能产出，修"提案恒空"blocker ——
+    # 三刀切维沿用 buy 系切片：大盘涨跌日 / 板块顺逆势 / 置信度≥0.7。
+    def decision_slice(kind_items: list, name: str, metric: str, hint: str) -> dict:
+        cuts = []
+        a, b, na_ = split(kind_items, lambda x: (x["idx_pct"] > 0) if x["idx_pct"] is not None else None)
+        cuts.append({"cut": "大盘涨跌日", "a_label": "大盘收涨日", "a": a, "b_label": "大盘收跌日", "b": b, "na": na_})
+        a, b, na_ = split(kind_items, lambda x: (x["board_pct"] < 0) if x["board_pct"] is not None else None)
+        cuts.append({"cut": "板块顺逆势", "a_label": "板块下跌日", "a": a, "b_label": "板块上涨日", "b": b, "na": na_})
+        a, b, na_ = split(kind_items, lambda x: x["conf"] >= 0.7)
+        cuts.append({"cut": "置信度", "a_label": "置信度≥0.7", "a": a, "b_label": "置信度<0.7", "b": b, "na": na_})
+        return {"name": name, "kind": metric, "overall": grp(kind_items), "cuts": cuts, "hint": hint}
+
+    avoids = [x for x in tracked if x["decision"] == "avoid"]
+    holds = [x for x in tracked if x["decision"] == "hold"]
+    slices.append(decision_slice(
+        avoids, "avoid 错杀率", "avoid",
+        f"错杀 = 被回避后个股 T+5 ≥+{MISS_T5:g}% 或超额 ≥+{MISS_EXCESS:g}%（带涨幅门槛，防止把正确回避误判）；"
+        "某分组错杀率显著偏高 → 提案应放宽该分组的回避条件"))
+    slices.append(decision_slice(
+        holds, "hold 踏空率", "hold",
+        f"踏空 = 观望后个股 T+5 ≥+{JUMP_T5:g}%；同时报 t5≤{HOLD_LOSS_T5:g}% 的拖延亏损侧，两侧同看，"
+        "防产出「hold 一刀切改 buy」的过拟合提案"))
+    buckets = []
+    for label, lo_c, hi_c in (("<0.5", None, 0.5), ("0.5~0.7", 0.5, 0.7), ("≥0.7", 0.7, None)):
+        sel = [x for x in tracked
+               if (lo_c is None or x["conf"] >= lo_c) and (hi_c is None or x["conf"] < hi_c)]
+        g = grp(sel)
+        buckets.append({"label": label, **g})
+    avg_seq = [b["avg_t5"] for b in buckets if b["n"] > 0 and b["avg_t5"] is not None]
+    slices.append({
+        "name": "置信度-收益单调性", "kind": "mono", "buckets": buckets,
+        "monotonic": (all(avg_seq[i] <= avg_seq[i + 1] for i in range(len(avg_seq) - 1))
+                      if len(avg_seq) == 3 else None),
+        "hint": "三桶（<0.5 / 0.5~0.7 / ≥0.7）平均 T+5 应随置信度单调递增；不单调 = 置信度失准（不限 buy，样本增长最快）",
+    })
     return slices
 
 
@@ -255,13 +315,41 @@ def render_html(data: dict) -> str:
 
     slice_html = []
     for s in data["slices"]:
-        if "groups" in s:
-            g = "".join(
-                f"<tr><td>{e(x['label'])}</td><td>{x['n']}</td><td>{_fmt(x['hit_rate'], '%')}</td>"
-                f"<td>{_fmt(x['avg_t5'], '%')}</td><td>{_fmt(x['avg_excess'], '%')}</td></tr>"
-                for x in s["groups"]
+        if s.get("kind") == "mono":
+            body = (
+                "<table><tr><th>置信度桶</th><th>n</th><th>平均T+5</th></tr>"
+                + "".join(
+                    f"<tr><td>{e(b['label'])}</td><td>{b['n']}</td><td>{_fmt(b['avg_t5'], '%')}</td></tr>"
+                    for b in s["buckets"])
+                + "</table>"
+                + ("<p class='ok'>三桶单调递增 ✓</p>" if s.get("monotonic") else
+                   "<p class='muted'>样本不足或尚未单调（三桶均 n≥10 且逐级递增才判定单调）</p>")
             )
-            body = f"<table><tr><th>档位</th><th>n</th><th>T+5命中率</th><th>平均T+5</th><th>平均超额</th></tr>{g}</table>"
+        elif "cuts" in s:
+            # avoid 切片主指标=miss_rate（错杀率）；hold 切片主指标=jump_rate（踏空率），
+            # 并加报 t5≤−5% 亏损侧占比（CB-6②：两侧同看防过拟合）
+            metric, label = ("miss_rate", "错杀率") if s["kind"] == "avoid" else ("jump_rate", "踏空率")
+
+            def row_for(cut, key):
+                g = cut[key]
+                loss = f"<td>{_fmt(g.get('loss_rate'), '%')}</td>" if s["kind"] == "hold" else ""
+                return (f"<tr><td>{e(cut['cut'])}</td><td>{e(cut[f'{key}_label'])}</td><td>{g['n']}</td>"
+                        f"<td>{_fmt(g.get(metric), '%')}</td><td>{_fmt(g['avg_t5'], '%')}</td>{loss}</tr>")
+
+            body = (
+                f"<p>分母（已跟踪 {e(s['kind'])} 决策）{s['overall']['n']} 条，"
+                f"整体 {label} <b>{_fmt(s['overall'].get(metric), '%')}</b>"
+                + (f" · 亏损侧（T+5≤−5%）{_fmt(s['overall'].get('loss_rate'), '%')}"
+                   if s["kind"] == "hold" else "")
+                + "</p><table><tr><th>切维</th><th>分组</th><th>n</th>"
+                f"<th>{label}</th><th>平均T+5</th>"
+                + ("<th>亏损侧占比</th>" if s["kind"] == "hold" else "")
+                + "</tr>"
+                + "".join(row_for(c, "a") + row_for(c, "b") for c in s["cuts"])
+                + "</table>"
+                + "".join(f"<p class='muted small'>{e(c['cut'])} 维度缺失 {c['na']} 条</p>"
+                          for c in s["cuts"] if c.get("na"))
+            )
         elif s["name"] == "建议仓位相关性":
             body = f"<p>样本 {s['n']} 条，相关系数 <b>{_fmt(s['corr'])}</b></p>"
         else:

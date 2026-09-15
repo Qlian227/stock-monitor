@@ -19,6 +19,33 @@ log = logging.getLogger(__name__)
 
 STRATEGY_DIR = Path(__file__).parent / "strategy"
 
+# 默认策略版本的 settings 键（DECISION-17）：仅设置页人工切换入口写入，
+# 系统任何路径不得自动切换（任务书 B.7 安全红线）；切换动作显式记日志（可审计）。
+DEFAULT_VERSION_KEY = "default_strategy_version"
+
+
+def default_version() -> str:
+    """当前默认策略版本：读 settings 键，未设置/模板文件已不存在时回退 'v1'。
+
+    读取方：analyzer.analyze（默认版本分析）、scheduler 行级幂等口径、看板门槛行
+    （L2B-4：不再硬编码 v1）。唯一写入方：settings 页切换接口（set_default_version）。
+    """
+    from .db import get_setting
+
+    v = get_setting(DEFAULT_VERSION_KEY)
+    if v and (STRATEGY_DIR / f"{v}.md").exists():
+        return v
+    return "v1"
+
+
+def set_default_version(version: str) -> None:
+    """人工切换默认策略版本（唯一写入路径，settings 页调用）。显式记录日志供红队审计：
+    全仓 grep 本键写入点应只有此处——无任何定时/迭代/分析路径会调用它。"""
+    from .db import set_setting
+
+    set_setting(DEFAULT_VERSION_KEY, version)
+    log.info("默认策略版本已人工切换 → %s（设置页人工操作；系统不会自动切换默认版本）", version)
+
 
 class LLMError(Exception):
     pass
@@ -397,11 +424,16 @@ def analyze_snapshot(snapshot: dict, strategy_version: str = "v1") -> dict:
     }
 
 
-def analyze(symbol: str, strategy_version: str = "v1", extra_evidence: list[str] | None = None) -> dict:
+def analyze(symbol: str, strategy_version: str | None = None,
+            extra_evidence: list[str] | None = None) -> dict:
     """实时分析并落库。返回含 analysis id 的完整记录。
 
+    strategy_version：None（缺省）= 当前默认版本（settings 键 default_strategy_version，
+    人工切换，DECISION-17；不随签名默认值写死 v1——CB-7②）。显式传参的调用方
+    （抄底 bottom / 精选风格模板 / 试跑 vN）不受影响。
     extra_evidence：扫描模块的规则证据行（如抄底观察池），注入 LLM 上下文并随快照落库。
     """
+    strategy_version = strategy_version or default_version()
     snapshot = full_snapshot(symbol)
     if extra_evidence:
         snapshot["stock"]["extra_evidence"] = extra_evidence

@@ -203,6 +203,7 @@ function progressText(j) {
   if (!p) return "";
   let t = " " + (p.done || 0) + "/" + (p.total || 0);
   if (p.current_label) t += " · 当前：" + p.current_label;
+  if (p.skipped) t += " · 跳过 " + p.skipped;  // 行级幂等跳过（当日已分析，DECISION-14）
   if (p.failed) t += " · 失败 " + p.failed;
   return t;
 }

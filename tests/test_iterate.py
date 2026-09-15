@@ -94,8 +94,8 @@ class TestDecide:
         assert result["ok"]
         proposed = result["proposed_version"]
 
-        msg = iterate.decide(result["id"], approve=True)
-        assert "通过" in msg
+        out = iterate.decide(result["id"], approve=True)
+        assert out["ok"] is True and "通过" in out["msg"]
         assert (strategy_dir / f"{proposed}.md").exists()
         assert "迭代修订" in (strategy_dir / f"{proposed}.md").read_text(encoding="utf-8")
         # v1 原文不动，默认版本概念上未切换
@@ -133,5 +133,5 @@ class TestDecide:
                 seed_buy(db, f"6{i:05d}", -3.0 if idx_down else 2.0, conf=0.8, created=day)
         result = iterate.generate_proposal("v1")
         iterate.decide(result["id"], True)
-        msg = iterate.decide(result["id"], True)
-        assert "已处理过" in msg
+        out = iterate.decide(result["id"], True)
+        assert out["ok"] is False and "已处理过" in out["msg"]

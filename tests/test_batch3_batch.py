@@ -209,7 +209,7 @@ class TestBatchTaskBody:
         monkeypatch.setattr(routes.analyzer, "analyze", lambda s, **kw: (calls.append(s) or {
             "id": 1, "symbol": s, "name": s, "decision": "buy", "confidence": 0.6}))
         monkeypatch.setattr(engine_mod, "handle_decision",
-                            lambda record: decided.append(record["symbol"]) or 77)
+                            lambda record, **kw: decided.append(record["symbol"]) or 77)
         monkeypatch.setattr(engine_mod, "settle", lambda: settled.append(1) or {})
         text = routes._run_batch(["600519", "000858"], {"600519": "贵州茅台", "000858": "五粮液"})
         assert calls == ["600519", "000858"]
@@ -225,7 +225,7 @@ class TestBatchTaskBody:
         calls = []
         _mock_analyze(monkeypatch, ok_results={"600519": "贵州茅台", "000858": "五粮液"},
                       fail_symbols={"000858"}, calls=calls)
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         text = routes._run_batch(["600519", "000858"], {"600519": "贵州茅台", "000858": "五粮液"})
         assert calls == ["600519", "000858"]  # 失败不中断
         assert "成功 1 · 失败 1" in text
@@ -237,7 +237,7 @@ class TestBatchTaskBody:
         _insert_symbol("000858")
         calls = []
         _mock_analyze(monkeypatch, ok_results={"600519": "贵州茅台"}, calls=calls)
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         assert jobs.try_acquire_symbol("000858", "单股分析")  # 单股分析正在跑 000858
         try:
             text = routes._run_batch(["600519", "000858"], {"600519": "贵州茅台", "000858": "五粮液"})
@@ -286,7 +286,7 @@ class TestProgressReport:
 class TestJobRunsPersistence:
     def test_batch_run_recorded(self, tmp_db, jobs_clean, monkeypatch):
         _mock_analyze(monkeypatch, ok_results={"600519": "贵州茅台"})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         job_id = jobs.submit("批量分析", lambda: routes._run_batch(["600519"], {"600519": "贵州茅台"}),
                              resources=("llm",), exclusive=False)
         _wait(lambda: jobs.last_run() is not None)  # done 后落库瞬间完成，等落库可见
@@ -302,7 +302,7 @@ class TestJobRunsPersistence:
 
     def test_failures_persisted_with_human_reason(self, tmp_db, jobs_clean, monkeypatch):
         _mock_analyze(monkeypatch, fail_symbols={"600519"})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         job_id = jobs.submit("批量分析", lambda: routes._run_batch(["600519"], {"600519": "贵州茅台"}),
                              resources=("llm",), exclusive=False)
         _wait(lambda: jobs.last_run() is not None)
@@ -430,7 +430,9 @@ class TestUnifiedTaskEntry:
                             lambda name, fn, **kw: captured.update(name=name, fn=fn, kw=kw) or "job1")
         scheduler.after_close_job()
         assert captured["name"] == scheduler.DAILY_CYCLE_NAME == "收盘日循环"
-        assert captured["fn"] is scheduler.run_daily_cycle
+        # DECISION-14：统一入口带 trigger 标记（partial 包装），定时=scheduled
+        assert captured["fn"].func is scheduler.run_daily_cycle
+        assert captured["fn"].args == ("scheduled",)
         assert captured["kw"]["resources"] == scheduler.DAILY_CYCLE_RESOURCES == ("llm", "quote")
 
     def test_after_close_skips_non_trade_date(self, tmp_db, monkeypatch):
@@ -507,7 +509,7 @@ class TestDailyCycleProgress:
         monkeypatch.setattr(analyzer, "analyze",
                             lambda symbol, **kw: {"id": 1, "symbol": symbol, "decision": "hold",
                                                   "confidence": 0.5, "name": symbol})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         monkeypatch.setattr(engine_mod, "settle", lambda: {"filled": 0, "closed": 0, "skipped": 0})
         monkeypatch.setattr(evaluator_mod, "evaluate_pending", lambda: 0)
         monkeypatch.setattr(intraday, "evaluate_events_t1", lambda: 0)
@@ -535,7 +537,7 @@ class TestDailyCycleSymbolMutex:
                             lambda symbol, **kw: (calls.append(symbol) or {
                                 "id": 1, "symbol": symbol, "decision": "hold",
                                 "confidence": 0.5, "name": symbol}))
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         monkeypatch.setattr(engine_mod, "settle", lambda: {"filled": 0, "closed": 0, "skipped": 0})
         monkeypatch.setattr(evaluator_mod, "evaluate_pending", lambda: 0)
         monkeypatch.setattr(intraday, "evaluate_events_t1", lambda: 0)
@@ -570,7 +572,7 @@ class TestScanTopSymbolMutex:
                             lambda symbol, strategy_version="v1", **kw: (calls.append(symbol) or {
                                 "id": 1, "symbol": symbol, "name": symbol,
                                 "decision": "hold", "confidence": 0.5}))
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         assert jobs.try_acquire_symbol("600519", "收盘日循环")  # 日循环正在跑 600519
         try:
             results = scanner.analyze_top(5)
@@ -714,7 +716,7 @@ class TestBatchBoundaryNote:
         assert "本批不含结算复盘" in _loc(r) and "跑一轮" in _loc(r)  # 提交即告知
         monkeypatch.setattr(routes.analyzer, "analyze", lambda s, **kw: {
             "id": 1, "symbol": s, "name": s, "decision": "hold", "confidence": 0.5})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         text = routes._run_batch(["600519"], {"600519": "贵州茅台"})
         assert "本批不含结算复盘" in text and "15:20 日循环" in text  # 完成 toast/last_run 同句
 
@@ -727,7 +729,7 @@ class TestQueuedBatchReject:
         _mock_llm_key(monkeypatch)
         monkeypatch.setattr(analyzer, "analyze", lambda s, **kw: {
             "id": 1, "symbol": s, "name": s, "decision": "hold", "confidence": 0.5})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
+        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         jobs._pools["llm"] = threading.BoundedSemaphore(1)  # 池=1：一个批量即占满
         jobs._pool_sizes["llm"] = 1
         held = jobs._pool("llm")

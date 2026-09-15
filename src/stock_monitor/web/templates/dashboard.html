@@ -6,9 +6,13 @@
 <div class="alert">⚠️ 还没配置模型，无法分析。点 <a href="/settings">设置</a> 填入 API Key 即可开始。</div>
 {% endif %}
 
-{% if t_events %}
+{% set alerts = alerts or [] %}
+{% if t_events or alerts %}
+{# —— 提醒区（DECISION-15 扩展做T条）：做T触发（intraday_events）/ 持仓警报（止损
+      临近·已平仓）/ 异常信号（命中率下滑·连续跑输）三式样统一进一张卡；
+      轮询增量插入走批次一 T4 机制（下方 pollTEvents，不整页刷新） #}
 <div class="card" id="tbar" style="border:1.5px solid var(--up)">
-  <h2>⚡ 今日做T 触发提醒（仅建议，不自动交易）</h2>
+  <h2>⚡ 提醒区（仅建议，不自动交易）</h2>
   {% for e in t_events %}
   <div class="tev" style="margin:8px 0;padding:8px 10px;background:#fff5f5;border-radius:8px">
     <span class="badge {{ 'buy' if e.event_type == 'dip_buy' else 'avoid' }}">{{ t_event_label[e.event_type] }}</span>
@@ -21,6 +25,14 @@
     <div style="white-space:normal;margin-top:4px">{{ e.advice_text }}</div>
   </div>
   {% endfor %}
+  {% for a in alerts %}
+  <div class="tev" style="margin:8px 0;padding:8px 10px;background:{{ '#fff5f5' if a.kind == 'stop_exit' else '#fff8e6' if a.kind == 'stop_near' else '#eef3ff' }};border-radius:8px">
+    <span class="badge {{ 'avoid' if a.kind == 'stop_exit' else 'hold' if a.kind == 'stop_near' else 'st-stabilizing' }}">{{ alert_kind[a.kind] or a.kind }}</span>
+    <b>{{ a.title }}</b>
+    <span class="muted">{{ a.created_at[11:16] }}</span>
+    <div style="white-space:normal;margin-top:4px">{{ a.text }}</div>
+  </div>
+  {% endfor %}
 </div>
 {% endif %}
 
@@ -30,7 +42,12 @@
 <div class="card" id="today-brief">
   <h2>今日要点 <span class="muted" style="font-weight:400;font-size:12px">{{ brief.today }}</span></h2>
   {% if brief.cycle and brief.cycle.state == 'run' %}
-  <div style="margin-bottom:6px">✅ <b>今日日循环已跑</b>（{{ brief.cycle.time }}）：分析 {{ brief.cycle.analyzed }} 只{% if brief.cycle.errors %} · <span class="down">失败 {{ brief.cycle.errors }}</span>{% endif %} · 评估 {{ brief.cycle.evaluated }} 条{% if brief.settle_text %} · {{ brief.settle_text }}{% endif %}</div>
+    {% if brief.cycle.trigger == 'catchup' %}
+    {# 补跑标记（DECISION-14）：时间与结果取 daily_cycle_at（trigger=catchup + skipped/errors） #}
+    <div style="margin-bottom:6px">🔁 <b>今日 {{ brief.cycle.time }} 补跑</b>（15:20 定时不在场，启动时自动补）：分析 {{ brief.cycle.analyzed }} 只（跳过 {{ brief.cycle.skipped or 0 }} · 失败 {{ brief.cycle.errors or 0 }}） · {{ brief.settle_text or '今日结算：无变化' }} · 评估 {{ brief.cycle.evaluated }} 条</div>
+    {% else %}
+    <div style="margin-bottom:6px">✅ <b>今日日循环已跑</b>（{{ brief.cycle.time }}{% if brief.cycle.trigger == 'scheduled' %} · 定时{% endif %}）：分析 {{ brief.cycle.analyzed }} 只{% if brief.cycle.errors %} · <span class="down">失败 {{ brief.cycle.errors }}</span>{% endif %} · 评估 {{ brief.cycle.evaluated }} 条{% if brief.settle_text %} · {{ brief.settle_text }}{% endif %}</div>
+    {% endif %}
   {% elif brief.cycle and brief.cycle.state == 'non_trading' %}
   <div class="muted" style="margin-bottom:6px">📅 <b>今日非交易日</b>（周末或节假日），无日循环；服务在场时每个交易日 15:20 自动执行</div>
   {% elif brief.cycle and brief.cycle.state == 'not_run' %}
@@ -78,7 +95,7 @@
     <div class="muted">今日暂无新决策（可点行内「分析」，或等 15:20 日循环自动跑）</div>
     {% endif %}
     {% if brief.threshold %}
-    <div class="muted" style="margin-top:6px">迭代门槛：跨度 {{ brief.threshold.span }}/{{ brief.threshold.days_total }} 交易日 · T+5 决策 {{ brief.threshold.tracked }}/{{ brief.threshold.tracked_total }}（口径同迭代页）</div>
+    <div class="muted" style="margin-top:6px">迭代门槛（{{ brief.threshold.version }}）：跨度 {{ brief.threshold.span }}/{{ brief.threshold.days_total }} 交易日 · 已跟踪 T+5 决策 {{ brief.threshold.tracked }}/{{ brief.threshold.tracked_total }}（不限买/观/避，口径同迭代页）{% if not brief.threshold.ok and brief.threshold.eta_days %} · 较快路径还差约 {{ brief.threshold.eta_days }} 个交易日{% endif %}</div>
     {% endif %}
     {% if brief.empty_note %}
     <div style="margin-top:6px">💡 {{ brief.empty_note }}</div>
@@ -365,10 +382,12 @@ function swapWarmTable() {
 }
 swapWarmTable();
 {% endif %}
-// 做T事件：每 30 秒轮询；有新触发（或跨零点清空）时以 DOM 方式更新顶部提醒条，
-// 不再整页 reload——填表/滚动位置不丢（DECISION-4）
+// 提醒区（DECISION-15 扩展做T条）：每 30 秒轮询做T事件 + 持仓警报/异常信号，
+// 有新增（或跨零点清空）时以 DOM 方式更新顶部提醒卡，不再整页 reload——
+// 填表/滚动位置不丢（DECISION-4 / 批次一 T4 机制）
 const T_LABEL = {{ (t_event_label or {}) | tojson }};
-const T_HEAD = "⚡ 今日做T 触发提醒（仅建议，不自动交易）";
+const A_KIND = {{ (alert_kind or {}) | tojson }};
+const T_HEAD = "⚡ 提醒区（仅建议，不自动交易）";
 function tevHTML(e) {
   const label = escText(T_LABEL[e.event_type] || e.event_type);
   const cls = e.event_type === "dip_buy" ? "buy" : "avoid";
@@ -382,9 +401,22 @@ function tevHTML(e) {
        + ' <span class="muted">' + hm + '</span> ' + mark
        + '<div style="white-space:normal;margin-top:4px">' + escText(e.advice_text || "") + '</div></div>';
 }
-function renderTBar(evts) {
+// 持仓警报/异常信号式样（DECISION-15）：已平仓=红底、临近=琥珀底、异常信号=蓝底
+function alertHTML(a) {
+  const kind = a.kind || "";
+  const label = escText(A_KIND[kind] || kind);
+  const cls = kind === "stop_exit" ? "avoid" : (kind === "stop_near" ? "hold" : "st-stabilizing");
+  const bg = kind === "stop_exit" ? "#fff5f5" : (kind === "stop_near" ? "#fff8e6" : "#eef3ff");
+  const hm = escText((a.created_at || "").slice(11, 16));
+  return '<div class="tev" style="margin:8px 0;padding:8px 10px;background:' + bg + ';border-radius:8px">'
+       + '<span class="badge ' + cls + '">' + label + '</span> '
+       + '<b>' + escText(a.title || "") + '</b>'
+       + ' <span class="muted">' + hm + '</span>'
+       + '<div style="white-space:normal;margin-top:4px">' + escText(a.text || "") + '</div></div>';
+}
+function renderTBar(evts, alerts) {
   let bar = document.getElementById("tbar");
-  if (!evts.length) { if (bar) bar.remove(); return; }  // 跨零点事件清空：整条移除
+  if (!evts.length && !alerts.length) { if (bar) bar.remove(); return; }  // 跨零点清空：整条移除
   if (!bar) {
     bar = document.createElement("div");
     bar.id = "tbar";
@@ -393,17 +425,18 @@ function renderTBar(evts) {
     const main = document.querySelector("main");
     main.insertBefore(bar, main.firstChild);
   }
-  bar.innerHTML = "<h2>" + T_HEAD + "</h2>" + evts.map(tevHTML).join("");
+  bar.innerHTML = "<h2>" + T_HEAD + "</h2>" + evts.map(tevHTML).join("") + alerts.map(alertHTML).join("");
 }
-let tFp = "{{ t_events | length }}:{{ t_events[0]['created_at'] if t_events else '' }}";
+let tFp = "{{ t_events | length }}:{{ t_events[0]['created_at'] if t_events else '' }}:{{ alerts | length }}:{{ alerts[0]['id'] if alerts else '' }}";
 async function pollTEvents() {
   try {
     const d = await (await fetch("/intraday/events")).json();
-    const evts = d.events || [];
-    const fp = evts.length + ":" + (evts[0] ? evts[0].created_at : "");
-    if (fp === tFp) return;  // 无新事件不动页面
+    const evts = d.events || [], alerts = d.alerts || [];
+    const fp = evts.length + ":" + (evts[0] ? evts[0].created_at : "")
+             + ":" + alerts.length + ":" + (alerts[0] ? alerts[0].id : "");
+    if (fp === tFp) return;  // 无新事件/提醒不动页面
     tFp = fp;
-    whenIdle(() => renderTBar(evts));  // 填表中先排队，失焦/提交后上屏
+    whenIdle(() => renderTBar(evts, alerts));  // 填表中先排队，失焦/提交后上屏
   } catch (e) { /* 网络抖动忽略，下轮再试 */ }
 }
 setInterval(pollTEvents, 30000);

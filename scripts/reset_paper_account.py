@@ -15,7 +15,7 @@ from stock_monitor.db import get_db, now
 def reset_account() -> dict:
     """把 sim_account.cash 重置回 initial_capital，返回执行摘要（可追溯/可测试）。"""
     with get_db() as db:
-        row = db.execute("SELECT cash, initial_capital FROM sim_account WHERE id = 1").fetchone()
+        row = db.execute("SELECT cash, initial_capital FROM sim_account WHERE name = 'default'").fetchone()
         if row is None:
             return {"ok": False, "reason": "sim_account 无记录（先启动一次服务完成初始化）"}
         before, capital = row["cash"], row["initial_capital"]
@@ -31,7 +31,7 @@ def reset_account() -> dict:
         ).fetchone()
         noop = before == capital
         if not noop:
-            db.execute("UPDATE sim_account SET cash = ?, updated_at = ? WHERE id = 1", (capital, now()))
+            db.execute("UPDATE sim_account SET cash = ?, updated_at = ? WHERE name = 'default'", (capital, now()))
         return {
             "ok": True, "noop": noop,
             "cash_before": before, "cash_after": capital if not noop else before,

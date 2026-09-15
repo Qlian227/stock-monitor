@@ -337,6 +337,8 @@ class TestRoutes:
         assert resp.context["exited_n"] == 0
 
     def test_bottom_page_refresh_failure_degrades(self, tmp_db, monkeypatch):
+        """心跳失败降级：L4B-10 后心跳后台化——冷缓存（peek miss）不再同步拉K/报错条，
+        页面立即用上次落库结果渲染并转入后台刷新态（refreshing=True + 提示条）。"""
         cache.invalidate("bottom:watch")
         self._seed()
 
@@ -348,7 +350,7 @@ class TestRoutes:
         monkeypatch.setattr(bottom, "board_map", lambda: {})
         resp = routes.bottom(_fake_request())
         assert resp.status_code == 200
-        assert "刷新失败" in resp.context["err"]
+        assert resp.context["refreshing"] is True  # 后台刷新态（原同步失败 err 黄条契约随之变更）
         assert resp.context["rows"][0]["symbol"] == "600001"  # 显示上次落库结果
 
     def test_watch_add_route(self, tmp_db, monkeypatch):

@@ -122,12 +122,15 @@ def _run(job_id: str, fn, resources: tuple) -> None:
         _save_job_run(job_id)
 
 
-def report(total=None, done=None, failed=None, current_label=None, failures=None) -> None:
+def report(total=None, done=None, failed=None, current_label=None, failures=None,
+           skipped=None) -> None:
     """任务内部进度上报（DECISION-12）：只作用于「当前线程对应的任务」。
 
     三处调用：scheduler.run_daily_cycle（日循环逐只）、批量分析任务体、
     scanner.analyze_top（精选逐只）。不在任务线程中（直接调用/旧测试）静默跳过。
     failures 为全量失败清单（[{symbol, name, reason}]），每次整体替换。
+    skipped（DECISION-14）：行级幂等跳过数（当日已分析），与 done（成功）/failed（失败）
+    分开计数——done+skipped+failed=total 闭合；不传则沿用原值（旧调用方不受影响）。
     """
     job_id = getattr(_local, "job_id", None)
     if not job_id:
@@ -136,13 +139,16 @@ def report(total=None, done=None, failed=None, current_label=None, failures=None
         job = _jobs.get(job_id)
         if job is None:
             return
-        p = job["progress"] or {"total": 0, "done": 0, "failed": 0, "current_label": "", "failures": []}
+        p = job["progress"] or {"total": 0, "done": 0, "failed": 0, "skipped": 0,
+                                "current_label": "", "failures": []}
         if total is not None:
             p["total"] = total
         if done is not None:
             p["done"] = done
         if failed is not None:
             p["failed"] = failed
+        if skipped is not None:
+            p["skipped"] = skipped
         if current_label is not None:
             p["current_label"] = current_label
         if failures is not None:

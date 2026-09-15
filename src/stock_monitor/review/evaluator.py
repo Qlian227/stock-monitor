@@ -97,11 +97,11 @@ def evaluate_pending() -> int:
 
 
 def review_rows(limit: int = 100) -> list[dict]:
-    """决策 + 结果联表（复盘页）。"""
+    """决策 + 结果联表（复盘页）。source 供回填记录标注（DECISION-16，与实时分得清）。"""
     with get_db() as db:
         rows = db.execute(
             """SELECT a.id, a.symbol, a.name, a.decision, a.confidence, a.summary,
-                      a.strategy_version, a.created_at,
+                      a.strategy_version, a.source, a.created_at,
                       o.base_close, o.t1_pct, o.t5_pct, o.t20_pct, o.idx_t5_pct, o.excess_t5_pct
                FROM analyses a LEFT JOIN decision_outcomes o ON o.analysis_id = a.id
                ORDER BY a.created_at DESC LIMIT ?""",

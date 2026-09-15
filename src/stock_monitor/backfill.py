@@ -152,8 +152,8 @@ def run(symbols: list[str], days: int, use_mock: bool, version: str) -> dict:
                         """INSERT INTO analyses (symbol, name, decision, confidence, reasons, risks, summary,
                                                  price_at_decision, strategy_version, snapshot,
                                                  suggested_position, holding_period, invalidation,
-                                                 holder_action, entry_trigger, created_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                                 holder_action, entry_trigger, source, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'backfill', ?)""",
                         (record["symbol"], record["name"], record["decision"], record["confidence"],
                          dumps(record["reasons"]), dumps(record["risks"]), record["summary"],
                          record["price_at_decision"], record["strategy_version"], dumps(record["snapshot"]),
@@ -179,6 +179,81 @@ def run(symbols: list[str], days: int, use_mock: bool, version: str) -> dict:
 
     evaluated = evaluator.evaluate_pending()
     summary["evaluated"] = evaluated
+    return summary
+
+
+def run_decisions(symbols: list[str], days: int, version: str, progress=None) -> dict:
+    """Web「回填加速」任务体（DECISION-16/B3）：真 LLM 逐日回填**只落决策与跟踪**，
+    不进模拟盘（区别于 CLI 回填 run 的全链路语义）。
+
+    - 目的 = 加速迭代门槛（跨度/已跟踪决策数）与归因切片样本，与模拟盘对赌无关——
+      不调 handle_decision/settle，避免用历史价格在正式账户里登记假想交易。
+    - 记录标注 analyses.source='backfill'（与实时记录分得清；版本串不掺水，
+      门槛精确匹配不受影响——CB-6③）。
+    - 行级幂等：同 symbol+version+date 已有记录则跳过（按钮重复点击/重叠窗口不重复落库）。
+    - 不在任务内跑评估（T+5 本就要数日后才可评，quote 池任务由 15:20 日循环/手动评估兜底）；
+      progress 供 jobs.report 上报进度（不在任务线程中时静默跳过）。
+    """
+    from .datasource.stock import fetch_name
+
+    init_db()
+    summary = {"decisions": 0, "errors": 0, "skipped": 0, "symbols": len(symbols)}
+    index_hist = _index_asof_cache(BACKFILL_INDICES)
+    failures: list[dict] = []
+    if progress:
+        progress(total=len(symbols), done=0, failed=0, failures=failures)
+
+    for symbol in symbols:
+        try:
+            df = fetch_daily(symbol, bars=180)
+            all_dates = df["date"].tolist()
+            # 决策日窗口：留出 21 根K线保证 T+20 可评估（与 CLI 回填同窗口口径）
+            decision_days = all_dates[-(days + 21):-21]
+            name = fetch_name(symbol)
+        except Exception as e:
+            log.error("回填准备失败 %s: %s", symbol, e)
+            failures.append({"symbol": symbol, "name": symbol, "reason": "行情数据获取失败"})
+            summary["errors"] += 1
+            if progress:
+                progress(failed=summary["errors"], failures=failures)
+            continue
+
+        with get_db() as db:
+            existing = {r["d"] for r in db.execute(
+                """SELECT substr(created_at, 1, 10) AS d FROM analyses
+                   WHERE symbol = ? AND strategy_version = ?""",
+                (symbol, version),
+            ).fetchall()}
+        for d in decision_days:
+            if d in existing:  # 行级幂等：该日已分析过（回填或实时），不重复落库
+                summary["skipped"] += 1
+                continue
+            try:
+                snapshot = backfill_snapshot(symbol, df, d, index_hist, name)
+                record = analyzer.analyze_snapshot(snapshot, version)
+                with get_db() as db:
+                    cur = db.execute(
+                        """INSERT INTO analyses (symbol, name, decision, confidence, reasons, risks, summary,
+                                                 price_at_decision, strategy_version, snapshot,
+                                                 suggested_position, holding_period, invalidation,
+                                                 holder_action, entry_trigger, source, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'backfill', ?)""",
+                        (record["symbol"], record["name"], record["decision"], record["confidence"],
+                         dumps(record["reasons"]), dumps(record["risks"]), record["summary"],
+                         record["price_at_decision"], record["strategy_version"], dumps(record["snapshot"]),
+                         record["suggested_position"], record["holding_period"], record["invalidation"],
+                         record.get("holder_action") or "", record.get("entry_trigger") or "",
+                         f"{d} 15:15:00"),
+                    )
+                    record["id"] = cur.lastrowid
+                summary["decisions"] += 1
+            except Exception as e:
+                log.exception("回填决策失败 %s@%s: %s", symbol, d, e)
+                failures.append({"symbol": symbol, "name": name,
+                                 "reason": f"{d} 决策失败（模型或行情异常）"})
+                summary["errors"] += 1
+            if progress:
+                progress(done=summary["decisions"], failed=summary["errors"], failures=failures)
     return summary
 
 

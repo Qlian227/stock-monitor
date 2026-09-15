@@ -444,7 +444,8 @@ class TestDashboardRender:
         }]
         html = self._render([], t_events=events)
         assert "低吸触发" in html and "规则提醒" in html and "1283" in html
-        assert "做T 触发提醒" in html
+        # DECISION-15：做T条扩展为统一「提醒区」（做T触发/持仓警报/异常信号三式样）
+        assert "提醒区" in html
         # LLM 确认状态徽章
         events[0]["llm_confirmed"] = 1
         assert "LLM已确认" in self._render([], t_events=events)

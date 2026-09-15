@@ -2,6 +2,12 @@
 {% block title %}抄底观察{% endblock %}
 {% block body %}
 
+{% if refreshing %}
+{# L4B-10：心跳后台刷新中（服务刚启动/数据过期）——页面已用上次扫描结果先渲染，
+     完成后由下方 JS 局部换新（不整页导航，T4 同款保护） #}
+<div class="alert" id="bottom-refresh-bar">⏳ 名单状态刷新中（服务刚启动或数据过期，约十几秒）——当前显示<b>上次扫描</b>结果，完成后自动更新；若长时间未更新请手动刷新页面。</div>
+{% endif %}
+
 <style>
   /* 14 列大表（含板块/进池）需要 ~1110px，全局 main 的 1080px 会把「进池」列裁进横向滚动区 */
   main { max-width: 1220px; }
@@ -17,6 +23,8 @@
   details.b-group > summary .muted { font-weight: 400; font-size: 12px; }
 </style>
 
+{# —— L4B-10：数据卡区容器（提示条之外的全部数据卡），心跳后台刷新完成后整块换新 #}
+<div id="bottom-main">
 <div class="card">
   <h2>抄底观察名单 <span class="muted" style="font-weight:400;font-size:12px">（粘性名单：进池后持续跟踪状态，不因单日转涨丢失）</span></h2>
   <p class="muted" style="font-size:13px;line-height:1.7">
@@ -148,6 +156,7 @@
   </div>
 </div>
 {% endif %}
+</div>{# /#bottom-main #}
 
 <div id="sector-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;align-items:center;justify-content:center" onclick="if(event.target===this)this.style.display='none'">
   <div class="card" style="min-width:340px;max-width:460px;max-height:82vh;overflow:auto;margin:0">
@@ -200,9 +209,11 @@ document.addEventListener("click", (e) => {
 });
 // —— 懒加载（DECISION-7 + L4B-2）：默认页只有重点前 20 / 平铺前 50（保序截断，第 1 行
 // 仍是答案），展开分组或「加载更多」时按需拉 /bottom/group HTML 片段（每页 100 行）；
-// exclude=重点 20 已展示的代码（组内不重复）。template 元素解析片段，tr 可安全插入 tbody
-const gbox = document.getElementById("bottom-groups");
-const EXCLUDE = gbox ? (gbox.dataset.exclude || "") : "";
+// exclude=重点 20 已展示的代码（组内不重复）。template 元素解析片段，tr 可安全插入 tbody。
+// L4B-10：绑定逻辑抽成 initGroupLazyLoad() 可重入——心跳换新整块替换 #bottom-main 后，
+// 新页的 details 需要重新绑定；EXCLUDE 同步为新容器的 data-exclude。
+let EXCLUDE = document.getElementById("bottom-groups")
+  ? (document.getElementById("bottom-groups").dataset.exclude || "") : "";
 async function fetchRows(params) {
   const res = await fetch("/bottom/group?" + params.toString());
   if (!res.ok) throw new Error("HTTP " + res.status);  // L2B-7：500 错误页不得注入 tbody
@@ -213,8 +224,13 @@ function parseRows(html) {
   tpl.innerHTML = html;
   return tpl.content;
 }
-if (gbox) {
+function initGroupLazyLoad() {
+  const gbox = document.getElementById("bottom-groups");
+  if (!gbox) return;
+  EXCLUDE = gbox.dataset.exclude || "";
   gbox.querySelectorAll("details.b-group").forEach((d) => {
+    if (d.dataset.bound === "1") return;  // 重复换新防重绑
+    d.dataset.bound = "1";
     d.addEventListener("toggle", async () => {
       if (!d.open || d.dataset.loaded === "1") return;
       const body = d.querySelector("tbody.group-body");
@@ -232,6 +248,7 @@ if (gbox) {
     });
   });
 }
+initGroupLazyLoad();
 // 「加载更多」（分组翻页 + 平铺翻页共用）：事件委托挂在 document，懒加载插入的按钮同样生效；
 // 成功后移除旧按钮行、把新行（含下一页按钮）追加到本表 tbody
 document.addEventListener("click", async (e) => {
@@ -253,5 +270,37 @@ document.addEventListener("click", async (e) => {
     btn.textContent = label + "（失败，点击重试）";
   }
 });
+// —— L4B-10：心跳后台刷新完成后局部换新。仅 refreshing 首屏存在提示条时启用：
+// 每 5s fetch 当前页面解析，提示条消失（服务端心跳缓存已写回）即整块替换 #bottom-main
+//（分组懒加载经 initGroupLazyLoad() 重绑）；whenIdle/inputBusy 填表保护与看板 A6 同款。
+// ~30s 上限：超时保留提示条（文案已含手动刷新指引），不无限轮询。
+(function () {
+  const bar = document.getElementById("bottom-refresh-bar");
+  if (!bar) return;
+  let tries = 0;
+  function swap(fresh) {
+    const cur = document.getElementById("bottom-main");
+    const next = fresh.getElementById("bottom-main");
+    if (cur && next) { cur.replaceWith(next); initGroupLazyLoad(); }
+    const b = document.getElementById("bottom-refresh-bar");
+    if (b) b.remove();
+  }
+  function poll() {
+    if (++tries > 6) return;
+    setTimeout(async () => {
+      let fresh = null;
+      try {
+        fresh = new DOMParser().parseFromString(
+          await (await fetch(location.pathname + location.search)).text(), "text/html");
+      } catch (e) { poll(); return; }  // 网络抖动：下轮再试
+      if (!fresh || fresh.getElementById("bottom-refresh-bar")) { poll(); return; }  // 仍在刷新
+      whenIdle(() => {
+        if (inputBusy()) { setTimeout(poll, 4000); return; }  // 强放行撞上填表：顺延
+        swap(fresh);
+      });
+    }, 5000);
+  }
+  poll();
+})();
 </script>
 {% endblock %}
