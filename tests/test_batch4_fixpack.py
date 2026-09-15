@@ -142,6 +142,7 @@ def _wait(predicate, timeout=5.0, step=0.02):
 class TestBottomColdStart:
     def test_cold_start_returns_immediately_with_stale_rows(self, tmp_db, monkeypatch):
         """冷缓存：首请求不被 12~19s 心跳阻塞，先出 stale 数据 + 后台刷新态。"""
+        monkeypatch.setattr(routes, "_in_pytest", lambda: False)  # 本例验证线程机制本身（R-1 守卫默认跳过）
         cache.invalidate("bottom:watch")
         _seed_bottom()
         gate = threading.Event()
@@ -182,6 +183,7 @@ class TestBottomColdStart:
 
     def test_heartbeat_single_flight(self, tmp_db, monkeypatch):
         """单飞：同一时刻仅一个心跳线程（重复调用被 _bh_active 挡回）。"""
+        monkeypatch.setattr(routes, "_in_pytest", lambda: False)  # 本例验证线程机制本身（R-1 守卫默认跳过）
         gate = threading.Event()
         calls = {"n": 0}
 
@@ -197,6 +199,24 @@ class TestBottomColdStart:
         _wait(lambda: calls["n"] == 1)
         gate.set()
         _wait(lambda: routes._bh_active is False)
+
+    def test_heartbeat_skipped_under_pytest(self, tmp_db, monkeypatch):
+        """R-1 守卫：pytest 进程内（PYTEST_CURRENT_TEST 在场）不起心跳后台线程。
+
+        回归实测：无守卫时 daemon 线程会在测试进程内真跑 refresh_members——绕过
+        tmp_db 隔离真拉 600+ 只K并 UPDATE 共享 bottom_watchlist 全表。守卫生效的
+        判据：单飞位不置位 + mock 的 refresh_members 延迟等待后仍零调用。
+        """
+        calls = {"n": 0}
+        monkeypatch.setattr(bottom, "cache_ttl", lambda: 300)
+        monkeypatch.setattr(bottom, "refresh_members",
+                            lambda: calls.update(n=calls["n"] + 1) or {"members": 0})
+        cache.invalidate("bottom:watch")  # 缓存必 miss：守卫前该状态必然起线程
+        assert routes._in_pytest() is True  # pytest 自动设置且进程存续期常驻
+        routes._bottom_heartbeat_async()
+        assert routes._bh_active is False           # 未起线程：单飞位未置位
+        time.sleep(0.2)                             # 给假想线程窗口：确非延迟执行
+        assert calls["n"] == 0                      # refresh_members 零调用（共享库零写入）
 
     def test_template_guardrails(self):
         """T4 同款护栏：换新走 fetch 解析 + whenIdle，不整页导航；懒加载绑定可重入。"""

@@ -1443,3 +1443,34 @@
 - 主控复核：L4D-2 账户标注 diff（dedup_key 不变双账户各自去重）、回填窗口文案四要素在位、574 复跑一致。
 - 挂账核销：L4B-10（/bottom 冷启动 0.9s 兑现）、L2-7、L2B-4、N-4/B1 到期、B-9 全部关闭。
 - 遗留移交 Phase 2/后续：L4D-2 登记项（1.5% 常量可配置化、跳过 tooltip、亏损买入微亏阈值）、风险9（日历故障日补跑静默跳过待拍板）、月度成本累计（未立项）、S2-1 外部推送通道（D3 拍板代价，老板改主意随时可加飞书——链路已探明）。
+
+### Phase 2 全量回归记录（2026-09-15 09:00，回归走查agent）
+
+> 范围：四批次（T/A/C/B，9cd23b6/b644c27/e17bab1/c67b370 + 后续微修）交付后的整体验证。只读走查：8304 起服务（SCHEDULER_ENABLED=false，用后已 kill）；8301 旧进程（PID 9028）未动；禁止真 LLM 遵守。
+
+**逐项判定**
+
+1. **L1 通过**：`uv run pytest -q` 574 passed（11.28s，与批次四基线一致）；`import stock_monitor.main` OK（FastAPI 实例正常）。
+2. **全站走查通过**：/ /scan /bottom /paper /review /analyses /iterate /settings /analysis/192 全部 HTTP 200、页面无 Traceback。页面体积：/ 52KB、/scan 92KB、/bottom 默认 56KB（平铺排序视图 112KB，L4B-2 保序截断在位）。
+3. **批一抽查通过**：①/paper 与看板 KPI 均带对账行「初始资金 1,000,000 · 已实现盈亏 0 · 现金 1,000,000（= 初始资金 + 已实现盈亏）」；②POST /watchlist/add symbol=999999 → 303 回 `?err=` 黄条「代码无效或行情源查无此股：999999，未添加」，watchlist 零残留；③/paper?mock=1 测试视图：「退出测试数据视图」入口、口径说明（含 mock 7 笔 · 已实现盈亏 +11,823）、流水逐行「测试」徽章；看板/复盘 mock 开关同在。
+4. **批二抽查通过**：①看板今日要点区=盘前态（三态之一）：日循环「暂无执行记录」+ 昨日决策摘要（09-14：13 条决策 · buy 1）+ 做T计划 09:25 提醒，无旧时间戳冒充今日；②自选股 9 数据列（+复选框列），首行=贵州茅台（持仓优先行序），技术面结论列+悬停明细在位；③/bottom 默认第一行 688795=全场近20日跌幅最深（-41.35%，DB 全量复算一致）；?sort=stall_days&dir=desc 平铺第一行 688802=连跌最久（10 天，3 只并列输出其一，批次二已登记的数据形态）；行内表单 action 带 `?sort=&dir=` 透传（L2B-1 关闭态确认）；/bottom/group?status=stabilizing 片段返回 100 行+「加载更多」（参数名是 `status` 非 `group`）；④/scan 板块选择器 596 个板块含银行系，/board/BK0475（银行Ⅱ）返回 42 只成份股表现——非强势板块 ≤3 击验收达成；⑤375px Chrome headless 截图两张（看板/抄底）：卡片式布局、无撕裂溢出，重点规则一句话与第一行答案可见。
+5. **批三抽查通过**：①看板复选框 8+全选控件（title="全选/全不选"，确认清单"反选"以全选/全不选 toggle 等价实现）、每行「上次分析」标注 8/8、确认弹窗源码文案「将发起 N 次 LLM 调用，约 X~Y 元（估算），单只 30~90 秒…确认开始？」、跑一轮独立入口；②/jobs/status 结构 running/recent_done/last_run（running 任务对象含 progress{total,done,failed,failures[]}，jobs.py:303 summary）；job_runs 表结构齐备（稳定名/人话分类 failures JSON），当前 0 行=共享库未跑过批量任务（各批自测均用隔离库），非遗漏。
+6. **批四抽查通过**：①/iterate 门槛新口径展示：「跨度 ≥20 个交易日，或已跟踪满 T+5 的决策 ≥50 条（买/观/避都算）」+ 进度 9/20 · 5/50（其中 buy 0）+ ETA「走跟踪路径更快：还差 45 条，预计 4 个交易日」+「系统不会自动切换默认版本」；回填卡窗口文案「用过去 10 个交易日的历史行情逐日补跑…只落决策与 T+5 跟踪，不进模拟盘」；②/paper 账户切换：当前仅 default 单账户，切换器按模板条件渲染（`accounts|length > 1`）不显示=正确形态；用隔离副本（/tmp 插入 v2 账户起 8305 实测，已删）验证：「正式账户/试跑账户 v2」切换按钮+「账户间资金与持仓互相独立（并行对赌，互不干扰）」正常渲染，数据层另有 test_batch4_seg2 9 个账户单测覆盖；③/review：策略版本对比卡（v1 54 = 0/18/36，B-9「决策数=买/观/避合计」口径统一）+「本周 vs 上周」对比行 + 本周错误决策清单空态文案在位；④/settings 版本切换入口存在：默认版本 v1（当前默认）+「切换默认版本」按钮+审计说明，按任务要求未点击（切换路由有 test_switch_route_writes_and_logs/rejects_unknown 单测覆盖）。
+7. **调度与任务机制静态核查通过**（代码级）：scheduler.py 挂载 8 任务——refresh/warm（interval 5min）、daily_cycle（cron mon-fri 15:20，after_close_job 经 `jobs.submit(DAILY_CYCLE_NAME, resources=("llm","quote"))` 统一入口，堵六缺口#6）、tplan（09:25）、twatch/stop_watch（interval 盯价）、texpire（15:05）、bottom_full_scan（17:00）；lifespan：sched 在场时 start_catchup 后台判定（交易日 && 过 15:20 && daily_cycle_at 非今日 → 同名 submit 补跑；SCHEDULER_ENABLED=false 不补跑=合理设计）；资源池 llm/quote 双 BoundedSemaphore + try_acquire_symbol 同股登记表全入口（scheduler.py:20、jobs.py:34-100）。
+8. **数据完整性**：watchlist=8、bottom_watchlist=637、sim_account=1（default cash=1,000,000）、sim_trades=7（全 mock）、analyses=191、alerts=0、equity_curve=0（新表，今日日循环未跑，正常）、999999/999998 零残留、settings 仅 4 个合法键（bottom_full_scan_at/llm_*，无脏键脏表）、`pragma integrity_check`=ok。**sha256 前后不一致（f4d4397c… → 40bd0aea…），归因见发现 R-1**。
+9. **README.md 已更新**（变更摘要见下）。
+
+**README 变更摘要**（保持原结构，更新非重写；数据源说明未动）：功能区更新 6 处——看板条目重写（今日要点/9 列重点化/冷启动/移动端）、扫描补板块选择器、模拟盘补版本隔离账户+盘中止损平仓+mock 隔离对账、自我迭代改为门槛新口径+回填加速+试跑→对比→人工切换链路；新增整条「批量分析」「提醒中心（页面内）」「错过补跑」，复盘验证条补本周对比/错误清单/归因三切片；常用操作表 7→13 行（补批量分析/补跑/提醒/账户切换/页面回填）；策略迭代方法改 4 步新闭环；架构表补 jobs.py/alerts.py、scheduler/paper/review 描述更新；测试数 49→574。
+
+**发现清单**
+
+- **R-1【P2·测试卫生】pytest 全量运行可对共享库产生意外物理写入**：走查窗口内 sha256 由 f4d4397c 变为 40bd0aea。归因排查：①同值 upsert（600519 正常代码对照测试）不改物理字节（隔离副本重放验证 sha 不变，已证伪该假设）；②业务行数/键值/settings 全部对账一致、integrity ok——业务层零变化；③唯一批量变化痕迹=bottom_watchlist 631 行 updated_at 同秒刷为 08:32:49，与 pytest 运行窗口（stdout 时间戳 08:31:41~53）紧邻。机制：`routes._bottom_heartbeat_async()`（routes.py:1222）无测试环境守卫，测试进程内 cache 必 miss → 心跳 daemon 线程真跑 `refresh_members()` 拉真 K 并 UPDATE 全表（L4B-10 心跳后台化的副作用；与「测试不写共享库」的历史申报存在出入——此前各批前后 sha 一致可能因心跳时序未落盘，属概率性）。建议后续：心跳加 env 守卫（如 TESTING/STOCK_MONITOR_NO_NET 时跳过）或无 tmp_db 的路由测试统一 mock refresh_members；本轮业务数据无损，不阻塞放行。
+- **R-2【P3·运维】8301 旧进程（PID 9028，09-14 02:06 起基线代码）仍连共享库常驻**，`GET /` 已 500（旧代码+新 schema 迹象）、/jobs/status 仍 200。建议主控择机 kill 清理，避免误连（本轮按纪律未动）。
+- **R-3【登记·非缺陷】**①/paper 账户切换器单账户时按条件渲染隐藏（设计预期，创建试跑账户后自动出现）；②抄底平铺排序视图 112KB（截断后）大于默认页 56KB，L4B-2 已按「保序截断」拍板，无回退；③dashboard「门槛进度/结算摘要」字样仅在有数据态出现，盘前态不渲染属三态设计；④/bottom/group 片段接口的分组参数名为 `status`（白名单 falling/stabilizing/recovered/all），传错参数名返回「未知的状态分组」容错行——行为正确，登记防误判。
+- **跨批交互专项检查**：批四账户化对批一 KPI（L2D-1 已收口，本次看板 KPI 仅真实交易+对账行复核一致）；批四账户化对批三进度（jobs/progress 与账户无关，无耦合）；批一 mock 隔离 × 批四账户模型（mock 7 笔留在 default 账户带「测试」标注，双视图口径一致）；批三资源池 × 批四补跑/止损盯价（stop_watch/catchup 声明资源键，串行化无双跑路径）——均无回归。
+
+**回归结论：放行。** 18 项 DECISION 全部在最终系统中存在且工作（D3/D5/D6 非默认拍板口径落地形态：页面内提醒中心/版本隔离账户/盘中即时平仓）；无阻断问题；R-1/R-2 转后续处理。
+
+本次回归操作申报：唯一业务区写入=README.md 更新+本文档本条；共享库唯一触达=只读 SELECT/sha256/integrity_check+三笔 POST 拦截路径（999999/999998 只读拒绝、600519 幂等 upsert——经副本重放证明不改变物理字节）+隔离副本插入 v2（/tmp/rg_multi.db，已删）；服务 8304/8305 均已 kill 端口释放；375px 截图存 /tmp/rg_shots/（重启丢失）。
+
+- **R-1 修复回执（2026-09-15 09:40，回归走查agent）**：`routes.py` 新增 `_in_pytest()`（检 pytest 自动设置的 `PYTEST_CURRENT_TEST`，进程存续期常驻——对 daemon 线程在测试收尾/monkeypatch 恢复后延迟执行 refresh_members 的场景天然覆盖，零配置零侵入，备选自定义 env 因需每个测试入口配合弃用），`_bottom_heartbeat_async()` 入口守卫跳过（peek miss 仍渲染 stale 行+refreshing=True，页面语义不变）；两个验证线程机制本身的存量测试（test_batch4_fixpack 的 cold_start/single_flight）显式覆写 `_in_pytest=lambda: False` 一行适配；新增 `test_heartbeat_skipped_under_pytest`（单飞位不置位 + mock refresh_members 延迟窗口零调用）。自证：sha 前后 40bd0aea… 一致（对照：修复前同窗口 pytest 曾致 631 行刷新+sha 变化），`575 passed`（574+1）；反向验证：非 pytest 进程 `_in_pytest()=False` 心跳正常路径不受影响。工作区未 commit（待主控统一处理）。

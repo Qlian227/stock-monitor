@@ -1,5 +1,6 @@
 """Web 路由：看板 / 扫描 / 决策 / 模拟盘 / 复盘 / 设置。"""
 import logging
+import os
 import re
 import threading
 
@@ -1219,8 +1220,28 @@ _bh_lock = threading.Lock()
 _bh_active = False
 
 
+def _in_pytest() -> bool:
+    """R-1 守卫：是否处于 pytest 进程内。
+
+    pytest 运行时自动设置 PYTEST_CURRENT_TEST 且整个进程存续期常驻（不随单个测试
+    结束清除），对「daemon 心跳线程在 monkeypatch 恢复后/测试收尾时才真正执行
+    refresh_members（真拉K + UPDATE 共享 bottom_watchlist 全表）」的延迟场景天然
+    覆盖，业务侧零配置；选它而非自定义 env（如 STOCK_MONITOR_NO_HEARTBEAT）是因
+    为后者需要每个测试入口配合设置，漏配即失效。模块级函数便于测试覆写。
+    """
+    return "PYTEST_CURRENT_TEST" in os.environ
+
+
 def _bottom_heartbeat_async() -> None:
-    """后台单飞刷新抄底名单心跳（同一时刻仅一个线程，防重复拉K）。"""
+    """后台单飞刷新抄底名单心跳（同一时刻仅一个线程，防重复拉K）。
+
+    R-1 守卫：pytest 进程内不起后台线程——心跳会绕过 tmp_db 隔离写真实共享库
+    （回归实测：574 测试运行窗口内 bottom_watchlist 631 行 updated_at 被批量刷新、
+    库文件 sha256 变化）。页面语义不受影响：peek miss 仍渲染 stale 行 +
+    refreshing=True 提示条，依赖线程真实触发的测试显式覆写 _in_pytest。
+    """
+    if _in_pytest():
+        return
     global _bh_active
     with _bh_lock:
         if _bh_active:
