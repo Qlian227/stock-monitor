@@ -14,6 +14,7 @@
   因为批量是单任务，逐只占用/释放才能精确到「正在分析的那只」而非整批）。
 """
 import logging
+import re
 import threading
 import time
 import uuid
@@ -62,17 +63,29 @@ def submit(name: str, fn, resources: tuple = (), exclusive: bool = True) -> str 
     """
     with _lock:
         if exclusive:
+            # 同步与全市场扫描共用日线写入路径。两端同时提交时也要在同一把锁内判定。
+            daily = ("日线同步", "抄底全市场扫描")
+            conflicts = daily if name in daily else (name,)
             for j in _jobs.values():
-                if j["name"] == name and j["status"] in ("queued", "running"):
+                if j["name"] in conflicts and j["status"] in ("queued", "running"):
                     return None
         job_id = uuid.uuid4().hex[:8]
         _jobs[job_id] = {
             "id": job_id, "name": name, "status": "queued",
             "created": time.time(), "result": None, "error": None,
+            "cancellable": name.startswith(("analyze:", "bottom-analyze:", "试跑分析:", "ai-repair:"))
+                           or name in ("批量分析", "LLM精选"),
             "resources": tuple(resources), "progress": None,
             "started": None, "finished": None,
+            "_account": str(get_settings().db_path),
         }
-    threading.Thread(target=_run, args=(job_id, fn, tuple(resources)), daemon=True).start()
+    try:
+        threading.Thread(target=_run, args=(job_id, fn, tuple(resources)), daemon=True).start()
+    except RuntimeError:
+        # 线程资源耗尽时释放刚登记的任务，避免界面永久排队。
+        with _lock:
+            _jobs.pop(job_id, None)
+        raise
     return job_id
 
 
@@ -93,23 +106,85 @@ def resource_slot(name: str):
         sem.release()
 
 
+class Cancelled(BaseException):
+    """穿过批量任务的单股异常处理，释放资源并停止后续股票。"""
+
+
+def cancel(job_id):
+    with _lock:
+        job = _jobs.get(job_id)
+        if not job or job.get("_account") != str(get_settings().db_path):
+            return False
+        if not job.get("cancellable") or job["status"] not in ("running", "queued"):
+            return False
+        job["cancel_requested"] = True
+        return True
+
+
+def check_cancel():
+    with _lock:
+        if _jobs.get(getattr(_local, "job_id", None), {}).get("cancel_requested"):
+            raise Cancelled()
+
+
+def in_job():
+    return bool(getattr(_local, "job_id", None))
+
+
+def mark_partial(analysis_id):
+    with _lock:
+        job = _jobs.get(getattr(_local,"job_id",None))
+        if job and job["name"].startswith(("analyze:", "bottom-analyze:")):
+            job["quality"] = "partial"
+            if type(analysis_id) is int and analysis_id>0:
+                job["analysis_id"] = analysis_id
+
+
+def stage(label, limit):
+    with _lock:
+        job = _jobs[_local.job_id]
+        job.update(stage=label, limit=limit)
+
+
+def begin_save():
+    with _lock:
+        job = _jobs[_local.job_id]
+        if job.get("cancel_requested"):
+            raise Cancelled()
+        if job["name"].startswith(("analyze:", "bottom-analyze:", "ai-repair:")):
+            job["cancellable"] = False
+        job["stage"] = "正在保存只读复核资料" if job["name"].startswith("ai-repair:") else "正在保存分析结果"
+
+
 def _run(job_id: str, fn, resources: tuple) -> None:
     # 排队获取资源池（DECISION-13）：阻塞在任务自己的线程里，不占 HTTP/调度线程
     sems = [_pool(r) for r in sorted(resources)]
-    for s in sems:
-        s.acquire()
+    acquired = []
     _local.job_id = job_id
     try:
+        for sem in sems:
+            while not sem.acquire(timeout=.15):
+                check_cancel()
+            acquired.append(sem)
+        check_cancel()
         with _lock:
             _jobs[job_id]["status"] = "running"
             _jobs[job_id]["started"] = time.time()
         result = fn()
         with _lock:
             _jobs[job_id].update(status="done", result=str(result), finished=time.time())
+    except Cancelled:
+        with _lock:
+            _jobs[job_id].update(status="cancelled", finished=time.time())
     except Exception as e:
         log.exception("任务 %s 失败", _jobs.get(job_id, {}).get("name", job_id))
         with _lock:
-            _jobs[job_id].update(status="error", error=str(e), finished=time.time())
+            job = _jobs[job_id]
+            job.update(status="error", error=str(e), finished=time.time())
+            for field in ("draft_key", "quality_key"):
+                key = getattr(e, field, None)
+                if isinstance(key, str) and re.fullmatch("[a-f0-9]{32}", key):
+                    job[field] = key
     except BaseException as e:  # 兜底（L2C-4）：不留永久 running/同名锁死；资源池由 finally 归还
         log.error("任务 %s 因非常规异常终止: %s: %s", _jobs.get(job_id, {}).get("name", job_id),
                   type(e).__name__, e)
@@ -117,13 +192,13 @@ def _run(job_id: str, fn, resources: tuple) -> None:
             _jobs[job_id].update(status="error", error=f"{type(e).__name__}: {e}", finished=time.time())
     finally:
         _local.job_id = None
-        for s in reversed(sems):
+        for s in reversed(acquired):
             s.release()
         _save_job_run(job_id)
 
 
 def report(total=None, done=None, failed=None, current_label=None, failures=None,
-           skipped=None) -> None:
+           skipped=None, partial=None) -> None:
     """任务内部进度上报（DECISION-12）：只作用于「当前线程对应的任务」。
 
     三处调用：scheduler.run_daily_cycle（日循环逐只）、批量分析任务体、
@@ -147,6 +222,9 @@ def report(total=None, done=None, failed=None, current_label=None, failures=None
             p["done"] = done
         if failed is not None:
             p["failed"] = failed
+        if partial:
+            p["partial"] = partial
+            job["quality"] = "partial"
         if skipped is not None:
             p["skipped"] = skipped
         if current_label is not None:
@@ -163,10 +241,74 @@ def classify_error(text: str | None) -> str:
     """
     s = text or ""
     low = s.lower()
+    if s == "深度研判未发布，正式判断未改变":
+        return "深度研判未发布，正式判断未改变，可查看研判详情"
     if "正由「" in s or "同股" in s or "分析冲突" in s:  # L2C-5：同股占用冲突单独归类，不再落"模型异常"
         return "任务冲突（该股已在其他任务中分析，稍后重试即可）"
     if "timeout" in low or "timed out" in low or "超时" in s:
-        return "分析超时（模型长时间未返回，可稍后重试）"
+        return "分析超时（数据源或模型响应过慢，已停止本次分析）"
+    if "证据不足" in s:
+        return "证据不足，已暂缓判断，未纳入复盘"
+    if "模型接口连接失败" in s:
+        return "模型接口连接失败，请检查服务地址和网络"
+    if "模型服务鉴权失败" in s:
+        return "模型服务鉴权失败，请检查凭证或访问权限"
+    if "未自动降级" in s:
+        return "模型未接受结构化输出，请检查系统设置。未自动降级重试"
+    if "字段修复未完成" in s:
+        return "字段修复未完成，请在原记录查看状态"
+    # 仅映射已知字段，避免把模型响应、密钥或其它异常文本带入任务提示。
+    if "证据校验失败" in s:
+        from .ai_facts import FIELDS
+        for field in FIELDS.values():
+            for reason in ("引用不存在或方向不符的证据", "重复引用同一证据",
+                           "未在依据中引用两项已核实的数值", "与前后判断不符", "缺少可验证的价格比较",
+                           "超过证据引用上限"):
+                if field + reason in s:
+                    return field + reason + "，未生成正式判断"
+    if "模型 JSON 结构不合规" in s:
+        from .ai_facts import FIELDS
+        for key, title in FIELDS.items():
+            if key in s.split("结构不合规", 1)[1].strip().split(", "):
+                return f"模型返回的{title}结构不合规，未生成正式判断"
+    if "confidence 使用了字符串" in s:
+        return "模型置信度不能使用字符串，应为 0 至 1 的 JSON 数字" + ("。已保留待修复草稿" if "已保留待修复草稿" in s else "")
+    if "字段缺口同时伴有未核实的资金说法" in s:
+        return "置信度或判断变化依据未通过，资金表述也待核实，未生成正式判断"
+    if "的事实引用无效或与原始目录不符" in s:
+        return "事实引用未通过，请查看对应字段和指标"
+    if "模型 JSON 结构不合规" in s and "confidence" not in low and "change_reason" not in low:
+        return "模型 JSON 格式不合规，未生成正式判断"
+    gaps = []
+    if "confidence" in low or "置信度" in s:
+        issue = next((detail for detail in (
+            "缺失", "为空", "数值超出范围", "字符串数值越界或缺少百分号", "字符串格式不明确",
+            "布尔值不合法", "类型不合法",
+        ) if f"confidence {detail}" in low), "缺失或格式不合规")
+        gaps.append(f"模型置信度{issue}")
+    if "未说明结论变化" in s or "change_reason" in low:
+        gaps.append("未说明结论变化的依据")
+    if gaps:
+        return "，".join(gaps) + ("。已保留待修复草稿" if "已保留待修复草稿" in s else "")
+    if "报价、均线数值或高低关系与行情不符" in s:
+        return "报价、均线数值或高低关系与行情不符，请查看核验详情"
+    if "证据校验失败" in s:
+        for reason in (
+            "工具调用编号重复", "查询工具参数不合规", "研究阶段未返回有效要点",
+            "缺少结构化提交", "结构化提交必须独立且唯一", "结构化提交格式异常",
+            "缺少已有持仓的应对动作", "缺少不同依据、风险、结论或反向证据", "缺少分周期方向",
+            "引用的数值与行情不符或少于两项", "正文未引用两项已核实的数值", "失效价缺失或已经满足",
+            "非买入判断包含入场条件或仓位", "空仓却给出了持仓动作", "买入触发价、失效价或持仓动作矛盾", "入场条件的价格已经满足", "买入缺少合规的仓位系数或周期",
+        ):
+            if reason in s:
+                return "证据校验失败，" + reason
+        return "证据校验失败，未生成正式判断"
+    if "日线尚未发布" in s:
+        return "最新收盘日线文件暂未发布，请查看系统设置中的同步状态"
+    if "日线源限流" in s:
+        return "日线源限流，已保存通过校验的文件，稍后可在系统设置继续同步"
+    if "日线" in s:
+        return "日线尚未同步完整，请查看系统设置中的数据状态"
     if "429" in low or "rate limit" in low or "too many requests" in low:
         return "接口限流（429，建议分批分析、稍后再试）"
     if "行情" in s or "k线" in low or "kline" in low:
@@ -257,6 +399,8 @@ def _save_job_run(job_id: str) -> None:
     try:
         with _lock:
             j = _jobs.get(job_id) or {}
+            if j.get("_account") != str(get_settings().db_path):
+                return
             progress = j.get("progress")
             if not progress or not progress.get("total"):
                 return  # 单股分析等无进度任务不落库（结果经 toast 即时可见）
@@ -267,6 +411,7 @@ def _save_job_run(job_id: str) -> None:
                 "name": j["name"], "status": j["status"],
                 "total": int(progress.get("total") or 0), "done": int(progress.get("done") or 0),
                 "failed": int(progress.get("failed") or 0),
+                "partial": int(progress.get("partial") or 0),
                 "failures": dumps(_trim_failures(progress.get("failures") or [])),  # L2C-7 上限
                 "result": j.get("result"),
                 "error_kind": classify_error(j.get("error")) if j["status"] == "error" else None,
@@ -275,8 +420,8 @@ def _save_job_run(job_id: str) -> None:
         with get_db() as db:
             db.execute(
                 """INSERT INTO job_runs
-                   (name, status, total, done, failed, failures, result, error_kind, started_at, finished_at)
-                   VALUES (:name, :status, :total, :done, :failed, :failures, :result, :error_kind, :started_at, :finished_at)""",
+                   (name, status, total, done, failed, partial, failures, result, error_kind, started_at, finished_at)
+                   VALUES (:name, :status, :total, :done, :failed, :partial, :failures, :result, :error_kind, :started_at, :finished_at)""",
                 row,
             )
     except Exception as e:
@@ -305,25 +450,36 @@ def summary() -> dict:
     + 最近一次批量/日循环结果（落库，DECISION-12 补看）。"""
     now = time.time()
     with _lock:
-        jobs = sorted(_jobs.values(), key=lambda j: j["created"], reverse=True)
+        account = str(get_settings().db_path)
+        jobs = sorted((j for j in _jobs.values() if j.get("_account") == account),
+                      key=lambda j: j["created"], reverse=True)
     running, recent_done = [], []
     for j in jobs:
         progress = j.get("progress")
         if j["status"] in ("queued", "running"):
             entry = {"name": j["name"], "status": j["status"], "created": j["created"]}
+            if j.get("cancellable") or j.get("stage"):
+                entry.update(id=j["id"], cancellable=j.get("cancellable"),
+                             stopping=j.get("cancel_requested", False), stage=j.get("stage"),
+                             elapsed=int(now - (j["started"] or j["created"])), limit=j.get("limit"))
             if progress:
                 entry["progress"] = {**progress, "failures": _trim_failures(progress.get("failures") or [])}
             if j["status"] == "queued":
                 entry["queue_ahead"] = _queue_ahead(j)
             running.append(entry)
-        elif j["status"] in ("done", "error") and now - (j.get("finished") or 0) < 180:
+        elif j["status"] in ("done", "error", "cancelled") and now - (j.get("finished") or 0) < 180:
             entry = {
-                "name": j["name"], "status": j["status"],
-                "result": j["result"], "error": j["error"], "finished": j["finished"],
+                "id": j["id"], "name": j["name"], "status": j["status"],
+                "result": j["result"], "finished": j["finished"],
             }
             if progress:
                 entry["progress"] = {**progress, "failures": _trim_failures(progress.get("failures") or [])[:10]}
             if j["status"] == "error":
                 entry["error_kind"] = classify_error(j.get("error"))
+                for field in ("draft_key", "quality_key"):
+                    if j.get(field):
+                        entry[field] = j[field]
+            if j["status"] == "done" and j.get("quality") == "partial":
+                entry.update(quality="partial",analysis_id=j.get("analysis_id"))
             recent_done.append(entry)
-    return {"running": running[:5], "recent_done": recent_done[:5], "last_run": last_run()}
+    return {"running": running, "recent_done": recent_done[:5], "last_run": last_run()}

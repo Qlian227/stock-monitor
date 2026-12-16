@@ -1,0 +1,54 @@
+{% if diag and (diag.pending or diag.rows or diag.details or diag.check or diag.fact_errors or diag.price_unknown or diag.references) %}
+<section class="card aq" id="fund-evidence">
+  {% if diag.fact_errors %}
+  <h2>事实核验未通过</h2>
+  <ul>{% for error in diag.fact_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+  <p>这里只列出核验字段与可对照的数值，未保留原句。</p>
+  {% elif diag.price_unknown %}
+  <p>旧记录只保留了出错的字段和错误类别。未保存原句、声明值及对应行情，无法判断是数值还是高低关系出错。</p>
+  {% endif %}
+  {% if diag.references %}
+  <details><summary>本次引用的已核对事实</summary>
+  <ul>{% for ref in diag.references %}<li>{{ diag.labels.get(ref.field,'事实引用') }} · {{ ref.text }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if diag.pending or diag.details %}
+  <h2>{{ '资金连续性待核实' if diag.continuity else '资金表述待核实' }}</h2>
+  {% if diag.reference %}
+  <p><a href="/analysis/{{ diag.reference.analysis_id }}#fund-evidence">同日较早记录 #{{ diag.reference.analysis_id }} · {{ diag.reference.created_at[11:16] }} 的五日个股净额 →</a><br>仅供另行对照，未补入本次分析。</p>
+  {% endif %}
+  <p>待核的是模型的资金表述。该记录不生成操作建议或监控条件，不参与复盘统计。</p>
+  {% if diag.fields %}<p><b>移除表述的位置</b>　{{ diag.fields|join('、') }}</p>{% endif %}
+  {% if diag.details %}
+  <ul>{% for item in diag.details %}<li><b>{{ diag.labels[item.field] }}</b> · {{ item.claim }}
+    {% if item.end_date %} · 截至 {{ item.end_date }}{% endif %}{% if item.days %} · {{ item.days }} 个交易日{% endif %}
+    <br>{{ item.reason }}{% if item.conflict_date %} · 首个冲突日 {{ item.conflict_date }}{% endif %}
+    {% if item.reported_amount is number %}<br>表述净额 {{ '{:+,.2f}'.format(item.reported_amount) }} 元{% endif %}
+    {% if item.actual_amount is number %}<br>核对净额 {{ '{:+,.2f}'.format(item.actual_amount) }} 元{% endif %}</li>{% endfor %}</ul>
+  <p>原句未留存，无法还原。以上为当时记录的核验类别和原因。</p>
+  {% else %}
+  <p>旧记录未保存被移除的原句和具体核验原因，无法还原当时的分歧。逐日净额只能说明数据本身，无法据此判定原句是否正确。</p>
+  {% endif %}
+  {% endif %}
+  {% if diag.rows %}
+  <h3>个股主力净额 · 分析时的日线记录</h3>
+  {% if diag.reuse %}<p>{{ diag.reuse }} <a href="/analysis/{{ diag.source_id }}#fund-evidence">查看原始记录 →</a></p>{% endif %}
+  <p>{{ diag.fact }}</p>
+  <dl class="aq-funds">{% for day,source,value in diag.rows %}<div><dt>{{ day }} · {{ source }}</dt><dd>{{ value }}{% if value!='缺失' %} 元{% endif %}</dd></div>{% endfor %}</dl>
+  <p>按交易日列示，正数为净流入，负数为净流出。实时行情源可能不提供这项数据。</p>
+  {% elif diag.pending %}<p>原快照缺少可核对的逐日净额。</p>{% endif %}
+  {% if diag.amounts %}
+  <h3>原快照中的其他资金口径</h3>
+  <p>以下数据各有独立口径，不能代替个股主力净额。即使金额接近，也无法据此还原原句或改变历史判断。</p>
+  <dl class="aq-funds">{% for row in diag.amounts %}<div><dt>{{ row.day }} · {{ row.source }}</dt>
+    <dd>{{ row.name }}<br>{{ row.amount }}</dd>
+    {% if row.matches %}<p>与{{ row.matches }}中的待核金额接近，建议核对口径。</p>{% endif %}
+  </div>{% endfor %}</dl>
+  {% endif %}
+  {% if diag.check %}
+  <details {% if not diag.rows %}open{% endif %}><summary>本次核验过程</summary>
+  <dl class="aq-funds">{% for title,value in diag.check %}<div><dt>{{ title }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>
+  <p>仅显示原请求已记录的指标。格式和证据核验通过不保证预测准确。</p></details>
+  {% endif %}
+</section>
+{% endif %}

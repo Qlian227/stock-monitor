@@ -4,101 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}A股监控决策{% endblock %}</title>
-<style>
-  :root { --up: #d43a3a; --down: #1a9c5c; --line: #e3e6ea; --muted: #7a828c; }
-  * { box-sizing: border-box; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; color: #22262b; background: #f6f7f9; }
-  nav { background: #1c2430; padding: 0 24px; display: flex; align-items: center; gap: 4px; }
-  nav .brand { color: #fff; font-weight: 700; margin-right: 24px; padding: 14px 0; }
-  nav a { color: #b9c2cf; text-decoration: none; padding: 14px 14px; font-size: 14px; }
-  nav a:hover, nav a.active { color: #fff; }
-  main { max-width: 1080px; margin: 24px auto; padding: 0 16px; }
-  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; overflow-x: auto; }
-  h2 { font-size: 16px; margin: 4px 0 12px; }
-  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th { text-align: left; color: var(--muted); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  td { padding: 9px 10px; border-bottom: 1px solid #f0f2f4; white-space: nowrap; }
-  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
-  /* 自选股等 13 列密表：收紧字号与内边距，减少横向滚动 */
-  table.dense { font-size: 13px; }
-  table.dense th, table.dense td { padding: 7px 8px; }
-  tr:hover td { background: #fafbfc; }
-  .up { color: var(--up); } .down { color: var(--down); }
-  .badge { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 12px; color: #fff; }
-  .badge.buy { background: var(--up); } .badge.hold { background: #d08700; } .badge.avoid { background: var(--down); }
-  /* 抄底观察名单状态：已现止跌=蓝（最可操作）、阴跌中=琥珀、收复MA20=灰（接近出池） */
-  .badge.st-stabilizing { background: #2b5aed; } .badge.st-falling { background: #d08700; } .badge.st-recovered { background: #7a828c; }
-  .muted { color: var(--muted); font-size: 13px; }
-  .strip { display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 14px; }
-  .strip b { font-size: 15px; }
-  .btn { display: inline-block; border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 12px; font-size: 13px; cursor: pointer; text-decoration: none; color: #22262b; }
-  .btn:hover { background: #f0f4ff; border-color: #b9c8f0; }
-  .btn-primary { background: #2b5aed; border-color: #2b5aed; color: #fff; }
-  .btn-primary:hover { background: #244cd0; }
-  .btn-danger { color: var(--up); }
-  form.inline { display: inline; }
-  input[type=text] { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 14px; width: 130px; }
-  select { border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 13px; background: #fff; color: inherit; max-width: 100%; }
-  /* 服务端排序双控件公共样式（A3/A4：抄底页与扫描页共用；排序状态存 URL query） */
-  .sort-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 10px 0; font-size: 13px; }
-  .th-sort { text-decoration: none; color: inherit; }
-  .th-sort:hover { color: #2b5aed; }
-  .alert { background: #fff8e6; border: 1px solid #f0d896; color: #7a5b00; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
-  .alert-ok { background: #eefaf0; border: 1px solid #b3e0bd; color: #1a6b38; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
-  .kpis { display: flex; gap: 16px; flex-wrap: wrap; }
-  .kpi { flex: 1; min-width: 140px; background: #f8f9fb; border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
-  .kpi .v { font-size: 20px; font-weight: 700; margin-top: 4px; }
-  .disclaimer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px 0 30px; }
-  pre.context { background: #f8f9fb; border: 1px solid var(--line); border-radius: 8px; padding: 14px; font-size: 12.5px; white-space: pre-wrap; word-break: break-all; }
-  ul.reasons { margin: 6px 0; padding-left: 20px; font-size: 14px; }
-  nav { flex-wrap: wrap; }
-  /* 看板持仓编辑：默认收起，点摘要展开，避免表格行被输入框撑高 */
-  details.hold-edit summary { list-style: none; cursor: pointer; color: var(--muted); font-size: 12px; display: inline-block; padding: 2px 0; }
-  details.hold-edit summary::-webkit-details-marker { display: none; }
-  details.hold-edit summary:hover { color: #2b5aed; }
-  details.hold-edit[open] summary { color: #2b5aed; }
-  /* 后台任务完成 toast：顶部浮层，配色沿用 alert/alert-ok 语义（绿=成功、黄=失败），暗色自适应 */
-  #toasts { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 99; display: flex; flex-direction: column; gap: 8px; width: min(620px, 92vw); }
-  .toast { background: #eefaf0; border: 1px solid #b3e0bd; color: #1a6b38; padding: 10px 14px; border-radius: 8px; font-size: 13.5px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: normal; word-break: break-all; animation: toast-in .25s ease-out; }
-  .toast.toast-err { background: #fff8e6; border-color: #f0d896; color: #7a5b00; }
-  @keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
-  @media (prefers-color-scheme: dark) {
-    .toast { background: #16301f; border-color: #2a5c3a; color: #9fdfb4; }
-    .toast.toast-err { background: #332a10; border-color: #6b5518; color: #e8c96a; }
-  }
-  /* —— A5 移动端适配（DECISION-9）：<768px 大表改卡片式。
-        做法 = 单模板响应式重排（模板已逐格补 data-label / 语义 class，见各页注释）：
-        行(tr)变卡片、单元格(td)变「标签 + 内容」两行、表头隐藏、允许换行。
-        本段全部包在 max-width 媒体查询里，>=768px 桌面端零影响。 */
-  @media (max-width: 767.98px) {
-    main { margin: 12px auto; padding: 0 10px; }
-    nav { padding: 0 10px; }
-    nav .brand { margin-right: 8px; padding: 12px 0; }
-    nav a { padding: 12px 8px; font-size: 13px; }
-    .m-cardize, .m-cardize tbody { display: block; }
-    .m-cardize tr { display: block; background: #fff; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; padding: 4px 12px 8px; }
-    .m-cardize tr[hidden] { display: none; }  /* 抄底行展开详情保持可收起（不被上面的 display:block 顶开） */
-    .m-cardize th { display: none; }
-    .m-cardize td { display: block; border-bottom: none; padding: 5px 0 2px; white-space: normal; }
-    .m-cardize td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 11px; }
-    .m-cardize td[colspan] { padding: 4px 0; }
-    .b-extra-grid { gap: 4px 16px; }
-  }
-</style>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+<script defer src="/static/app.js?v=20261216depth"></script>
+<script defer src="/static/search.js"></script>
+<style>@media(min-width:971px) and (max-width:1160px){.main-nav a{padding-inline:7px}.mast-in{gap:10px}#quick{width:190px}}.subnav{overflow-x:auto}</style>
 </head>
 <body>
-<nav>
-  <span class="brand">📈 A股监控决策</span>
-  <a href="/">看板</a>
-  <a href="/scan">扫描</a>
-  <a href="/bottom">抄底</a>
-  <a href="/analyses">决策记录</a>
-  <a href="/paper">模拟盘</a>
-  <a href="/review">复盘</a>
-  <a href="/iterate">迭代</a>
-  <a href="/settings">设置</a>
+{% set path = request.url.path if request is defined else '/' %}
+{% set sections = [('/', '首页'), ('/radar','异动雷达'), ('/research','市场研究'), ('/opportunities','机会发现'), ('/monitor','自选监控'), ('/stock','个股研究'), ('/review','决策复盘'), ('/settings','系统设置')] %}
+{% set parent = '/radar' if path.startswith('/intel') else '/opportunities' if path in ('/scan','/bottom') else '/review' if path in ('/iterate','/analyses') or path.startswith(('/analysis/','/ai/quality')) else '/' + path.split('/')[1] %}
+{% set sub = {'/radar': [('/radar','盘中观察'),('/radar/volume','全市场量能'),('/radar/close','收盘异动'),('/radar/rotation','行业轮动'),('/intel','事件与持仓'),('/radar/replay','异动验证')], '/opportunities': [('/opportunities','条件选股'),('/scan','风格扫描'),('/bottom','抄底观察')], '/review':[('/review','表现跟踪'),('/review/signals','信号验证'),('/analyses','决策记录'),('/ai/quality','分析质量'),('/iterate','策略迭代')]} %}
+<header class="mast">
+  <div class="mast-in">
+    <a class="brand" href="/" aria-label="行情工作台 首页"><img width="28" height="28" src="/static/mark.svg" alt="">行情工作台</a>
+    <nav class="main-nav" aria-label="主导航">
+    {% for url, title in sections %}<a href="{{ url }}"{% if parent == url %} class="active" aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}
+    </nav>
+    <div id="quick" role="search">
+      <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="5.75"/><path d="m12 12 5 5"/></svg>
+      <input id="ticker" role="combobox" type="search" placeholder="代码 / 名称 / 首字母" autocomplete="off" spellcheck="false" maxlength="36" aria-label="查找股票" aria-controls="matches" aria-expanded="false" aria-autocomplete="list">
+      <kbd>/</kbd>
+      <div id="matches" role="listbox" hidden></div>
+    </div>
+  </div>
+</header>
+{% if parent in sub %}
+<nav class="subnav" aria-label="模块导航">
+  {% for url,title in sub[parent] %}<a href="{{ url }}"{% if path == url or (url == '/ai/quality' and path.startswith('/ai/quality/')) or (url == '/analyses' and path.startswith('/analysis/')) %} aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}
 </nav>
+{% endif %}
 <main>
   <div id="toasts"></div>
   <div id="jobs-bar" class="alert" style="display:none"></div>
@@ -106,188 +41,8 @@
   {% if err %}<div class="alert">{{ err }}</div>{% endif %}
   {% if msg %}<div class="alert-ok">{{ msg }}</div>{% endif %}
   {% block body %}{% endblock %}
-  <div class="disclaimer">所有决策由 LLM 基于公开行情数据生成，仅供学习研究参考，不构成任何投资建议。模拟盘使用虚拟资金。</div>
+  <div class="muted" id="last-run"></div>
+  <div class="disclaimer">行情可能延迟。筛选结果和模型分析仅供研究，不构成投资建议。</div>
 </main>
-<script>
-// 提交类操作（分析/结算/回填等）耗时可达几十秒：立即禁用按钮并显示处理中，避免重复点击与"没反应"的错觉
-document.addEventListener("submit", (e) => {
-  const btn = e.submitter || e.target.querySelector("button:not([type]), button[type=submit]");
-  if (btn && !btn.disabled) {
-    btn.disabled = true;
-    btn.textContent = "处理中…";
-  }
-});
-// —— dirty-form 保护：正在输入（任一输入框有焦点或已改过未提交）时，推迟一切刷新类动作
-//（toast/插条先排队，失焦或提交后补放），填表过程不再被打断（DECISION-4）
-let formDirty = false;
-let pendingSince = 0;  // 最早一条排队通知的入队时间；0 = 无积压
-const pendingFlush = [];
-function focusInInput() {
-  const el = document.activeElement;
-  return !!(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT"));
-}
-function inputBusy() {
-  return focusInInput() || formDirty;  // 轮询推迟要同时看焦点与 dirty
-}
-document.addEventListener("input", (e) => {
-  // 复选框（批量分析勾选）不算"填表中"——勾选不该扣住后台完成通知（DECISION-11）
-  if (e.target && e.target.matches && e.target.matches("input:not([type=checkbox]), textarea, select")) formDirty = true;
-});
-document.addEventListener("submit", () => { formDirty = false; runPending(); });
-// 重置也是出路：reset 按钮清空表单即解除排队
-document.addEventListener("reset", () => { formDirty = false; runPending(); });
-document.addEventListener("focusout", () => setTimeout(() => {
-  if (focusInInput()) return;  // 焦点只是挪到另一个输入框：不动（只看焦点，不得被 dirty 挡住）
-  // 焦点已离开表单：无未提交改动则解除保护；排队通知照常补放
-  if (formDirty && !hasUnsubmittedValues()) formDirty = false;  // 填一半又清空/放弃：不再扣住通知
-  runPending();
-}, 0));
-function hasUnsubmittedValues() {
-  for (const el of document.querySelectorAll("input, textarea")) {
-    if (["submit", "button", "reset", "hidden", "checkbox", "radio"].includes(el.type)) continue;
-    if ((el.value || "") !== (el.defaultValue || "")) return true;
-  }
-  return false;
-}
-function whenIdle(fn) {
-  if (inputBusy()) {
-    pendingFlush.push(fn);
-    if (!pendingSince) pendingSince = Date.now();
-    updatePendingHint();
-    // 兜底（批次一 L4-5 挂账）：积压 >3 条或扣住 >60s 强制放行，别让"保护填表"变成"吞通知"
-    if (pendingFlush.length > 3 || Date.now() - pendingSince > 60000) runPending();
-  } else {
-    fn();
-  }
-}
-function runPending() {
-  while (pendingFlush.length) { try { pendingFlush.shift()(); } catch (e) {} }
-  pendingSince = 0;
-  updatePendingHint();
-}
-// —— toast：后台任务完成/失败顶部提示，自动消失（9 秒），多条堆叠逐条展示不覆盖；
-// 悬停暂停自动消失，移开后停留 4 秒再收（批次三挂账：失败清单需要时间看）
-function showToast(text, ok) {
-  const box = document.createElement("div");
-  box.className = "toast" + (ok ? "" : " toast-err");
-  box.textContent = text;
-  document.getElementById("toasts").appendChild(box);
-  let timer = setTimeout(removeBox, 9000);
-  function removeBox() { clearTimeout(timer); if (box.parentNode) box.remove(); }
-  box.addEventListener("mouseenter", () => clearTimeout(timer));
-  box.addEventListener("mouseleave", () => { clearTimeout(timer); timer = setTimeout(removeBox, 4000); });
-}
-// 通知被填表保护扣住时，在任务条旁给一行小字，让"有通知在等"可见（批次一 L4-5 挂账）
-function updatePendingHint() {
-  const el = document.getElementById("pending-hint");
-  if (!el) return;
-  const n = pendingFlush.length;
-  if (n && inputBusy()) {
-    el.style.display = "";
-    el.textContent = "🔔 有 " + n + " 条通知等您离开输入框后显示";
-  } else {
-    el.style.display = "none";
-    el.textContent = "";
-  }
-}
-// 后台任务进度：运行中在提示条原地刷新（结构化进度「3/8 · 当前：谁 · 失败 N」、
-// 排队位次「排队中，前面还有 N 个任务」——DECISION-12/13）；完成改 toast 局部提示，
-// 失败原因用人话分类（error_kind），批量结束附失败清单，不再说"详情见服务日志"。
-let seenDone = null;
-let analyzeBusy = null;  // 上一次的分析类任务占用态；变化才动按钮，避免每 4 秒白动 DOM
-function escJobs(s) {
-  return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-}
-function progressText(j) {
-  const p = j.progress;
-  if (!p) return "";
-  let t = " " + (p.done || 0) + "/" + (p.total || 0);
-  if (p.current_label) t += " · 当前：" + p.current_label;
-  if (p.skipped) t += " · 跳过 " + p.skipped;  // 行级幂等跳过（当日已分析，DECISION-14）
-  if (p.failed) t += " · 失败 " + p.failed;
-  return t;
-}
-// 批量/日循环运行中：行内「分析」与「批量分析」按钮置灰防重复（DECISION-11，用既有 jobs 轮询）
-function updateAnalyzeBtns(busy) {
-  window.analysisBusy = busy;
-  document.querySelectorAll("button.js-analyze").forEach(b => {
-    b.disabled = busy;
-    b.title = busy ? "有分析任务进行中（排队执行），完成后再点" : "";
-  });
-  if (typeof recalcBatch === "function") recalcBatch();  // 批量按钮计数/置灰状态同步
-}
-function renderLastRun(lr) {
-  let el = document.getElementById("last-run");
-  if (!lr) { if (el) el.remove(); return; }
-  if (!el) {
-    el = document.createElement("div");
-    el.id = "last-run";
-    el.className = "muted";
-    el.style.cssText = "font-size:12px;margin:-6px 0 10px";
-    const bar = document.getElementById("jobs-bar");
-    bar.parentNode.insertBefore(el, bar.nextSibling);
-  }
-  const fp = JSON.stringify(lr);
-  if (el.dataset.fp === fp) return;  // 无变化不重建（失败清单 details 展开态不被打断）
-  el.dataset.fp = fp;
-  let html = "上次批量/日循环：" + escJobs(lr.name) + " · " + (lr.status === "done" ? "完成" : "失败")
-    + " · 成功 " + (lr.done || 0) + "/" + (lr.total || 0)
-    + (lr.failed ? " · 失败 " + lr.failed : "") + "（" + escJobs(lr.finished_at || "") + "）";
-  const fl = Array.isArray(lr.failures) ? lr.failures : [];
-  if (fl.length) {
-    html += '<details style="margin-top:2px"><summary style="cursor:pointer">失败清单（' + fl.length + '）</summary>'
-          + '<ul style="margin:4px 0;padding-left:18px">'
-          + fl.map(f => "<li>" + escJobs(f.name || f.symbol) + "：" + escJobs(f.reason || "") + "</li>").join("")
-          + "</ul></details>";
-  }
-  el.innerHTML = html;
-}
-async function pollJobs() {
-  try {
-    const res = await fetch("/jobs/status");
-    const s = await res.json();
-    const bar = document.getElementById("jobs-bar");
-    if (bar) {
-      if (s.running && s.running.length) {
-        bar.style.display = "";
-        bar.textContent = "⏳ 后台任务: " + s.running.map(j =>
-          j.status === "queued"
-            ? j.name + "（排队中" + (j.queue_ahead ? "，前面还有 " + j.queue_ahead + " 个任务" : "，即将运行") + "）"
-            : j.name + progressText(j)
-        ).join("；");
-      } else {
-        bar.style.display = "none";
-      }
-    }
-    // 分析类任务（批量/单股/收盘日循环/精选）运行中置灰分析入口（L2C-1：日循环也逐只分析，
-    // 与其并发的行内分析会同股冲突，一并纳入置灰）
-    const busy = !!(s.running || []).some(j =>
-      j.name === "批量分析" || j.name === "收盘日循环" || j.name === "LLM精选"
-      || (j.name || "").startsWith("analyze:"));
-    if (busy !== analyzeBusy) { analyzeBusy = busy; updateAnalyzeBtns(busy); }
-    renderLastRun(s.last_run);
-    const done = {};
-    for (const j of s.recent_done || []) done[j.name + "@" + j.finished] = j;
-    if (seenDone === null) { seenDone = done; return; }  // 首次载入只记录，不弹历史任务
-    for (const [k, j] of Object.entries(done)) {
-      if (seenDone[k]) continue;
-      const ok = j.status !== "error";
-      let text;
-      if (ok) {
-        text = "✅ 任务完成: " + j.name + (j.result ? " —— " + j.result : "");
-        const fl = (j.progress && j.progress.failures) || [];
-        if (fl.length) text += "。失败：" + fl.map(f => (f.name || f.symbol) + "（" + f.reason + "）").join("；");
-      } else {
-        // 失败原因人话分类（DECISION-12），不拼原始异常；服务端日志仍留全量堆栈
-        text = "❌ 任务失败: " + j.name + " —— " + (j.error_kind || "详见服务日志");
-      }
-      whenIdle(() => showToast(text, ok));
-    }
-    seenDone = done;
-  } catch (e) { /* 忽略，下轮再试 */ }
-}
-pollJobs();
-setInterval(pollJobs, 4000);
-</script>
 </body>
 </html>

@@ -1,0 +1,28 @@
+.depth{scroll-margin-top:110px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.depth.card{padding:22px 24px;background:linear-gradient(130deg,#f1f6ff 0,white 39%);border-color:#d4deef}
+.depth-head,.depth form{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.depth .depth-head h2{margin:0;font-size:16px}
+.depth-tag{background:#e1edff;color:#244da3;font-size:12px;line-height:22px;padding:0 9px;border-radius:5px}
+.depth .depth-asof{margin-top:6px}
+.depth .depth-question{font-size:21px;line-height:1.5;margin:18px 0 6px;color:#122747}
+.depth p{font-size:14px;line-height:1.8;margin:8px 0 14px}
+.depth .depth-hint,.depth footer{color:#536985;font-size:13px}
+.depth-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:18px 0}
+.depth-block{display:flex;flex-direction:column;padding:16px 18px;border:1px solid var(--line);background:#fff;border-radius:9px}
+.depth-block h4{font-size:15px;margin:0;display:flex;align-items:center;gap:8px;color:var(--ink)}
+.depth-block h4:before{content:"";display:inline-block;background:#335fd4;height:15px;width:3px;border-radius:2px}
+.depth-block:nth-child(2) h4:before{background:#a06f27}
+.depth-block:nth-child(n+3) h4:before{background:#268277}
+.depth-facts{margin-top:auto;border-top:1px solid #e6ebf4;padding-top:8px;color:#415575;font-size:13px;line-height:1.6}
+.depth-facts>div{display:flex;gap:7px;margin-top:4px}
+.depth-facts .mono{color:#325fa9;white-space:nowrap}
+.depth footer{line-height:1.7}
+.depth-compact{border-radius:8px;padding:13px 14px;margin-top:12px;background:#f3f7ff}
+.depth-compact .depth-head h2,.depth-compact .depth-question{font-size:14.5px}
+.depth-compact .depth-question{margin-top:12px}
+.depth-compact p{font-size:13px;margin:6px 0 10px}
+.btn.deep-action{border-color:#bdceef;background:#f3f7ff;color:#1e4cad;font-weight:600;padding:7px 12px}
+.btn.deep-action:hover{background:#e1ebff}
+.depth .depth-alert{color:#875100}
+.depth-progress{color:#264d9a}
+@media(max-width:740px){.depth-grid{grid-template-columns:minmax(0,1fr);gap:10px}.depth.card{padding:15px}.depth-block{padding:13px}.depth .depth-question{font-size:17px}.depth-compact .depth-question{font-size:15px}}

@@ -1,12 +1,21 @@
 """抄底观察模块测试：kline_stats 口径、粘性状态机（进池/流转/出池/复活）、
 全市场扫描、手动加入、路由校验、页面渲染。"""
+import numpy as np
 import pandas as pd
 import pytest
 
 from stock_monitor import bottom, cache
 from stock_monitor.analyzer import format_context
+from stock_monitor.datasource import history, listings, stock
 from stock_monitor.db import get_db, get_setting, now
 from stock_monitor.web import routes
+
+
+@pytest.fixture(autouse=True)
+def isolate_closed_prices():
+    cache.invalidate("closed:")
+    yield
+    cache.invalidate("closed:")
 
 
 def _loc(resp) -> str:
@@ -19,9 +28,32 @@ def make_df(closes, volumes=None):
     n = len(closes)
     vols = volumes or [1000.0] * n
     return pd.DataFrame({
-        "date": [f"d{i:03d}" for i in range(n)],
+        "date": pd.bdate_range(end="2025-12-11", periods=n).strftime("%Y-%m-%d"),
         "open": closes, "close": closes, "high": closes, "low": closes, "volume": vols,
     })
+
+
+def mock_window(monkeypatch, by_symbol, *, day="2026-12-11"):
+    """不同长度的股票序列右对齐，模拟上市或中途停牌。"""
+    dates = tuple(d.strftime("%Y-%m-%d") for d in pd.bdate_range(end=day, periods=history.HORIZON))
+    codes = tuple(sorted(by_symbol))
+    closes = np.full((len(codes), len(dates)), np.nan)
+    volume = np.full_like(closes, np.nan)
+    for i, sym in enumerate(codes):
+        df = by_symbol[sym]
+        closes[i, -len(df):] = df.close
+        volume[i, -len(df):] = df.volume
+
+    def local_window(asof, bars, *, sync=False, partial=False, progress=None):
+        if progress:
+            progress(bars, bars)
+        c = closes[:, -bars:]
+        return history.Window(dates[-bars:], codes, c, c, c, c, volume[:, -bars:],
+                              np.full_like(c, np.nan), np.isfinite(c).all(axis=1))
+
+    monkeypatch.setattr(history, "expected_day", lambda snapshot: day)
+    monkeypatch.setattr(history, "window", local_window)
+    monkeypatch.setattr(stock, "fetch_daily", lambda *args, **kwargs: pytest.fail("扫描不应逐股请求"))
 
 
 # 标准形态：26 根，深跌 -18.2%、连跌 5、10日涨 0 → 进池门槛全过、状态 falling
@@ -103,21 +135,12 @@ class TestFullScan:
                 "f24": f24, "f109": f109, "f62": -3e7, "f100": "白酒", "f115": 30.0}
 
     def _run_scan(self, monkeypatch, rows, df_by_sym):
-        import stock_monitor.scanner as scanner_mod
-        from stock_monitor.datasource import stock as ds
-
-        captured = {}
-        monkeypatch.setattr(bottom.time, "sleep", lambda s: None)  # 失败重试路径不真等
-
-        def fake_fetch_sorted(fid, po, pages=2):
-            captured["pages"] = pages  # 锁住抓取深度：防止改小复活榜位饥饿缺陷
-            return rows, 5558
-
-        monkeypatch.setattr(scanner_mod, "_fetch_sorted", fake_fetch_sorted)
-        monkeypatch.setattr(ds, "fetch_daily", lambda s, bars=80: df_by_sym.get(s))
-        counts = bottom.full_scan()
-        assert captured["pages"] == 60  # 60页×100 ≥ 全市场总量
-        return counts
+        for r in rows:
+            if r["f12"] in df_by_sym:
+                r["f2"] = float(df_by_sym[r["f12"]].close.iloc[-1])
+        monkeypatch.setattr(listings, "market_snapshot", lambda: {"date": "2026-12-11", "rows": rows})
+        mock_window(monkeypatch, df_by_sym)
+        return bottom.full_scan()
 
     def test_scan_enters_gates_and_skips_others(self, tmp_db, monkeypatch):
         rows = [self._row("600001", "深跌股"), self._row("600002", "平淡股"), self._row("600003", "ST惨案")]
@@ -139,23 +162,44 @@ class TestFullScan:
         with get_db() as db:
             assert db.execute("SELECT status FROM bottom_watchlist WHERE symbol='600005'").fetchone()["status"] == "stabilizing"
 
-    def test_scan_failure_retry_then_counted(self, tmp_db, monkeypatch):
-        """拉取失败的股票不炸整轮，计入 kline_failed。"""
-        rows = [self._row("600001", "深跌股"), self._row("600004", "拉取失败")]
+    def test_limited_history_skipped_no_individual_retries(self, tmp_db, monkeypatch):
+        rows = [self._row("600001", "深跌股"), self._row("600004", "次新")]
+        result = self._run_scan(monkeypatch, rows, {"600001": make_df(DEEP), "600004": make_df(DEEP[-12:])})
+        assert result["entered"] == 1 and result["kline_failed"] == 1
+        assert result["quote_day"] == bottom.watch_rows()[0]["quote_day"] == "2026-12-11"
 
-        import stock_monitor.scanner as scanner_mod
-        from stock_monitor.datasource import stock as ds
+    def test_severe_price_mismatch_never_changes_watchlist(self, tmp_db, monkeypatch):
+        rows = [self._row("600001", "深跌股")]
+        self._run_scan(monkeypatch, rows, {"600001": make_df(DEEP)})
+        original = bottom.watch_rows()
+        mock_window(monkeypatch, {"600001": make_df(EXIT)})
+        with pytest.raises(history.HistoryUnavailable):
+            bottom.full_scan()
+        assert bottom.watch_rows() == original
 
-        monkeypatch.setattr(scanner_mod, "_fetch_sorted", lambda fid, po, pages=2: (rows, 5558))
+    def test_intraday_snapshot_does_not_replace_closed_prices(self, tmp_db, monkeypatch):
+        monkeypatch.setattr(listings, "market_snapshot",
+                            lambda: {"date": "2026-12-11", "rows": [self._row("600001", "深跌股")]})
+        mock_window(monkeypatch, {"600001": make_df(STAB)}, day="2026-12-10")
+        progress = []
+        result = bottom.full_scan(progress=lambda done, total: progress.append((done, total)))
+        assert progress == [(history.HORIZON, history.HORIZON)]
+        assert result["quote_day"] == "2026-12-10"
+        assert bottom.watch_rows()[0]["price"] == 9.2
 
-        def fake_fetch(s, bars=80):
-            if s == "600004":
-                raise RuntimeError("down")
-            return make_df(DEEP)
+    def test_full_scan_db_writes_are_atomic(self, tmp_db, monkeypatch):
+        rows = [self._row("600001", "甲"), self._row("600002", "乙")]
+        save = bottom._save_stats
 
-        monkeypatch.setattr(ds, "fetch_daily", fake_fetch)
-        counts = bottom.full_scan()
-        assert counts["entered"] == 1 and counts["kline_failed"] == 1
+        def broken(db, symbol, *args, **kwargs):
+            if symbol == "600002":
+                raise RuntimeError("模拟落库失败")
+            return save(db, symbol, *args, **kwargs)
+
+        monkeypatch.setattr(bottom, "_save_stats", broken)
+        with pytest.raises(RuntimeError):
+            self._run_scan(monkeypatch, rows, {r["f12"]: make_df(DEEP) for r in rows})
+        assert bottom.watch_rows() == [] and get_setting(bottom.FULL_SCAN_KEY) is None
 
     def test_reactivate_after_exit(self, tmp_db, monkeypatch):
         """出池股重新深跌会复活：新观察周期（first_seen 重置、exit_reason 清空）。"""
@@ -184,9 +228,7 @@ class TestRefreshMembers:
                 (symbol, name, status))
 
     def _mock_fetch(self, monkeypatch, df_by_sym):
-        from stock_monitor.datasource import stock as ds
-
-        monkeypatch.setattr(ds, "fetch_daily", lambda s, bars=80: df_by_sym.get(s))
+        mock_window(monkeypatch, df_by_sym)
 
     def test_transition_falling_to_stabilizing_to_exited(self, tmp_db, monkeypatch):
         self._seed()
@@ -207,7 +249,6 @@ class TestRefreshMembers:
     def test_fetch_failure_retains_old_status(self, tmp_db, monkeypatch):
         self._seed()
         self._mock_fetch(monkeypatch, {})  # 全部失败
-        monkeypatch.setattr(bottom.time, "sleep", lambda s: None)  # 失败重试路径不真等
         counts = bottom.refresh_members()
         assert counts["refreshed"] == 0 and counts["failed"] == 1 and counts["transitions"] == 0
         with get_db() as db:
@@ -274,7 +315,7 @@ class TestWatchAdd:
 
 
 class TestAnalyzeEvidence:
-    def test_lines_and_limit_down_note(self, monkeypatch):
+    def test_lines_and_limit_down_note(self, tmp_db, monkeypatch):
         closes = [10.0] * 25 + [7.9]  # 末日 -21%，20cm 板算收盘跌停
         from stock_monitor.datasource import stock as ds
 
@@ -284,7 +325,7 @@ class TestAnalyzeEvidence:
         assert any("近10个交易日仅" in x for x in lines)
         assert any("收盘跌停" in x and "20cm" in x for x in lines)
 
-    def test_failure_degrades_to_none(self, monkeypatch):
+    def test_failure_degrades_to_none(self, tmp_db, monkeypatch):
         from stock_monitor.datasource import stock as ds
 
         def boom(s, bars=80):
@@ -372,9 +413,12 @@ class TestRoutes:
         captured = {}
         monkeypatch.setattr(routes.jobs, "find_running", lambda name: None)
         monkeypatch.setattr(routes.jobs, "submit", lambda name, fn, **kw: captured.update(name=name, fn=fn, kw=kw) or "job1")
-        monkeypatch.setattr(bottom, "full_scan",
-                            lambda: {"universe": 2, "kline_ok": 2, "kline_failed": 0,
-                                     "entered": 1, "transitions": 0, "exited": 0})
+        def scan(progress):
+            assert callable(progress)
+            return {"universe": 2, "kline_ok": 2, "kline_failed": 0, "quote_day": "2026-12-11",
+                    "entered": 1, "transitions": 0, "exited": 0}
+
+        monkeypatch.setattr(bottom, "full_scan", scan)
         resp = routes.bottom_full_scan(_fake_request())
         assert "msg=" in _loc(resp) and captured["name"] == "抄底全市场扫描"
         assert "新入池 1" in captured["fn"]()
@@ -465,7 +509,7 @@ class TestTemplateRender:
     def test_criteria_buttons_and_sticky_copy(self):
         html = self._render()
         assert "近20个交易日跌幅 ≤ -15%" in html and "近10日上涨 ≤ 4 次" in html
-        assert "粘性" in html and "已现止跌" in html and "收复MA20" in html
+        assert "入选与移出规则" in html and "已现止跌" in html and "收复MA20" in html
         assert 'action="/bottom/scan/full"' in html and 'action="/bottom/watch"' in html
         assert 'action="/bottom/analyze/600001"' in html
         assert "连续未涨" in html and "MA20乖离" in html
@@ -481,7 +525,9 @@ class TestTemplateRender:
         assert 'data-label="板块"' in html  # 板块不再是常显列表头，进展开详情
         assert "openSector('600001')" in html and "白酒" in html
         assert "+1.2%" in html and 'class="up"' in html  # 板块今日涨跌徽章（红涨）
-        assert "sector-modal" in html and "/bottom/sector/" in html
+        from pathlib import Path
+        assert "sector-modal" in html and "/static/bottom.js" in html
+        assert "/bottom/sector/" in (Path(routes.__file__).parent / "static/bottom.js").read_text()
         html2 = self._render()
         assert "openSector('600001')" in html2  # 有行业但 boards 缺行情时仍可点开（弹窗内提示）
         rows = [dict(self._row_dict())]  # industry 为空
@@ -552,3 +598,99 @@ class TestFormatContextEvidence:
         s["stock"]["extra_evidence"] = ["连续 5 日未涨（平盘计跌）"]
         text = format_context(s)
         assert "【补充证据】" in text and "连续 5 日未涨" in text
+
+
+def test_local_history_is_shared_by_manual_add_analysis_and_sector(tmp_db, monkeypatch):
+    from stock_monitor.datasource import board
+
+    cache.invalidate()
+    prices = [10.0] * 54 + STAB
+    by_symbol = {f"60000{i}": make_df(prices) for i in range(3)}
+    mock_window(monkeypatch, by_symbol)
+    cache.store("listings:market", 120, {"date": "2026-12-11",
+                                        "rows": [{"f12": code, "f2": STAB[-1]} for code in by_symbol]})
+    monkeypatch.setattr(board, "board_constituents", lambda code, n: [{"code": c} for c in by_symbol])
+    try:
+        assert bottom.watch_add("600001", "甲")[0]
+        assert bottom.watch_rows()[0]["quote_day"] == "2026-12-11"
+        assert any("2026-12-11" in line for line in bottom.analyze_evidence("600001"))
+        assert bottom._composite_trend("BK0001")["last_date"] == "2026-12-11"
+    finally:
+        cache.invalidate()
+
+
+def test_manual_analysis_never_reads_open_or_future_candle(tmp_db, monkeypatch):
+    from datetime import datetime
+
+    class Morning(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2026, 12, 10, 11, tzinfo=tz)
+
+    monkeypatch.setattr(history, "datetime", Morning)
+    df = make_df(DEEP + [10.9, 11])
+    df["date"] = pd.bdate_range(end="2026-12-11", periods=len(df)).strftime("%Y-%m-%d")
+    monkeypatch.setattr(stock, "fetch_daily", lambda *a, **kw: df)
+    assert bottom.watch_add("600001", "甲")[0]
+    row = bottom.watch_rows()[0]
+    assert row["quote_day"] == "2026-12-09" and row["price"] == 9.0
+
+
+def test_stale_heartbeat_cannot_reverse_newer_state(tmp_db, monkeypatch):
+    mock_window(monkeypatch, {"600001": make_df(STAB)})
+    assert bottom.watch_add("600001", "甲")[0]
+    current = bottom.watch_rows()
+    mock_window(monkeypatch, {"600001": make_df(EXIT)}, day="2026-12-10")
+    feedback = bottom.refresh_members()
+    assert feedback["transitions"] == 0
+    assert bottom.watch_rows() == current
+
+
+def test_heartbeat_skips_mismatched_price_without_skipping_others(tmp_db, monkeypatch):
+    cache.invalidate()
+    mock_window(monkeypatch, {"600001": make_df(DEEP), "600002": make_df(DEEP)})
+    for sym in ("600001", "600002"):
+        assert bottom.watch_add(sym, sym)[0]
+    mock_window(monkeypatch, {"600001": make_df(EXIT), "600002": make_df(STAB)})
+    cache.store("listings:market", 120, {"date": "2026-12-11",
+                                        "rows": [{"f12": "600001", "f2": 9.0}, {"f12": "600002", "f2": 9.2}]})
+    try:
+        counts = bottom.refresh_members()
+        rows = {r["symbol"]: r for r in bottom.watch_rows()}
+        assert counts["refreshed"] == 1 and counts["failed"] == 1
+        assert rows["600001"]["price"] == 9.0 and rows["600002"]["price"] == 9.2
+        assert bottom.analyze_evidence("600001") is None
+    finally:
+        cache.invalidate()
+
+
+def test_thresholds_stable_at_exact_percentage_boundaries():
+    # 11.5 / 12.5 的二进制浮点尾差不应导致恰好 -8% 的标的提前出池。
+    row = bottom.kline_stats("600001", make_df([12.5]*25 + [11.5]))
+    assert bottom.status_for(row) != "exited"
+
+
+def test_manual_readd_cannot_overwrite_newer_closed_day(tmp_db, monkeypatch):
+    mock_window(monkeypatch, {"600001": make_df(STAB)})
+    assert bottom.watch_add("600001", "甲")[0]
+    saved = bottom.watch_rows()
+    mock_window(monkeypatch, {"600001": make_df(DEEP)}, day="2026-12-10")
+    ok, msg = bottom.watch_add("600001", "甲")
+    assert not ok and "收盘日" in msg
+    assert bottom.watch_rows() == saved
+
+
+def test_evidence_does_not_claim_more_history_than_available(tmp_db, monkeypatch):
+    mock_window(monkeypatch, {"600001": make_df(STAB)})
+    lines = bottom.analyze_evidence("600001")
+    assert any("近26日最高收盘" in line for line in lines)
+
+
+def test_full_scan_rejects_market_snapshot_older_than_local_calendar(tmp_db, monkeypatch):
+    rows = [{"f12": "600001", "f14": "深跌股", "f2": 9.0, "f3": -2.0,
+             "f8": 2.0, "f10": 1.5, "f100": "白酒"}]
+    monkeypatch.setattr(listings, "market_snapshot", lambda: {"date": "2026-12-10", "rows": rows})
+    mock_window(monkeypatch, {"600001": make_df(DEEP)}, day="2026-12-11")
+    with pytest.raises(history.HistoryUnavailable, match="滞后"):
+        bottom.full_scan()
+    assert bottom.watch_rows() == [] and get_setting(bottom.FULL_SCAN_KEY) is None

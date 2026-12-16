@@ -1,95 +1,110 @@
-"""历史回填验证：用过去真实历史行情跑通 决策→模拟盘→复盘 全链路。
+"""本地历史验证。决策以 D 日收盘为准，保留随后完整的 20 个交易日供复盘。
 
-用法:
-  uv run python -m stock_monitor.backfill --symbols 600519,000858 --days 10           # 真实 LLM
-  uv run python -m stock_monitor.backfill --symbols 600519 --days 10 --mock           # 规则决策验证链路
-
-- 每个回填日 D 只用 ≤D 的数据组装快照（个股K线切片 + 大盘/恒指历史K线；
-  板块当日表现/资金流/新闻/汇率为当日接口，无法回溯，标注缺失由 prompt 忽略）
-- buy 决策以 D+1 开盘价成交（引擎规则不变），逐日结算
-- 决策落库 created_at = D 日 15:15；结束后自动跑复盘评估
-成本提示: 真实 LLM 模式调用次数 = 股票数 × days
+python -m stock_monitor.backfill --symbols 600519,000858 --days 10 --mock
+去掉 --mock 会调用模型，每个股票、版本、交易日最多发起一次决策。
 """
 import argparse
+import fcntl
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from . import analyzer
-from .datasource import kline
-from .datasource.market import TC_INDEX_SYMBOLS, _match_board
-from .datasource.stock import fetch_daily
-from .db import dumps, get_db, init_db, loads
+from .config import get_settings
+from .datasource import history, kline
+from .datasource.market import CHINA_INDICES, TC_INDEX_SYMBOLS
+from .datasource.stock import normalize_symbol
+from .db import dumps, get_db, init_db
 from .indicators import indicators_snapshot
-from .paper import engine
 from .review import evaluator
 
 log = logging.getLogger(__name__)
 
-# 回填可用历史K线的指数（美股指数腾讯只回最新一根，回填时标注缺失）
-BACKFILL_INDICES = ["上证指数", "深证成指", "创业板指", "沪深300", "恒生指数"]
+MAX_DAYS = 20
+# 15:15 不能使用当日尚未收盘的海外指数，历史快照只纳入有当日记录的沪深指数。
+BACKFILL_INDICES = tuple(CHINA_INDICES)
+_PRICES = ["open", "high", "low", "close"]
 
 
-def _index_asof_cache(names: list[str], bars: int = 140) -> dict[str, pd.DataFrame]:
-    out = {}
-    for n in names:
+def _index_asof_cache(names, bars=140):
+    def load(name):
         try:
-            out[n] = kline.fetch_kline(TC_INDEX_SYMBOLS[n], bars=bars, fq="")
-        except Exception as e:
-            log.warning("回填取指数K线失败 %s: %s", n, e)
-    return out
+            return kline.fetch_kline(TC_INDEX_SYMBOLS[name], bars=bars, fq="")
+        except Exception as exc:
+            log.warning("回填取指数日线失败 %s: %s", name, exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return {n: df for n, df in zip(names, pool.map(load, names)) if df is not None}
 
 
-def _index_asof(name: str, hist: pd.DataFrame | None, date: str) -> dict | None:
+def _index_asof(name, hist, day):
     if hist is None:
         return None
-    sub = hist[hist["date"] <= date]
-    if len(sub) < 6:
+    sub = hist[hist["date"] <= day].tail(6)
+    if len(sub) < 6 or sub.iloc[-1]["date"] != day:
         return None
-    last, prev, p5 = sub.iloc[-1], sub.iloc[-2], sub.iloc[-6]
-    return {
-        "name": name,
-        "price": float(last["close"]),
-        "pct_change": round((float(last["close"]) / float(prev["close"]) - 1) * 100, 2),
-        "change": round(float(last["close"]) - float(prev["close"]), 2),
-        "pct_change_5d": round((float(last["close"]) / float(p5["close"]) - 1) * 100, 2),
-    }
+    prices = sub["close"].to_numpy(dtype=float)
+    if not np.isfinite(prices).all() or min(prices) <= 0:
+        return None
+    last, prev, p5 = map(float, (prices[-1], prices[-2], prices[0]))
+    return {"name": name, "date": day, "price": last, "change": round(last - prev, 2),
+            "pct_change": round((last / prev - 1) * 100, 2),
+            "pct_change_5d": round((last / p5 - 1) * 100, 2)}
 
 
-def backfill_snapshot(symbol: str, df: pd.DataFrame, date: str, index_hist: dict, name: str) -> dict:
-    """组装 D 日时点快照：只使用 ≤D 的数据。"""
-    sub = df[df["date"] <= date]
-    if len(sub) < 26:
-        raise ValueError(f"{symbol} 在 {date} 前数据不足")
-    bar, prev = sub.iloc[-1], sub.iloc[-2]
+def fetch_daily(symbol, bars):
+    """无本地面板时取未复权行情。不能使用以今天为锚点的前复权价格。"""
+    code, prefix = normalize_symbol(symbol)
+    return kline.fetch_kline(prefix + code, bars=bars, fq="")
 
-    stock_ctx = {
-        "symbol": symbol,
-        "name": name,
-        "spot": {
-            "code": symbol, "name": name,
-            "price": float(bar["close"]),
-            "pct_change": round((float(bar["close"]) / float(prev["close"]) - 1) * 100, 2),
-            "change": round(float(bar["close"]) - float(prev["close"]), 2),
-            "open": float(bar["open"]), "high": float(bar["high"]), "low": float(bar["low"]),
-            "prev_close": float(prev["close"]),
-            "volume": float(bar["volume"]), "amount": None,
-        },
-        "indicators": indicators_snapshot(sub),
-        "industry": None, "concepts": [], "board_today": None,
-        "fund_flow": None,   # 资金流接口只有当日数据，无法回溯
-        "news": None,        # 新闻同理
-    }
-    market_ctx = {
-        "china": [x for x in (_index_asof(n, index_hist.get(n), date) for n in BACKFILL_INDICES if n != "恒生指数") if x],
-        "overseas": [x] if (x := _index_asof("恒生指数", index_hist.get("恒生指数"), date)) else [],
-        "usdcny": None,
-    }
-    return {
-        "stock": stock_ctx,
-        "market": market_ctx,
-        "pulse": None,   # 市场脉动证据为当日接口，无法回溯，标注缺失由 prompt 忽略
-    }
+
+def _stock_days(symbol, panel, calendar, days):
+    # 时间轴来自已收盘的全市场交易日，不随单股在 D 日以后的停复牌变化。
+    if (panel and symbol in panel.symbols and panel.dates[0] <= calendar[-days-25]
+            and panel.dates[-1] >= calendar[-1]):
+        i = panel.symbols.index(symbol)
+        frame = pd.DataFrame({"date": panel.dates, **{
+            field: getattr(panel, field)[i] for field in (*_PRICES, "volume", "previous")}})
+    else:
+        frame = fetch_daily(symbol, bars=180)
+    return frame.set_index("date").reindex(calendar).rename_axis("date").reset_index()
+
+
+def backfill_snapshot(symbol: str, df: pd.DataFrame, date: str, index_hist: dict) -> dict:
+    """只使用截至 D 的连续日线。复权锚定 D，保留 D 日原价与当时参考昨收。"""
+    sub = df[df["date"] <= date].copy()
+    cols = [*_PRICES, "volume"]
+    if "previous" in sub:
+        cols.append("previous")
+    values = sub[cols].to_numpy(dtype=float)
+    invalid = np.flatnonzero(~np.isfinite(values).all(axis=1) | (values <= 0).any(axis=1))
+    if len(invalid):
+        sub = sub.iloc[invalid[-1]+1:].copy()
+    if len(sub) < 26 or sub.iloc[-1]["date"] != date:
+        raise ValueError(f"{symbol} 在 {date} 缺当日收盘或连续日线不足 26 根")
+    basis = "未复权日线，涨跌按相邻收盘计算"
+    if "previous" in sub:
+        # 与本地复盘的逐日 close / previous 连乘同口径，不能让 D 后除权改变决策价。
+        prices = sub[_PRICES].to_numpy(dtype=float, copy=True)
+        links = sub["previous"].to_numpy(dtype=float)[1:] / prices[:-1, 3]
+        prices[:-1] *= np.cumprod(links[::-1])[::-1, None]
+        sub[_PRICES] = np.round(prices, 10)
+        basis = "以决策日为锚，按每日参考昨收衔接"
+    indicators = indicators_snapshot(sub)
+    if not indicators:
+        raise ValueError(f"{symbol} 在 {date} 指标不可用")
+    bar, prev = sub.iloc[-1], float(sub.iloc[-2]["close"])
+    spot = {"code": symbol, "name": symbol, "date": date, "price_basis": basis,
+            "price": float(bar["close"]), "prev_close": prev, "pct_change": indicators["pct_change_1d"],
+            "change": round(float(bar["close"]) - prev, 4),
+            **{field: float(bar[field]) for field in ("open", "high", "low", "volume")}}
+    china = [item for n in BACKFILL_INDICES if (item := _index_asof(n, index_hist.get(n), date))]
+    return {"as_of": date, "stock": {"symbol": symbol, "name": symbol, "spot": spot, "indicators": indicators},
+            "market": {"china": china, "overseas": [], "usdcny": None}, "pulse": None}
 
 
 def mock_decide(snapshot: dict) -> dict:
@@ -112,8 +127,8 @@ def mock_decide(snapshot: dict) -> dict:
         "summary": "[mock] 规则决策：链路验证用",
         "price_at_decision": snapshot["stock"]["spot"]["price"],
         "strategy_version": "mock",
-        "suggested_position": 1.0,
-        "holding_period": "mid",
+        "suggested_position": None,
+        "holding_period": None,
         "invalidation": "[mock] 无",
         "industry": "",
         "snapshot": snapshot,
@@ -121,139 +136,108 @@ def mock_decide(snapshot: dict) -> dict:
 
 
 def run(symbols: list[str], days: int, use_mock: bool, version: str) -> dict:
-    from .datasource.stock import fetch_name
-
-    init_db()
-    summary = {"decisions": 0, "errors": 0}
-    # 指数历史K线全量拉一次复用
-    index_hist = _index_asof_cache(BACKFILL_INDICES)
-
-    for symbol in symbols:
-        try:
-            df = fetch_daily(symbol, bars=180)
-            all_dates = df["date"].tolist()
-            # 决策日窗口：留出 21 根K线保证 T+20 可评估
-            decision_days = all_dates[-(days + 21):-21]
-            name = fetch_name(symbol)
-        except Exception as e:
-            log.error("回填准备失败 %s: %s", symbol, e)
-            summary["errors"] += 1
-            continue
-
-        for d in decision_days:
-            try:
-                snapshot = backfill_snapshot(symbol, df, d, index_hist, name)
-                if use_mock:
-                    record = mock_decide(snapshot)
-                else:
-                    record = analyzer.analyze_snapshot(snapshot, version)
-                with get_db() as db:
-                    cur = db.execute(
-                        """INSERT INTO analyses (symbol, name, decision, confidence, reasons, risks, summary,
-                                                 price_at_decision, strategy_version, snapshot,
-                                                 suggested_position, holding_period, invalidation,
-                                                 holder_action, entry_trigger, source, created_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'backfill', ?)""",
-                        (record["symbol"], record["name"], record["decision"], record["confidence"],
-                         dumps(record["reasons"]), dumps(record["risks"]), record["summary"],
-                         record["price_at_decision"], record["strategy_version"], dumps(record["snapshot"]),
-                         record["suggested_position"], record["holding_period"], record["invalidation"],
-                         record.get("holder_action") or "", record.get("entry_trigger") or "",
-                         f"{d} 15:15:00"),
-                    )
-                    record["id"] = cur.lastrowid
-                trade_id = engine.handle_decision(record, decision_time=f"{d} 15:15:00")
-                if trade_id:
-                    with get_db() as db:
-                        db.execute("UPDATE analyses SET trade_id = ? WHERE id = ?", (trade_id, record["id"]))
-                summary["decisions"] += 1
-            except Exception as e:
-                log.exception("回填决策失败 %s@%s: %s", symbol, d, e)
-                summary["errors"] += 1
-
-        # 逐日结算该股决策窗口之后的全部交易日
-        last = all_dates[-1]
-        settle_days = [x for x in all_dates if x > decision_days[0]]
-        for d in settle_days:
-            engine.settle(date=d)
-
-    evaluated = evaluator.evaluate_pending()
-    summary["evaluated"] = evaluated
+    summary = run_decisions(symbols, days, version, use_mock=use_mock)
+    summary["evaluated"] = evaluator.evaluate_pending()
     return summary
 
 
-def run_decisions(symbols: list[str], days: int, version: str, progress=None) -> dict:
-    """Web「回填加速」任务体（DECISION-16/B3）：真 LLM 逐日回填**只落决策与跟踪**，
-    不进模拟盘（区别于 CLI 回填 run 的全链路语义）。
-
-    - 目的 = 加速迭代门槛（跨度/已跟踪决策数）与归因切片样本，与模拟盘对赌无关——
-      不调 handle_decision/settle，避免用历史价格在正式账户里登记假想交易。
-    - 记录标注 analyses.source='backfill'（与实时记录分得清；版本串不掺水，
-      门槛精确匹配不受影响——CB-6③）。
-    - 行级幂等：同 symbol+version+date 已有记录则跳过（按钮重复点击/重叠窗口不重复落库）。
-    - 不在任务内跑评估（T+5 本就要数日后才可评，quote 池任务由 15:20 日循环/手动评估兜底）；
-      progress 供 jobs.report 上报进度（不在任务线程中时静默跳过）。
-    """
-    from .datasource.stock import fetch_name
-
+def run_decisions(symbols: list[str], days: int, version: str, progress=None, *, use_mock=False) -> dict:
+    """网页和命令行共用天数、去重和并发限制，不在模型请求期间持有 SQLite 写锁。"""
+    if type(days) is not int or not 1 <= days <= MAX_DAYS:
+        raise ValueError(f"回填天数须在 1 至 {MAX_DAYS} 之间")
+    codes = list(dict.fromkeys(normalize_symbol(s)[0] for s in symbols))
+    if not codes:
+        raise ValueError("请指定股票代码")
+    if not use_mock and version not in analyzer.list_strategies():
+        raise ValueError("策略版本不存在")
     init_db()
-    summary = {"decisions": 0, "errors": 0, "skipped": 0, "symbols": len(symbols)}
-    index_hist = _index_asof_cache(BACKFILL_INDICES)
-    failures: list[dict] = []
-    if progress:
-        progress(total=len(symbols), done=0, failed=0, failures=failures)
-
-    for symbol in symbols:
+    if not use_mock and not analyzer.llm_config()["api_key"]:
+        raise analyzer.LLMError("未配置 LLM API Key，未执行历史回填")
+    # 单机的网页和 CLI 可能在不同进程。文件锁随进程退出自动释放，不依赖超时清理。
+    lock = Path(get_settings().db_path).resolve().with_suffix(".backfill.lock")
+    with lock.open("a") as fd:
         try:
-            df = fetch_daily(symbol, bars=180)
-            all_dates = df["date"].tolist()
-            # 决策日窗口：留出 21 根K线保证 T+20 可评估（与 CLI 回填同窗口口径）
-            decision_days = all_dates[-(days + 21):-21]
-            name = fetch_name(symbol)
-        except Exception as e:
-            log.error("回填准备失败 %s: %s", symbol, e)
-            failures.append({"symbol": symbol, "name": symbol, "reason": "行情数据获取失败"})
-            summary["errors"] += 1
-            if progress:
-                progress(failed=summary["errors"], failures=failures)
-            continue
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("同一数据库已有历史回填任务运行，请等待完成") from exc
+        return _run(codes, days, "mock" if use_mock else version, progress)
 
+
+def _run(symbols, days, version, progress):
+    try:
+        panel = history.panel()
+    except (history.HistoryUnavailable, OSError):
+        panel = None
+    index_hist = _index_asof_cache(BACKFILL_INDICES)
+    observed = set(history.closed_days())
+    if panel:
+        observed.update(panel.dates)
+    for name in BACKFILL_INDICES:
+        if name in index_hist:
+            observed.update(index_hist[name]["date"])
+    cutoff = history.cutoff()
+    dates = sorted(day for day in observed if day <= cutoff)
+    if len(dates) < days + 20 + 25:
+        raise ValueError("可核验的交易日不足，请先同步沪深收盘日线")
+    calendar = dates[-180:-20]
+    decision_days = calendar[-days:]
+    # D-1、D-5 必须按同一交易日历定位，指数缺行不能拿更早的收盘补位。
+    index_hist = {name: frame.set_index("date").reindex(calendar).rename_axis("date").reset_index()
+                  for name, frame in index_hist.items() if name in BACKFILL_INDICES}
+    summary = {"decisions": 0, "errors": 0, "skipped": 0, "symbols": len(symbols)}
+    failures = []
+
+    def report():
+        if progress:
+            progress(total=len(symbols)*days, done=summary["decisions"], skipped=summary["skipped"],
+                     failed=summary["errors"], failures=failures)
+
+    report()
+    for symbol in symbols:
         with get_db() as db:
-            existing = {r["d"] for r in db.execute(
-                """SELECT substr(created_at, 1, 10) AS d FROM analyses
-                   WHERE symbol = ? AND strategy_version = ?""",
-                (symbol, version),
-            ).fetchall()}
-        for d in decision_days:
-            if d in existing:  # 行级幂等：该日已分析过（回填或实时），不重复落库
-                summary["skipped"] += 1
-                continue
+            existing = {r[0] for r in db.execute(
+                """SELECT substr(created_at,1,10) FROM analyses WHERE symbol=? AND strategy_version=?
+                   AND created_at >= ?""", (symbol, version, decision_days[0]))}
+            name = db.execute("SELECT name FROM watchlist WHERE symbol=?", (symbol,)).fetchone()
+        label = name[0] if name and name[0] else symbol
+        todo = [day for day in decision_days if day not in existing]
+        summary["skipped"] += days - len(todo)
+        if not todo:
+            report()
+            continue
+        try:
+            frame = _stock_days(symbol, panel, calendar, days)
+        except Exception as exc:
+            log.warning("回填准备失败 %s: %s", symbol, exc)
+            failures.append({"symbol":symbol, "name":label, "reason":"获取历史行情失败"})
+            summary["errors"] += len(todo)
+            report()
+            continue
+        for day in todo:
             try:
-                snapshot = backfill_snapshot(symbol, df, d, index_hist, name)
-                record = analyzer.analyze_snapshot(snapshot, version)
+                snapshot = backfill_snapshot(symbol, frame, day, index_hist)
+                record = mock_decide(snapshot) if version == "mock" else analyzer.analyze_snapshot(snapshot, version)
+                # 当前名称只用于界面，不把今天的改名、风险警示和真实持仓提供给历史模型。
                 with get_db() as db:
-                    cur = db.execute(
+                    db.execute(
                         """INSERT INTO analyses (symbol, name, decision, confidence, reasons, risks, summary,
                                                  price_at_decision, strategy_version, snapshot,
                                                  suggested_position, holding_period, invalidation,
                                                  holder_action, entry_trigger, source, created_at)
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'backfill', ?)""",
-                        (record["symbol"], record["name"], record["decision"], record["confidence"],
-                         dumps(record["reasons"]), dumps(record["risks"]), record["summary"],
-                         record["price_at_decision"], record["strategy_version"], dumps(record["snapshot"]),
-                         record["suggested_position"], record["holding_period"], record["invalidation"],
-                         record.get("holder_action") or "", record.get("entry_trigger") or "",
-                         f"{d} 15:15:00"),
-                    )
-                    record["id"] = cur.lastrowid
+                        (symbol, label, record["decision"], record["confidence"], dumps(record["reasons"]),
+                         dumps(record["risks"]), record["summary"], record["price_at_decision"], version,
+                         dumps(record["snapshot"]), record["suggested_position"], record["holding_period"],
+                         record["invalidation"], "", record.get("entry_trigger") or "", f"{day} 15:15:00"))
                 summary["decisions"] += 1
-            except Exception as e:
-                log.exception("回填决策失败 %s@%s: %s", symbol, d, e)
-                failures.append({"symbol": symbol, "name": name,
-                                 "reason": f"{d} 决策失败（模型或行情异常）"})
+            except analyzer.LLMServiceError:
+                # 单日证据不足只跳过该日。鉴权、配额或服务故障会影响整批，停止继续付费。
+                raise
+            except Exception as exc:
+                log.warning("回填决策失败 %s@%s: %s", symbol, day, exc)
+                failures.append({"symbol":symbol, "name":label, "reason":f"{day} 模型或日线数据不可用"})
                 summary["errors"] += 1
-            if progress:
-                progress(done=summary["decisions"], failed=summary["errors"], failures=failures)
+            report()
     return summary
 
 
@@ -261,7 +245,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(description="历史回填验证全链路")
     ap.add_argument("--symbols", default="600519", help="逗号分隔的股票代码")
-    ap.add_argument("--days", type=int, default=10, help="回填决策天数（交易日）")
+    ap.add_argument("--days", type=int, default=10, choices=range(1, MAX_DAYS + 1), help="回填决策天数（交易日）")
     ap.add_argument("--mock", action="store_true", help="用规则决策替代 LLM（仅验证链路，不耗token）")
     ap.add_argument("--version", default="v1", help="策略版本")
     args = ap.parse_args()
@@ -281,7 +265,6 @@ def main():
         print(
             f"  [{s['strategy_version']}] 决策{s['n_analyses']}笔 buy T+5命中"
             f"{s['buy_hit_t5']}/{s['buy_with_t5']} 命中率{s['hit_rate_t5']}% "
-            f"平仓{s['n_closed']}笔 胜率{s['trade_win_rate']}% 盈亏{s['total_pnl']}"
         )
 
 

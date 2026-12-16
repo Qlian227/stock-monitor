@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block title %}{{ symbol }} 证据与持仓{% endblock %}
+{% block body %}
+<link rel="stylesheet" href="/static/intel.css">
+<script defer src="/static/intel.js"></script>
+<div class="intel">
+<button hidden id="intel-update" type="button" data-symbol="{{ symbol }}" data-latest="{{ latest }}" data-status="{{ queue.status if queue else '' }}" data-last="{{ queue.last_try if queue else '' }}">刷新</button>
+<header class="it-line">
+ <div><h1>{% if symbol %}{{ name or symbol }} <small>{{ symbol if name else '' }} · {{ industry or '行业待查' }}</small>{% else %}证据与持仓{% endif %}</h1>
+ <div class="muted">{{ '核对异动原因，保留当时可见的资料' if symbol else '优先跟踪持仓风险，再看新异动与行业变化' }} · 上海时间</div></div>
+ <form action="/intel" method="get"><input type="text" aria-label="股票代码" name="symbol" value="{{ symbol }}" placeholder="沪深股票代码" pattern="(00|30|60|68)[0-9]{4}" required><button class="btn btn-primary">查证据</button></form>
+</header>
+<nav class="it-links">
+ {% if symbol %}<a href="/intel">全部提醒</a><a href="/stock/{{ symbol }}">个股研究</a><a href="#notices">原文</a><a href="#plan">持仓计划</a>{% endif %}
+ <a href="#inbox">提醒与复盘</a><a href="#preferences">订阅与费用</a><a href="/radar">异动雷达</a>
+</nav>
+{% if priority and not symbol %}
+<section class="card"><h2>待复核的持仓风险</h2>
+{% for e in priority %}<article><span class="it-warn">{{ e.label }}</span> <a href="/intel?symbol={{ e.symbol }}&view=risk#inbox">{{ e.name }} {{ e.symbol }}</a> · {{ e.reason }} <small>{{ e.observed }}</small></article>{% endfor %}
+</section>{% endif %}
+{% if symbol %}
+<section class="card">
+ <div class="it-line"><h2>异动证据</h2>
+ <form action="/intel/refresh" method="post"><input type="hidden" name="symbol" value="{{ symbol }}"><button class="btn btn-primary">核对公告与公司资料</button></form></div>
+ <div class="muted">{{ queue.status if queue and queue.status else '尚未核对。点击核对只请求公开资料，不调用模型。' }} {{ queue.last_try if queue else '' }}</div>
+ {% for o in observations %}<article><b>{{ o.label }}</b> · {{ o.asof }} · {{ o.reason }}</article>{% else %}<p>暂无有效雷达信号。缺少同步证据时，异动原因待核实。</p>{% endfor %}
+ {% if sector %}<p>{{ day }} · {{ industry }} · {{ sector.state }} · {{ sector.up }}/{{ sector.n }} 家上涨，行业中位涨跌 {{ '%.2f'|format(sector.median) }}%</p>{% else %}<p class="muted">暂无可比板块样本。</p>{% endif %}
+ {% if observations %}
+ <div class="it-reading">{{ reading }}</div>
+ {% endif %}
+ <div class="it-stats">{% for n,c in material.counts.items() %}<div><small>近{{ '24 小时' if n==1 else n|string+' 日' }}公告</small><b>{{ c if c is not none else '—' }}</b></div>{% endfor %}</div>
+ <p class="muted">仅统计样本中有发布时间的公告。{% if material.checked %}上次成功 {{ material.checked.checked_at }} · {{ material.checked.source }}{% endif %} 时间相邻不能证明因果。</p>
+</section>
+<div class="it-grid">
+<section class="card">
+ <h2>产业链核对</h2>
+ <p><strong>上游</strong>　{{ driver.up }}</p><p><strong>下游</strong>　{{ driver.down }}</p>
+ <div class="muted">以上为核对问题。商品期货、公司经营和行业股价的影响方向需分别判断。</div>
+ <details id="drivers"><summary>补录并追踪行业指标（{{ drivers|length }}）</summary>
+ <p class="muted">可记录招标额、同店客流、产品价格或库存。仅保存来源链接与数据，不抓取外部地址。后续模型研究可能使用补录指标。</p>
+ <form action="/intel/driver" method="post" class="it-form">
+ <input type="hidden" name="symbol" value="{{ symbol }}">
+ <label>指标<input type="text" required name="label" maxlength="30"></label>
+ <label>统计日<input type="date" required name="day"></label>
+ <label>数值<input type="number" step="any" required name="amount"></label>
+ <label>单位<input type="text" required name="unit" maxlength="12"></label>
+ <label>HTTPS 来源<input type="url" required name="source" maxlength="600" pattern="https://.+"></label>
+ <button class="btn">保存观察</button>
+ </form></details>
+ {% for d in drivers %}<article>{{ d.day }} · {{ d.label }} {{ d.amount }} {{ d.unit }} · <a href="{{ d.source }}" rel="noopener noreferrer" target="_blank">手录来源</a><div class="muted">记录于 {{ d.recorded }}</div></article>{% endfor %}
+ {% for w in facts.warnings %}<p class="it-warn">{{ w }}</p>{% endfor %}
+</section>
+<section class="card">
+ <h2>财务、估值与资金质量</h2>
+ {% for line in facts.lines %}<div class="it-fact">{{ line }}</div>{% else %}<p>暂无可核实的公司资料。</p>{% endfor %}
+ {% if facts %}<p class="muted">东财公开数据 · 版本 {{ facts.visible }}。资金口径不能识别机构意图。{% if facts.missing %}未取得有效记录 · {{ facts.missing|join('、') }}{% endif %}</p>{% endif %}
+</section>
+</div>
+<section class="card" id="notices">
+ <h2>公告原文 <small>近 90 日样本 · 每源最多 40 篇</small></h2>
+ {% for d in material.docs %}
+ {% if loop.index==6 %}<details><summary>更早及其他公告（{{ material.docs|length-5 }}）</summary>{% endif %}
+ <article>
+ <span class="{{ 'it-warn' if d.risk else 'it-tag' }}">{{ d.kind }}</span> <a href="{{ d.url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a>
+ <div class="muted">披露 {{ d.day }} · 发布 {{ d.published or '时刻未知' }} · 首见 {{ d.first_seen }} · 本版 {{ d.visible }} · {{ d.body_source or '仅标题，正文待查' }}</div>
+ {% if d.mirror %}<a href="{{ d.mirror }}" target="_blank" rel="noopener noreferrer">备用 PDF</a>{% endif %}
+ {% if d.details %}{% for k in ['amount_quote','shares_quote','period','warning'] %}{% if d.details[k] %}<p>原文摘录　{{ d.details[k] }}</p>{% endif %}{% endfor %}{% endif %}
+ {% for t in d.relative %}<p>{{ t }}</p>{% endfor %}
+ </article>
+ {% if loop.last and loop.index>5 %}</details>{% endif %}
+ {% else %}<p>未取得近期样本，不能据此判断没有公告。</p>{% endfor %}
+</section>
+<section class="card" id="plan">
+ <h2>持仓逻辑与验证</h2>
+ {% if watch.get(symbol,{}).held %}
+ {% if plan %}
+ <p><b>{{ plan.thesis }}</b> · {{ plan.created }}</p>
+ <p>预期　{{ plan.expected or '未登记' }}　{{ plan.due }}</p>
+ <p>失效　{{ plan.invalid_if }} {% if plan.floor %}· {{ '收盘' if plan.basis=='close' else '盘中' }} ≤ {{ plan.floor }} 元{% endif %}</p>
+ {% if plan.result %}<p>已完成 · {{ plan.result }} · {{ plan.note }} · {{ plan.reviewed }}</p>{% else %}
+ <form action="/intel/review" method="post">
+ <input type="hidden" name="symbol" value="{{ symbol }}"><input type="hidden" name="target" value="plan"><input type="hidden" name="id" value="{{ plan.id }}">
+ <select name="result" aria-label="事项结果"><option>兑现</option><option>未兑现</option><option>失效</option></select>
+ <input type="text" name="note" placeholder="复核依据" maxlength="400" required><button class="btn">结束本版跟踪</button>
+ </form>{% endif %}{% endif %}
+ <details {{ 'open' if not plan }}><summary>{{ '修改并新建版本' if plan else '登记初始计划' }}</summary>
+ <form class="it-form" action="/intel/plan" method="post">
+ <input type="hidden" name="symbol" value="{{ symbol }}">
+ <label>持仓逻辑<input type="text" name="thesis" required maxlength="400" value="{{ plan.thesis }}"></label>
+ <label>组合主题<input type="text" name="theme" maxlength="25" value="{{ plan.theme }}"></label>
+ <label>预期事项<input type="text" name="expected" maxlength="300" value="{{ plan.expected }}"></label>
+ <label>预期日期<input type="date" name="due" value="{{ plan.due }}"></label>
+ <label>失效条件<input type="text" name="invalid_if" maxlength="300" value="{{ plan.invalid_if }}" required></label>
+ <label>失效价（可选）<input type="number" name="floor" step="any" min="0.001" value="{{ plan.floor or '' }}"></label>
+ <label>自动判定时点<select name="basis"><option value="close">收盘不高于失效价</option><option value="live" {{ 'selected' if plan.basis=='live' }}>盘中不高于失效价</option></select></label>
+ <button class="btn btn-primary">保存新版本</button></form>
+ <p class="muted">文字条件需人工复核。收盘型条件盘中仅预警。清仓或变更买入日归档原计划。</p></details>
+ {% else %}<a href="/monitor?symbol={{ symbol }}">前往自选监控添加自选并登记持仓</a>{% endif %}
+ {% if versions %}<details><summary>历史版本</summary>{% for p in versions %}<article>{{ p.created }} · {{ p.thesis }} · {{ p.expected }} {{ p.due }} · {{ p.invalid_if }} · {{ p.result or ('当前' if p.active else '已归档') }} {{ p.note }}</article>{% endfor %}</details>{% endif %}
+</section>
+{% else %}
+<div class="it-grid">
+<section class="card"><div class="it-line"><h2>持仓跟踪</h2><a href="/monitor">管理自选</a></div>
+{% for s,r in watch.items() if r.held %}<article>{% if s[:2] in ['00','30','60','68'] %}<a href="/intel?symbol={{ s }}#plan"><b>{{ r.name or s }}</b> {{ s }}</a>{% else %}<a href="/monitor?symbol={{ s }}">{{ r.name or s }} · 仅计入组合</a>{% endif %}
+{% set p=plans.get(s) %}{% if p %} · {{ p.result or p.thesis }}<div class="muted">{{ p.expected }} {{ p.due }} · {{ p.invalid_if }} {% if p.floor %}· {{ '收盘' if p.basis=='close' else '盘中' }} ≤ {{ p.floor }} 元{% endif %}</div>{% elif s[:2] in ['00','30','60','68'] %} · 待登记逻辑{% endif %}</article>
+{% else %}<p>还没有登记持仓。录入成本与股数后，可在这里追踪原判断。</p>{% endfor %}
+</section>
+<section class="card"><h2>行业与主题暴露</h2>
+{% for g in groups %}<article>{{ g.kind }} · <b>{{ g.name }}</b>　{{ '%.1f'|format(g.weight) }}% · {{ g.symbols|length }} 只
+<meter min="0" max="100" value="{{ g.weight }}"></meter>
+<div>{% for s in g.symbols %}<a href="{{ '/intel' if s[:2] in ['00','30','60','68'] else '/monitor' }}?symbol={{ s }}">{{ s }}</a> {% endfor %}</div></article>{% else %}<p>暂无持仓可汇总。</p>{% endfor %}
+<div class="muted">以{{ basis }}计，占已登记持仓总额的比例。行业与主题可能重叠。</div></section>
+</div>
+{% if recent %}<div class="card it-links"><strong>最近核对</strong>{% for r in recent %}<a href="/intel?symbol={{ r.symbol }}" title="{{ r.status }}">{{ r.symbol }}</a>{% endfor %}</div>{% endif %}
+{% endif %}
+<section class="card" id="inbox">
+ <div class="it-line"><h2>提醒与复盘 <small>{{ counts.unread }} 条未读 · 全账户</small></h2>
+ <div class="muted">共记录 {{ counts.total }} 条 · 合并 {{ counts.merged }} 条 · 复核 {{ counts.reviewed }} 条，其中 {{ counts.helpful }} 条有帮助</div></div>
+ <nav class="it-links">{% for key,title in [('','已送达'),('risk','风险记录'),('ended','轮次结束'),('unread','未读'),('merged','已合并'),('review','已复核')] %}<a href="/intel?symbol={{ symbol }}&view={{ key }}#inbox" class="{{ 'it-active' if key==view }}">{{ title }}</a>{% endfor %}</nav>
+ {% for h in history %}{% set e=h.event %}<article>
+ <div class="it-line"><div><span class="{{ 'it-warn' if h.risk else 'it-tag' }}">{{ stages[h.stage] }} · {{ e.label }}</span>
+ <a href="/intel?symbol={{ h.symbol }}">{{ e.name }} {{ h.symbol }}</a> {{ h.industry }} {{ h.muted }} {{ h.verdict }}</div><small>{{ h.created }}</small></div>
+ <p>{{ e.reason }}</p>
+ <div class="muted">来源时间 {{ e.asof }} · {{ '公开公告' if e.kind=='disclosure' else e.source }} {% if e.price %}· {{ e.price }} 元{% endif %} {% if e.expires_at %}· 到期 {{ e.expires_at }}{% endif %} · 当时已存 {{ e.refs|length }} 份资料</div>
+ {% if h.frozen or e.drivers or e.plan %}
+ <details><summary>查看提醒时的证据</summary>
+ {% if e.plan %}<p>{{ e.plan.thesis }} · {{ e.plan.invalid_if }}</p>{% endif %}
+ {% for r in h.frozen %}
+ {% if r.url %}<div><a href="{{ r.url }}" target="_blank" rel="noopener noreferrer">{{ r.title }}</a> · {{ r.visible }}</div>
+ {% if r.details %}<p>{{ r.details.amount_quote }} {{ r.details.shares_quote }} {{ r.details.period }} {{ r.details.warning }}</p>{% endif %}
+ {% else %}<p>公司资料 · {{ r.visible }}</p>{% for line in r.lines %}<div>{{ line }}</div>{% endfor %}{% endif %}
+ {% endfor %}
+ {% for r in e.drivers %}<p>{{ r.day }} · {{ r.label }} {{ r.amount }} {{ r.unit }}（手录）</p>{% endfor %}
+ </details>
+ {% endif %}
+ {% if h.note %}<p>复盘　{{ h.note }}</p>{% endif %}
+ <form action="/intel/review" method="post"><input type="hidden" name="id" value="{{ h.id }}"><input type="hidden" name="target" value="event"><input type="hidden" name="symbol" value="{{ symbol }}">
+ {% if not h.seen %}<button class="btn" name="result" value="已读">标为已读</button>{% endif %}
+ <input type="text" name="note" maxlength="400" placeholder="复盘备注" value="{{ h.note }}">
+ {% for v in ['有帮助','误报','待验证'] %}<button class="btn" name="result" value="{{ v }}">{{ v }}</button>{% endfor %}
+ </form></article>
+ {% else %}<p>当前范围暂无提醒。未订阅、行情缺失或尚未触发时不补发旧信号。</p>{% endfor %}
+ {% if older %}<a href="/intel?symbol={{ symbol }}&view={{ view }}&before={{ older }}#inbox">更早记录 →</a>{% endif %}
+</section>
+<div class="it-grid" id="preferences">
+<section class="card"><h2>个人站内订阅</h2>
+<form action="/intel/subscribe" method="post" class="it-form">
+<label>范围<select name="scope">{% for k,v in scopes.items() %}<option value="{{ k }}" {{ 'selected' if k==cfg.scope }}>{{ v }}</option>{% endfor %}</select></label>
+<label>指定代码<input type="text" name="symbols" value="{{ cfg.symbols|join(',') }}" placeholder="逗号分隔"></label>
+<label>指定行业<input type="text" name="industries" value="{{ cfg.industries|join(',') }}" placeholder="行业全名，逗号分隔"></label>
+<label>同阶段冷却（分钟）<input type="number" min="0" max="1440" name="cooldown" value="{{ cfg.cooldown }}" required></label>
+<label>每行业每日每阶段代表数<input type="number" min="1" max="20" name="cap" value="{{ cfg.cap }}" required></label>
+<div class="it-wide">{% for k,v in stages.items() %}<label><input type="checkbox" name="stages" value="{{ k }}" {{ 'checked' if k in cfg.stages }}>{{ v }}</label> {% endfor %}</div>
+<button class="btn btn-primary">保存订阅</button>
+</form><p class="muted">持仓风险保留提醒。相同股票、同一盘中信号及同阶段的风险按设置冷却，最多合并 5 分钟。过期与异动失效仅对本轮已送达且订阅该阶段的账户提醒，其余可在轮次结束中复查。公告按持仓、指定代码与候选分批轮询，未覆盖全市场。</p></section>
+<section class="card"><h2>自动研究 · {{ '每天最多 ' ~ cfg.daily ~ ' 只' if cfg.daily else '已关闭' }}</h2>
+<p>仅处理订阅范围内复核通过的候选与当日重点公告。暂停普通订阅同时撤销自动研究授权。使用当前账户模型，每股每天一次，失败也计入次数。一次分析可能多次请求，按模型服务商实际用量计费。不会自动下单。</p>
+<form action="/intel/auto" method="post">
+{% if llm_ok %}<select name="daily" aria-label="每日研究次数">{% for i in [1,2,3] %}<option value="{{ i }}">每天最多 {{ i }} 只</option>{% endfor %}</select>
+<label><input type="checkbox" name="consent" value="authorize" required>我授权自动调用模型并承担费用</label><button class="btn">授权开启</button>
+{% else %}<a href="/settings">请先配置模型</a>{% endif %}</form>
+{% if cfg.daily %}<form action="/intel/auto" method="post"><button name="daily" value="0" class="btn btn-danger">关闭自动研究</button></form>{% endif %}
+{% for r in runs %}<article>{{ r.started }} · {{ r.symbol }} · {{ r.state }} {% if r.analysis_id %}<a href="/analysis/{{ r.analysis_id }}">查看报告</a>{% endif %}</article>{% endfor %}
+</section></div></div>
+{% endblock %}

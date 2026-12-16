@@ -1,0 +1,91 @@
+{% extends 'base.html' %}
+{% block title %}分析质量与草稿 · 行情工作台{% endblock %}
+{% macro rate(value) -%}{{ '%.1f%%'|format(value*100) if value is number else '—' }}{%- endmacro %}
+{% macro rates(group) -%}
+<div class="aq-rates">
+<span>首次通过率 <b>{{ rate(group.success_rate) }}</b></span>
+<span>格式错误率 <b>{{ rate(group.format_error_rate) }}</b></span>
+<span>证据问题比例 <b>{{ rate(group.evidence_error_rate) }}</b></span>
+</div>
+{%- endmacro %}
+{% block body %}
+<link rel="stylesheet" href="/static/ai-quality.css">
+<section class="aq">
+  <header class="aq-line">
+    <div><h1>分析质量与草稿</h1><p>本账户的实时分析 · 保留最近 90 天 · 不含历史回填</p></div>
+    <div class="aq-actions"><a href="/analyses">决策记录</a><a href="/settings#ai-output" class="btn">{{ modes[mode] }} · 设置输出方式</a></div>
+  </header>
+  <section class="card">
+    <form method="get" class="aq-actions">
+      <input name="q" type="search" aria-label="证券代码" placeholder="六位证券代码" pattern="[0-9]{6}" maxlength="6" inputmode="numeric" value="{{ q }}">
+      <select name="days" aria-label="统计时间">
+        {% for n in ([1,7,30,90] + ([days] if days not in [1,7,30,90] else []))|sort %}<option value="{{ n }}" {{ 'selected' if days==n }}>近 {{ n }} 天</option>{% endfor %}
+      </select>
+      <select name="model" aria-label="模型">
+        <option value="">全部模型</option>
+        {% for group in by_model if group.model %}<option value="{{ group.model }}" {{ 'selected' if model==group.model }}>{{ group.model or '未知模型' }}</option>{% endfor %}
+        {% if model and model not in by_model|map(attribute='model')|list %}<option selected>{{ model }}</option>{% endif %}
+      </select>
+      <button class="btn btn-primary" type="submit">筛选</button><a href="/ai/quality">重置</a>
+      {% if q %}<a href="/stock/{{ q }}">返回 {{ q }} →</a>{% endif %}
+    </form>
+    <div class="aq-metrics">
+    {% for k,title in [('total','分析次数'),('verified','通过核验'),('partial','资金待核'),('draft','初次暂存'),('failed','未通过'),('normalized','置信度规范化')] %}
+      <div>{{ title }}<b>{{ stats[k] }}</b></div>
+    {% endfor %}
+    </div>
+    {{ rates(stats) }}
+    {% if stats.top_reasons %}
+    <h3>常见待核与失败原因</h3>
+    <ul>{% for reason,n in stats.top_reasons %}<li>{{ reason }} · {{ n }} 次</li>{% endfor %}</ul>
+    <p>仅统计可识别的原因，每次分析同一原因计一次，可有多项。可用上方模型和时间筛选。</p>
+    {% endif %}
+    <p>分母为所选范围内的首次分析次数，分模型时只计该模型。首次通过指完整核验通过。格式和证据问题可能重叠，资金待核计入证据问题。</p>
+    <div class="aq-line">
+      <p>单独请求修复 {{ stats.repair_calls }} 次 · 已修复 {{ stats.repaired }} · 修复未通过 {{ stats.repair_failed }} · 取消 {{ stats.repair_cancelled }}</p>
+      <a href="/settings#ai-output">检查模型设置 →</a>
+    </div>
+    <p>规范化仅保留历史记录。通过率不表示预测准确率。修复不改写首次状态，也不进入正式判断和复盘统计。</p>
+    {% if by_model|length > 1 and not model %}
+      <details><summary>按模型比较 · {{ by_model|length }} 个模型</summary>
+        {% for g in by_model %}<div class="aq-row"><div>{% if g.model %}<a href="/ai/quality?q={{ q }}&amp;days={{ days }}&amp;model={{ g.model|urlencode }}">{{ g.model }}</a>{% else %}模型未知{% endif %}<p>{{ g.total }} 次</p></div>
+          <div>{{ rates(g) }}{% for reason,n in g.top_reasons %}<p>{{ reason }} · {{ n }} 次</p>{% endfor %}<p>通过 {{ g.verified }} · 资金待核 {{ g.partial }} · 初次暂存 {{ g.draft }} · 未通过 {{ g.failed }} · 规范化 {{ g.normalized }} · 修复请求 {{ g.repair_calls }}</p></div>
+        </div>{% endfor %}
+      </details>
+    {% endif %}
+  </section>
+  <section class="card">
+    <div class="aq-line"><h2>分析记录{% if q %} · {{ q }}{% endif %}</h2><span>最近在前 · {{ stats.total }} 条</span></div>
+    {% for r in rows %}
+    <article class="aq-row">
+      <div><a class="aq-symbol" href="/stock/{{ r.symbol }}">{{ r.symbol }}</a><p>{{ r.created_at }}</p></div>
+      <div><div class="aq-actions">
+        <span class="aq-tag {{ r.repair_status or r.status }}">{{ repairs.get(r.repair_status,statuses.get(r.status,'状态未知')) }}</span>
+        {% if r.normalized %}<span class="aq-tag">已规范化</span>{% endif %}
+        <span>{{ r.model or '模型未知' }} · {{ r.strategy_version }}</span>
+      </div>
+      {% if r.reason %}<p>{{ explain(r.reason) }}</p>{% endif %}
+      {% if r.repair_reason %}<p>{{ explain(r.repair_reason) }}</p>
+      {% elif r.status=='draft' and not r.repair_status %}<p>{{ r.blocked or '可单次修复 · 草稿有效至 ' ~ r.expires_at }}</p>{% endif %}</div>
+      <div class="aq-actions">
+      {% if r.analysis_id %}<a href="/analysis/{{ r.analysis_id }}">原记录</a>{% endif %}
+      <a href="/ai/quality/{{ r.key }}">{{ '查看缺口与修复' if r.can_repair else '查看详情' }} →</a>
+      </div>
+    </article>
+    {% else %}
+    <div class="aq-empty"><h2>暂无质量记录</h2><p>当前筛选范围内没有记录。升级前失败且未保留原始结果的任务，无法还原置信度或补做修复。</p>
+    <a href="/analyses{% if q %}?q={{ q }}{% endif %}">查看已有决策记录 →</a></div>
+    {% endfor %}
+    {% if pages>1 %}<nav class="aq-actions aq-pager" aria-label="分页">
+      {% if page>1 %}<a href="?{{ query }}&amp;page={{ page-1 }}">← 上一页</a>{% endif %}
+      第 {{ page }} / {{ pages }} 页
+      {% if page<pages %}<a href="?{{ query }}&amp;page={{ page+1 }}">下一页 →</a>{% endif %}
+    </nav>{% endif %}
+  </section>
+  <details class="card"><summary>哪些情况可以修复？</summary>
+  <p>实时置信度只接受 0 到 1 的 JSON 数字。小数字符串和百分数字符串均不通过。裸值 65 不会被推定为 65%。结论发生变化时，模型必须说明依据。</p>
+  <p>只有置信度或结论变化依据存在缺口，且其余检查全部通过时，才保留 24 小时的临时资料。选中记录后可查看已核对的数值。浏览不会发起模型请求。</p>
+  <p>手动修复最多调用一次原模型。无法通过、资料过期、模型或持仓已变更时，不会自动重发。早期未记录的失败无法追溯具体返回值。</p>
+  </details>
+</section>
+{% endblock %}

@@ -224,8 +224,10 @@ class TestCycle:
 
     def test_watch_cycle_fires_and_debounces(self, plan_in_db, monkeypatch):
         monkeypatch.setattr(intraday.analyzer, "llm_config", lambda: {"api_key": ""})
-        spot = {"600519": {"price": plan_in_db["low"] - 1, "pct_change": -2.0}}
-        events = intraday.watch_cycle(spot_map=spot)
+        from datetime import datetime
+        current = datetime.fromisoformat("2026-12-11T10:11:00+08:00")
+        spot = {"600519": {"price": plan_in_db["low"] - 1, "pct_change": -2.0, "quote_time": current.timestamp()}}
+        events = intraday.watch_cycle(spot_map=spot, now_cn=current)
         assert len(events) == 1 and events[0]["event_type"] == "dip_buy"
         assert events[0]["llm_confirmed"] is None  # 无 key 降级
         assert events[0]["advice_text"].startswith("规则提醒")
@@ -234,7 +236,7 @@ class TestCycle:
             assert row["trigger_price"] == plan_in_db["low"]
             assert row["llm_confirmed"] is None
         # 去抖：同价再跑一轮不重复落库
-        assert intraday.watch_cycle(spot_map=spot) == []
+        assert intraday.watch_cycle(spot_map=spot, now_cn=current) == []
         assert intraday.watch_cycle(spot_map={"600519": {"price": 1300.0}}) == []
 
     def test_watch_cycle_no_plans(self, tmp_db):
@@ -281,7 +283,7 @@ class TestLLMConfirm:
         seen = {}
         monkeypatch.setattr(intraday.analyzer, "llm_config",
                             lambda: {"api_key": "k", "base_url": "http://x", "model": "m", "timeout": 5})
-        monkeypatch.setattr(intraday, "day_context", lambda s, d=None: None)
+        monkeypatch.setattr(intraday, "day_context", lambda s, d=None: {"vwap": 1300.0})
         def fake_chat(system, user, cfg=None, temperature=0.3):
             seen["t"] = temperature
             return '{"confirmed": false, "reason": "缩量假拉升"}'
@@ -315,38 +317,65 @@ class TestMinuteSummary:
 
 
 class TestT1Evaluate:
-    def test_dip_and_rally_results(self, tmp_db, monkeypatch):
+    def test_directions_next_close_only(self, tmp_db, monkeypatch):
+        import numpy as np
+        from types import SimpleNamespace
+        from stock_monitor.datasource import history
         pid = insert_plan()
-        insert_event(pid, event_type="dip_buy", trigger=100.0, created_at="2026-01-06 10:31:00")
-        insert_event(pid, event_type="rally_sell", trigger=100.0, created_at="2026-01-06 14:00:00")
-        # 当日事件不评（未到 T+1）
-        from stock_monitor.db import now
-        insert_event(pid, event_type="dip_buy", trigger=100.0, created_at=now())
-        dates = pd.bdate_range(end="2026-01-08", periods=5).strftime("%Y-%m-%d")
-        df = hist_df(dates, base=100.0, spread=4.0)  # 当日 high=102 low=98
-        monkeypatch.setattr(intraday.ds, "fetch_daily", lambda s, bars=60: df)
-        n = intraday.evaluate_events_t1()
-        assert n == 2
-        with get_db() as db:
-            rows = {(r["event_type"], r["created_at"][:16]): r["t1_result"]
-                    for r in db.execute("SELECT * FROM intraday_events")}
-        assert rows[("dip_buy", "2026-01-06 10:31")] == pytest.approx(2.0)    # (102-100)/100
-        assert rows[("rally_sell", "2026-01-06 14:00")] == pytest.approx(2.0)  # (100-98)/100
-        assert rows[("dip_buy", now()[:16])] is None  # 当日事件未评
-        assert intraday.evaluate_events_t1() == 0  # 幂等
+        for action in ("dip_buy", "rally_sell", "stop_exit"):
+            insert_event(pid, event_type=action, trigger=98, actual=100)
+        insert_event(pid, actual=0)
+        days = ["2026-01-06", "2026-01-07"]
+        panel = SimpleNamespace(dates=days, symbols=("600519",), close=np.array([[105., 55.]]),
+                                previous=np.array([[100., 52.5]]), volume=np.ones((1,2)))
+        monkeypatch.setattr(history, "panel", lambda: panel)
+        monkeypatch.setattr(history, "closed_days", lambda: days[:1])
+        assert intraday.evaluate_events_t1() == 0
+        monkeypatch.setattr(history, "closed_days", lambda: days)
+        panel.volume[0,1] = 0
+        assert intraday.evaluate_events_t1() == 0
+        panel.volume[0,1] = 1
+        assert intraday.evaluate_events_t1() == 3
+        rows = intraday.event_rows()
+        assert [r["direction_pct"] for r in rows]==[None,-10.,-10.,10.]
+        assert rows[-1]["day"]==days[-1]
+        assert intraday.evaluate_events_t1()==0
 
     def test_stats_hit_rate(self, tmp_db):
         pid = insert_plan()
         for result in (0.8, 1.2, -0.3, 0.4, None):
-            with get_db() as db:
-                db.execute(
-                    "INSERT INTO intraday_events (plan_id, symbol, event_type, trigger_price, "
-                    "actual_price, t1_result, created_at) VALUES (?, '600519', 'dip_buy', 100, 99, ?, "
-                    "'2026-01-06 10:31:00')", (pid, result))
-        s = intraday.t1_stats()
-        assert s["n_events"] == 5 and s["n_evaluated"] == 4
-        assert s["n_effective"] == 2  # >0.5% 记有效
-        assert s["hit_rate"] == 50.0
+            event_id = insert_event(pid)
+            if result is not None:
+                with get_db() as db:
+                    db.execute("INSERT INTO intraday_outcomes VALUES (?, '2026-01-07', ?)",(event_id,result))
+        assert intraday.t1_stats()==dict(n_events=5,n_evaluated=4,n_effective=2,hit_rate=50.0)
+
+
+def test_missing_evidence_skip_model(monkeypatch):
+    monkeypatch.setattr(intraday.analyzer, "llm_config", lambda: {"api_key":"k"})
+    monkeypatch.setattr(intraday, "day_context", lambda *a: None)
+    monkeypatch.setattr(intraday.analyzer, "chat_llm", lambda *a,**kw: pytest.fail("无行情不应调模型"))
+    assert intraday.confirm_event(TestLLMConfirm.EVENT,TestLLMConfirm.PLAN,"600519")[0] is None
+    assert intraday.review_plan(TestReviewPlan.PLAN, pd.DataFrame()) == TestReviewPlan.PLAN
+
+
+@pytest.mark.parametrize("flag,reason", [("false","无效"), (1,"无效"), (True,"  "), (False, 1)])
+def test_boolean_and_reason_must_be_strict(monkeypatch,flag,reason):
+    TestReviewPlan()._with_key(monkeypatch)
+    monkeypatch.setattr(intraday, "day_context", lambda *a: {"vwap":1300})
+    monkeypatch.setattr(intraday.analyzer, "chat_llm", lambda *a, **k:
+                        json.dumps(dict(confirmed=flag,suitable=flag,reason=reason,low=44.5)))
+    assert intraday.confirm_event(TestLLMConfirm.EVENT,TestLLMConfirm.PLAN,"600519")[0] is None
+    assert intraday.review_plan(TestReviewPlan.PLAN)==TestReviewPlan.PLAN
+
+
+@pytest.mark.parametrize("suitable,high", [(False,48), (True,float("inf")), (True,float("nan"))])
+def test_rejection_or_nonfinite_levels_never_adjust(monkeypatch,suitable,high):
+    TestReviewPlan()._with_key(monkeypatch)
+    monkeypatch.setattr(intraday.analyzer,"chat_llm",lambda *a,**k:
+                        json.dumps(dict(suitable=suitable,reason="拒绝",low=44.5,high=high)))
+    result=intraday.review_plan(TestReviewPlan.PLAN)
+    assert result["neutral"]==TestReviewPlan.PLAN["neutral"]
 
 
 class TestRoutes:
@@ -374,9 +403,7 @@ class TestRoutes:
         assert data["events"][0]["plan_status"] == "active"
         assert "time" in data
 
-    def test_review_route_context(self, tmp_db, monkeypatch):
-        monkeypatch.setattr(routes.evaluator, "review_rows", lambda limit=100: [])
-        monkeypatch.setattr(routes.stats, "strategy_stats", lambda include_mock=False: [])
+    def test_review_route_context(self, tmp_db):
         pid = insert_plan()
         insert_event(pid)
         resp = routes.review(_fake_request())
@@ -395,9 +422,8 @@ def _fake_request():
 
 class TestDashboardRender:
     def _render(self, rows, t_events=()):
-        return env.get_template("dashboard.html").render(
-            llm_ok=True, overview={"china": [], "overseas": [], "usdcny": None},
-            account={"equity": 0, "cash": 0, "market_value": 0, "total_pnl": 0, "total_pnl_pct": 0},
+        return env.get_template("monitor.html").render(
+            llm_ok=True, cost_min=0.1, cost_max=0.2,
             rows=rows, badge={"buy": "买入", "hold": "观望", "avoid": "回避"},
             hbadge={"exit": ("avoid", "离场"), "reduce": ("hold", "减仓"), "hold": ("buy", "持有")},
             t_events=list(t_events), t_event_label=intraday.EVENT_LABEL,
@@ -444,8 +470,8 @@ class TestDashboardRender:
         }]
         html = self._render([], t_events=events)
         assert "低吸触发" in html and "规则提醒" in html and "1283" in html
-        # DECISION-15：做T条扩展为统一「提醒区」（做T触发/持仓警报/异常信号三式样）
-        assert "提醒区" in html
+        # 策略与做T事件共用提醒条
+        assert "策略与做T提醒" in html
         # LLM 确认状态徽章
         events[0]["llm_confirmed"] = 1
         assert "LLM已确认" in self._render([], t_events=events)
@@ -469,3 +495,9 @@ class TestDashboardRender:
         plan = intraday.build_plan("600519", 1300.0, 1000, 1290.0, 1.8, 2.1)
         assert "当日买入又当日卖出" not in plan["advice_text"]
         assert "当日买入又当日卖出" not in intraday.CONFIRM_SYSTEM
+
+
+def test_no_intraday_signal_from_stale_quote(plan_in_db, monkeypatch):
+    monkeypatch.setattr(intraday, "confirm_event", lambda *args:pytest.fail("缺报价时间不能确认"))
+    assert not intraday.watch_cycle({"600519":{"price":plan_in_db["low"]-1}})
+    assert not intraday.watch_cycle({"600519":{"price":plan_in_db["low"]-1,"quote_time":1234}})

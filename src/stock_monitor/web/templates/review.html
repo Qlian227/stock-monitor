@@ -1,78 +1,96 @@
 {% extends "base.html" %}
-{% block title %}复盘{% endblock %}
+{% block title %}表现跟踪 · 决策复盘{% endblock %}
 {% block body %}
+{% macro pct(n, digits=2, signed=true) -%}
+  {% if n is none %}<span class="muted">—</span>{% else %}
+  <span class="{{ 'up' if signed and n>0 else 'down' if signed and n<0 else '' }}">{{ (('%+' if signed else '%') ~ '.' ~ digits ~ 'f')|format(n) }}%</span>
+  {% endif %}
+{%- endmacro %}
 <div class="card">
-  <h2>策略版本对比
+  <div class="review-toolbar">
+    <h2>策略版本对比</h2>
+    <nav class="review-choices" aria-label="复盘数据来源">
+      {% for k,text in [('live','实时分析'),('backfill','历史回填')] %}
+        <a href="/review{% if k or show_mock %}?{% endif %}{% if k %}source={{ k }}{% endif %}{% if show_mock %}{{ '&' if k else '' }}mock=1{% endif %}" {% if k==source %}aria-current="page"{% endif %}>{{ text }}</a>
+      {% endfor %}
+    </nav>
     {% if show_mock %}
-      <a class="muted" href="/review" style="font-size:12px;font-weight:400;margin-left:8px">退出测试数据视图</a>
+      <a class="muted" href="/review{% if source %}?source={{ source }}{% endif %}">退出测试数据视图</a>
     {% elif has_mock %}
-      {# 仅当库里确有 mock 数据才渲染开关（批次一 L4-1① 挂账：没有 mock 时白点一次） #}
-      <a class="muted" href="/review?mock=1" style="font-size:12px;font-weight:400;margin-left:8px">含测试数据</a>
+      <a class="muted" href="/review?mock=1{% if source=='backfill' %}&amp;source=backfill{% endif %}">含测试数据</a>
     {% endif %}
-  </h2>
-  {# 操作行（DECISION-11）：「跑一轮」从标题行挪出，文案与看板一致（同一稳定任务「收盘日循环」） #}
-  <div style="margin:-4px 0 10px">
-    <form class="inline" method="post" action="/review/evaluate">
-      <button class="btn" type="submit">评估最新结果</button>
-    </form>
-    <form class="inline" method="post" action="/run/daily" style="margin-left:8px">
-      <button class="btn" type="submit" title="全流程：全部自选分析 → 模拟盘结算 → 复盘评估（与看板「跑一轮」是同一任务，重复提交会被互斥）">跑一轮：全量分析→结算→复盘</button>
-    </form>
+    <div class="review-actions">
+      <a href="/radar/replay" class="btn">异动验证</a>
+      <form method="post" action="/review/evaluate">
+        <input type="hidden" name="source" value="{{ source }}">
+        <button class="btn btn-primary" title="只计算已收盘的结果，不调用模型">评估最新结果</button>
+      </form>
+      <form method="post" action="/run/daily" onsubmit="return confirm('将对今天尚未分析的自选股调用模型并更新复盘，模型可能多轮调用并产生费用。确认继续？')">
+        <button class="btn js-analyze" title="自选分析可能产生模型费用">全自选分析与复盘</button>
+      </form>
+    </div>
   </div>
+  {% if source == "live" and diagnostics.exploratory %}
+  <p class="muted">本表包含 {{ diagnostics.exploratory }} 条仅供探索的旧判断或未核验记录。当前模型有 {{ diagnostics.verified }} 条核验记录，详见下方按样本拆分的结果。</p>
+  {% endif %}
+  {% if stats_rows %}
+  <div class="review-metrics">
+    <div><span>去重后决策</span><b>{{stats_rows|sum(attribute='n_analyses')}}</b></div>
+    <div><span>已有 5 日结果</span><b>{{stats_rows|sum(attribute='n_tracked')}}</b></div>
+    <div><span>其中买入判断</span><b>{{stats_rows|sum(attribute='buy_with_t5')}}</b></div>
+    <div><span>可对比沪深 300 的买入判断</span><b>{{stats_rows|sum(attribute='buy_with_excess')}}</b></div>
+  </div>
+  {% endif %}
   <div class="table-wrap">
-  <table>
-    <tr><th>策略</th><th>决策数（=买/观/避合计）</th><th>买/观/避</th><th>已跟踪 T+5</th><th>buy T+5命中</th><th>命中率</th><th>buy平均T+5</th><th>平均超额</th><th>交易数</th><th>已平仓</th><th>胜率</th><th>累计盈亏</th></tr>
+  <table class="dense">
+    <tr><th>策略</th><th>决策数</th><th>买 / 观 / 避</th><th>已有 T+5</th><th>买入判断后上涨</th><th>上涨占比</th><th>买入平均 T+5</th><th>平均超额</th><th>超额样本</th></tr>
     {% for s in stats_rows %}
     <tr>
-      <td><b>{{ s.strategy_version }}</b>{% if s.strategy_version == 'mock' %} <span class="badge st-recovered" style="font-size:11px">测试</span>{% endif %}
-          {% if s.n_backfill %} <span class="badge st-falling" style="font-size:11px" title="其中 {{ s.n_backfill }} 条为历史回填（analyses.source=backfill），门槛口径计入、模拟盘不涉及">回填 {{ s.n_backfill }}</span>{% endif %}</td>
-      <td>{{ s.n_analyses }}</td>
-      <td class="muted">{{ s.n_buy }}/{{ s.n_hold }}/{{ s.n_avoid }}</td>
-      <td class="muted">{{ s.n_tracked }}</td>
-      <td>{{ s.buy_hit_t5 }} / {{ s.buy_with_t5 }}</td>
-      <td><b>{{ '%.1f'|format(s.hit_rate_t5) ~ '%' if s.hit_rate_t5 is not none else '-' }}</b></td>
-      <td class="{{ 'up' if s.avg_buy_t5 and s.avg_buy_t5 > 0 else 'down' if s.avg_buy_t5 and s.avg_buy_t5 < 0 else 'muted' }}">{{ '%+.2f'|format(s.avg_buy_t5) ~ '%' if s.avg_buy_t5 is not none else '-' }}</td>
-      <td class="{{ 'up' if s.avg_excess_t5 and s.avg_excess_t5 > 0 else 'down' if s.avg_excess_t5 and s.avg_excess_t5 < 0 else 'muted' }}">{{ '%+.2f'|format(s.avg_excess_t5) ~ '%' if s.avg_excess_t5 is not none else '-' }}</td>
-      <td>{{ s.n_trades }}</td>
-      <td>{{ s.n_closed }}</td>
-      <td>{{ '%.1f'|format(s.trade_win_rate) ~ '%' if s.trade_win_rate is not none else '-' }}</td>
-      <td class="{{ 'up' if s.total_pnl > 0 else 'down' if s.total_pnl < 0 else 'muted' }}">{{ s.total_pnl | money(True) }}</td>
+      <td><a href="/analyses?version={{ s.strategy_version|urlencode }}&amp;source={{source}}"><b>{{ s.strategy_version }}</b></a>
+          {% if s.strategy_version == 'mock' %} <span class="badge st-recovered">测试</span>{% endif %}
+          {% if s.n_backfill %} <small class="muted">回填 {{ s.n_backfill }}</small>{% endif %}</td>
+      <td>{{ s.n_analyses }}</td><td class="muted">{{ s.n_buy }} / {{ s.n_hold }} / {{ s.n_avoid }}</td>
+      <td>{{ s.n_tracked }}</td><td>{{ s.buy_hit_t5 }} / {{ s.buy_with_t5 }}</td>
+      <td><b>{{ pct(s.hit_rate_t5,1,false) }}</b></td><td>{{ pct(s.avg_buy_t5) }}</td>
+      <td>{{ pct(s.avg_excess_t5) }}</td><td>{{ s.buy_with_excess }}</td>
     </tr>
     {% else %}
-    <tr><td colspan="12" class="muted">暂无数据。积累决策并等 T+5 结果产生后，这里会显示策略质量对比</td></tr>
+    <tr><td colspan="9" class="muted">此来源还没有决策记录。也可以先<a href="/review/signals">验证市场形态</a>，无需模型。</td></tr>
     {% endfor %}
   </table>
   </div>
-  <p class="muted">口径说明：「决策数」=该版本全部决策（=「买/观/避」合计，B-9 统一口径）；「已跟踪 T+5」=其中已产生 T+5 结果的部分，命中率等指标只基于已跟踪样本。迭代方法：生成提案（迭代页）→ 人工审核 → 用新版本试跑 → 一段时间后在此对比，保留更优者（切换默认版本在设置页人工操作）。</p>
+  <p class="muted">从决策日收盘起算，休市日以前一个交易日收盘为准。这里只衡量判断后的涨跌。是否满足买入条件另行统计。超额为个股同期涨幅减去沪深 300 涨幅。数据缺失时留空。</p>
+  {% if stats_rows|sum(attribute='n_backfill') %}<p class="muted">历史回填使用当前模型重放当时已知资料。请单独核对实时分析表现，回填结果不能证明未来表现。</p>{% endif %}
 </div>
+<div data-research-url="/review/conditions?source={{ source }}" aria-live="polite"></div>
+<script defer src="/static/research-panels.js"></script>
+{% include '_inputs.html' %}
+{% include '_diagnostics.html' %}
+
 
 {% if vrows and vrows | length >= 2 %}
-{# DECISION-17 版本对比视图：全决策指标并排（试跑初期 buy 常为 0，默认指标不依赖 buy，CB-7④）；
-     修订依据数字链接到迭代页对应提案（每条修订的 evidence 即依据） #}
 <div class="card">
-  <h2>新旧版本对比（试跑验收）</h2>
+  <h2>新旧版本对比</h2>
   <div class="table-wrap">
   <table>
-    <tr><th>指标（全决策口径）</th>
+    <tr><th>指标</th>
       {% for v in vrows %}<th>{{ v.version }}</th>{% endfor %}</tr>
     <tr><td>已跟踪 T+5 决策</td>{% for v in vrows %}<td>{{ v.tracked }}</td>{% endfor %}</tr>
-    <tr><td>avoid 错杀率（T+5≥+3% 或超额≥+1.5%）</td>
+    <tr><td>回避后错失率（T+5≥+3% 或超额≥+1.5%）</td>
       {% for v in vrows %}<td>{{ '%.1f'|format(v.miss_rate) ~ '%' if v.miss_rate is not none else '-' }} <span class="muted">(n={{ v.miss_n }})</span></td>{% endfor %}</tr>
-    <tr><td>hold 踏空率（T+5≥+5%）</td>
+    <tr><td>观望后踏空率（T+5≥+5%）</td>
       {% for v in vrows %}<td>{{ '%.1f'|format(v.jump_rate) ~ '%' if v.jump_rate is not none else '-' }} <span class="muted">(n={{ v.jump_n }})</span></td>{% endfor %}</tr>
-    <tr><td>hold 拖延亏损侧（T+5≤−5%）</td>
+    <tr><td>观望后下跌（T+5≤−5%）</td>
       {% for v in vrows %}<td>{{ '%.1f'|format(v.hold_loss_rate) ~ '%' if v.hold_loss_rate is not none else '-' }}</td>{% endfor %}</tr>
-    <tr><td>置信度三桶平均 T+5（&lt;0.5 / 0.5~0.7 / ≥0.7）</td>
+    <tr><td>买入判断按置信度分组的平均 T+5（&lt;0.5 / 0.5~0.7 / ≥0.7）</td>
       {% for v in vrows %}<td style="white-space:normal">
         {% for b in v.conf_buckets %}{{ b.avg_t5 ~ '%' if b.avg_t5 is not none else '—' }}(n={{ b.n }}){% if not loop.last %} / {% endif %}{% endfor %}
         {% if v.conf_monotonic %}<span class="badge buy" style="font-size:11px">单调 ✓</span>{% endif %}
       </td>{% endfor %}</tr>
-    <tr><td>buy 命中率</td>
+    <tr><td>买入命中率</td>
       {% for v in vrows %}<td>{{ '%.1f'|format(v.buy_hit_rate) ~ '%' if v.buy_hit_rate is not none else '-' }} <span class="muted">(n={{ v.buy_n }})</span></td>{% endfor %}</tr>
-    <tr><td>buy 平均超额</td>
+    <tr><td>买入平均超额</td>
       {% for v in vrows %}<td>{{ '%+.2f'|format(v.avg_excess) ~ '%' if v.avg_excess is not none else '-' }}</td>{% endfor %}</tr>
-    <tr><td>模拟盘交易胜率</td>
-      {% for v in vrows %}<td>{{ '%.1f'|format(v.trade_win_rate) ~ '%' if v.trade_win_rate is not none else '-' }}</td>{% endfor %}</tr>
     <tr><td>修订依据（提案）</td>
       {% for v in vrows %}<td>
         {% if proposal_links[v.version] %}
@@ -81,114 +99,76 @@
       </td>{% endfor %}</tr>
   </table>
   </div>
-  <p class="muted">读法：新版本（试跑账户）与默认版本并行积累同样的 T+5 样本后，逐行对比——错杀率/踏空率更低、置信度更单调即更优；确认优劣后在设置页人工切换默认版本（系统不自动切换）。</p>
+  <p class="muted">版本的观察期和覆盖股票可能不同。对比前请核对样本量、市场环境和来源，置信度分组仅描述已观测结果。</p>
 </div>
 {% endif %}
 
 <div class="card">
-  <h2>本周 vs 上周（DECISION-18）</h2>
-  {% if weeks and weeks.this %}
-  <div class="table-wrap">
-  <table>
-    <tr><th>周窗口（周一~周日）</th><th>决策数</th><th>买/观/避</th><th>已跟踪 buy T+5</th><th>命中率</th><th>平均超额</th></tr>
-    <tr>
-      <td><b>本周</b> {{ weeks.this.label }}</td>
-      <td>{{ weeks.this.n }}</td>
-      <td class="muted">{{ weeks.this.n_buy }}/{{ weeks.this.n_hold }}/{{ weeks.this.n_avoid }}</td>
-      <td>{{ weeks.this.buy_with_t5 }}</td>
-      <td>{{ '%.1f'|format(weeks.this.hit_rate) ~ '%' if weeks.this.hit_rate is not none else '-' }}</td>
-      <td>{{ '%+.2f'|format(weeks.this.avg_excess) ~ '%' if weeks.this.avg_excess is not none else '-' }}</td>
+  <h2>已出结果的周对比</h2>
+  {% if weeks %}
+  <p class="muted">最近已有 5 日结果的决策日为 {{ anchor }}，两周都从周一对比到同一星期几。尚未到期的判断不进入命中率。</p>
+  <div class="table-wrap"><table class="dense">
+    <tr><th>决策日期</th><th>总数</th><th>买 / 观 / 避</th><th>买入且已有 T+5</th><th>上涨占比</th><th>买入平均超额</th></tr>
+    {% for label, w in [('本期',weeks.this),('上期',weeks.prev)] %}
+    <tr><td><b>{{ label }}</b>　{{ w.label }}</td><td>{{ w.n }}</td>
+      <td>{{ w.n_buy }} / {{ w.n_hold }} / {{ w.n_avoid }}</td><td>{{ w.buy_with_t5 }}</td>
+      <td>{{ pct(w.hit_rate,1,false) }}</td><td>{{ pct(w.avg_excess) }}</td>
     </tr>
-    <tr>
-      <td class="muted">上周 {{ weeks.prev.label if weeks.prev else '' }}</td>
-      <td>{{ weeks.prev.n if weeks.prev else 0 }}</td>
-      <td class="muted">{{ weeks.prev.n_buy if weeks.prev else 0 }}/{{ weeks.prev.n_hold if weeks.prev else 0 }}/{{ weeks.prev.n_avoid if weeks.prev else 0 }}</td>
-      <td>{{ weeks.prev.buy_with_t5 if weeks.prev else 0 }}</td>
-      <td>{{ '%.1f'|format(weeks.prev.hit_rate) ~ '%' if weeks.prev and weeks.prev.hit_rate is not none else '-' }}</td>
-      <td>{{ '%+.2f'|format(weeks.prev.avg_excess) ~ '%' if weeks.prev and weeks.prev.avg_excess is not none else '-' }}</td>
-    </tr>
-  </table>
-  </div>
-  {% else %}
-  <p class="muted">本周暂无决策记录。</p>
-  {% endif %}
-
-  <h2 style="margin-top:16px">本周错误决策清单（带 T+5 实际数字，按损失/错过幅度倒序）</h2>
+    {% endfor %}
+  </table></div>
+  <h2 style="margin-top:18px">本期值得复查的判断</h2>
   {% if week_errors %}
-  <div class="table-wrap">
-  <table>
-    <tr><th>类型</th><th>代码</th><th>名称</th><th>决策</th><th>决策时间</th><th>T+5 实际</th><th>超额</th><th></th></tr>
+  <div class="table-wrap"><table class="dense">
+    <tr><th>类型</th><th>股票</th><th>版本</th><th>决策时间</th><th>T+5 实际</th><th>超额</th><th></th></tr>
     {% for r in week_errors %}
     <tr>
-      <td><span class="badge {{ 'avoid' if r.kind == 'loss_buy' else 'hold' }}">{{ r.kind_label }}</span></td>
-      <td>{{ r.symbol }}</td><td>{{ r.name }}</td>
-      <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
-      <td class="muted">{{ r.created_at[:16] }}{% if r.source == 'backfill' %} <span class="badge st-recovered" style="font-size:11px">回填</span>{% endif %}</td>
-      <td class="{{ 'up' if r.t5_pct > 0 else 'down' }}"><b>{{ '%+.2f'|format(r.t5_pct) }}%</b></td>
-      <td class="{{ 'up' if r.excess_t5_pct and r.excess_t5_pct > 0 else 'down' if r.excess_t5_pct and r.excess_t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.excess_t5_pct) ~ '%' if r.excess_t5_pct is not none else '-' }}</td>
-      <td><a href="/analysis/{{ r.id }}">详情</a></td>
+      <td>{{ r.kind_label }}</td>
+      <td><a href="/stock/{{ r.symbol }}">{{ r.name or r.symbol }}</a> <span class="mono muted">{{ r.symbol }}</span></td>
+      <td>{{ r.strategy_version }}</td><td class="muted">{{ r.created_at[:16] }}{{ ' · 回填' if r.source=='backfill' else '' }}</td>
+      <td><b>{{ pct(r.t5_pct) }}</b></td><td>{{ pct(r.excess_t5_pct) }}</td>
+      <td><a href="/analysis/{{ r.id }}">查看依据</a></td>
     </tr>
     {% endfor %}
-  </table>
-  </div>
-  <p class="muted">判定口径（与迭代页切片同一组数字）：错杀回避=被回避后 T+5≥+3% 或超额≥+1.5%；踏空观望=观望后 T+5≥+5%；亏损买入=买入后 T+5&lt;0。</p>
+  </table></div>
+  <p class="muted">回避后上涨至少 3% 或跑赢指数至少 1.5 个百分点，观望后上涨至少 5%，以及买入后下跌的判断进入清单。最多展示 20 条。</p>
   {% else %}
-  <p class="muted">本周暂无错误决策（或 T+5 尚未出结果，评估后自动出现）。</p>
+  <p class="muted">本期已出结果的判断中，尚无达到复查阈值的记录。</p>
+  {% endif %}
+  {% else %}
+  <p class="muted">尚无 5 日结果。数据就绪后，这里将显示周对比和需要复查的判断。</p>
   {% endif %}
 </div>
 
 <div class="card">
-  <h2>决策 vs 真实行情</h2>
-  <div class="table-wrap">
-  <table>
-    <tr><th>时间</th><th>代码</th><th>名称</th><th>决策</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深300</th><th>超额</th><th></th></tr>
+  <div class="review-toolbar"><h2>最近的决策 · 含同日重跑</h2><a href="/analyses{% if source %}?source={{source}}{% endif %}">全部记录与筛选 →</a></div>
+  <div class="table-wrap"><table class="dense">
+    <tr><th>时间</th><th>股票</th><th>判断</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深 300 T+5</th><th>超额 T+5</th><th></th></tr>
     {% for r in rows %}
     <tr>
-      <td class="muted">{{ r.created_at[:16] }}</td><td>{{ r.symbol }}</td><td>{{ r.name }}</td>
+      <td class="muted">{{ r.created_at[:16] }}{{ ' · 回填' if r.source=='backfill' else '' }}</td>
+      <td><a href="/stock/{{ r.symbol }}">{{ r.name or r.symbol }}</a> <small class="mono muted">{{ r.symbol }}</small></td>
       <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
-      <td>{{ r.base_close if r.base_close else '-' }}</td>
-      <td class="{{ 'up' if r.t1_pct and r.t1_pct > 0 else 'down' if r.t1_pct and r.t1_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t1_pct) ~ '%' if r.t1_pct is not none else '-' }}</td>
-      <td class="{{ 'up' if r.t5_pct and r.t5_pct > 0 else 'down' if r.t5_pct and r.t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t5_pct) ~ '%' if r.t5_pct is not none else '-' }}</td>
-      <td class="{{ 'up' if r.t20_pct and r.t20_pct > 0 else 'down' if r.t20_pct and r.t20_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t20_pct) ~ '%' if r.t20_pct is not none else '-' }}</td>
-      <td class="muted">{{ '%+.2f'|format(r.idx_t5_pct) ~ '%' if r.idx_t5_pct is not none else '-' }}</td>
-      <td class="{{ 'up' if r.excess_t5_pct and r.excess_t5_pct > 0 else 'down' if r.excess_t5_pct and r.excess_t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.excess_t5_pct) ~ '%' if r.excess_t5_pct is not none else '-' }}</td>
-      <td><a href="/analysis/{{ r.id }}">详情</a></td>
+      <td>{{ r.price_at_decision or '—' }}</td>
+      <td>{{ pct(r.t1_pct) }}</td><td>{{ pct(r.t5_pct) }}</td><td>{{ pct(r.t20_pct) }}</td>
+      <td>{{ pct(r.idx_t5_pct) }}</td><td>{{ pct(r.excess_t5_pct) }}</td><td><a href="/analysis/{{ r.id }}">详情</a></td>
     </tr>
     {% else %}
-    <tr><td colspan="11" class="muted">暂无复盘数据</td></tr>
+    <tr><td colspan="10" class="muted">暂无复盘数据</td></tr>
     {% endfor %}
-  </table>
-  </div>
+  </table></div>
 </div>
 
-<div class="card">
-  <h2>做T建议复盘（T+1，仅建议层，不进模拟盘）</h2>
-  {% if tstats.n_events %}
-  <p>共 {{ tstats.n_events }} 条事件，已复盘 {{ tstats.n_evaluated }} 条，
-     有效（价差 &gt; 0.5%）<b>{{ tstats.n_effective }}</b> 条，
-     命中率 <b>{{ '%.1f'|format(tstats.hit_rate) ~ '%' if tstats.hit_rate is not none else '-' }}</b></p>
-  <div class="table-wrap">
-  <table>
-    <tr><th>交易日</th><th>时间</th><th>代码</th><th>事件</th><th>触发价</th><th>现价</th><th>LLM</th><th>T+1 价差</th><th>建议</th></tr>
-    {% for e in trows %}
-    <tr>
-      <td class="muted">{{ e.trade_date }}</td>
-      <td class="muted">{{ e.created_at[11:16] }}</td>
-      <td>{{ e.symbol }}</td>
-      <td><span class="badge {{ 'buy' if e.event_type == 'dip_buy' else 'avoid' }}">{{ t_event_label[e.event_type] }}</span></td>
-      <td>{{ e.trigger_price }}</td>
-      <td>{{ e.actual_price }}</td>
-      <td>{% if e.llm_confirmed == 1 %}<span class="up">已确认</span>
-          {% elif e.llm_confirmed == 0 %}<span class="down">证伪</span>
-          {% else %}<span class="muted">规则提醒</span>{% endif %}</td>
-      <td class="{{ 'up' if e.t1_result and e.t1_result > 0 else 'down' if e.t1_result and e.t1_result < 0 else 'muted' }}">{{ '%+.2f'|format(e.t1_result) ~ '%' if e.t1_result is not none else '-' }}</td>
-      <td class="muted" style="white-space:normal;max-width:420px">{{ e.advice_text }}</td>
-    </tr>
-    {% endfor %}
-  </table>
-  </div>
-  {% else %}
-  <p class="muted">暂无做T事件。在看板给持仓股点「做T」生成当日计划，盘中触发后会出现在这里。</p>
-  {% endif %}
-</div>
+{% if tstats and tstats.n_events and source!="backfill" %}
+<details class="card">
+  <summary>盘中提醒 · 次日方向复核　有结果 {{ tstats.n_evaluated }} / {{ tstats.n_events }}</summary>
+  <p>顺向变动超过 0.5% 共 {{ tstats.n_effective }} 条　占比 {{ pct(tstats.hit_rate,1,false) }}</p>
+  <p class="muted">从提醒时实际报价算到下一交易日收盘。低吸看上涨，其他事件看下跌。仅用于衡量方向，不代表成交或盈利。缺行情时留空，旧版日内高低点估计不参与。</p>
+  <div class="table-wrap"><table class="dense"><thead><tr><th>日期</th><th>代码</th><th>类型</th><th>实际报价</th><th>模型复核</th><th>下个收盘日</th><th>顺向变动</th></tr></thead>
+    <tbody>{% for r in trows %}
+      <tr><td>{{r.created_at}}</td><td>{{r.symbol}}</td><td>{{t_event_label[r.event_type]}}</td><td>{{r.actual_price}}</td>
+      <td>{{ '未确认' if r.llm_confirmed is none else '认可' if r.llm_confirmed else '不认可' }}</td><td>{{r.day or '—'}}</td><td>{{pct(r.direction_pct)}}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+</details>
+{% endif %}
 {% endblock %}

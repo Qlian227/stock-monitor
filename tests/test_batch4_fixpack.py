@@ -1,4 +1,4 @@
-"""批次四收尾微修包测试（L2D-1 今日要点账户/版本口径收口 + L4B-10 /bottom 冷启动不阻塞）。
+"""批次四收尾微修包测试（L2D-1 今日要点版本口径 + L4B-10 /bottom 冷启动不阻塞）。
 
 全离线 mock；并发行为用真实线程 + Event 控制时序。
 """
@@ -27,14 +27,6 @@ def _offline(monkeypatch):
     routes.cache._cache.clear()
 
 
-@pytest.fixture(autouse=True)
-def _bh_reset():
-    """心跳单飞标志复位（跨测试隔离）。"""
-    routes._bh_active = False
-    yield
-    routes._bh_active = False
-
-
 def _fake_request():
     from starlette.requests import Request
 
@@ -54,36 +46,10 @@ def _insert_analysis(symbol="600519", decision="buy", version=None, created=None
             (symbol, symbol, decision, v, created or f"{today()} 15:30:00"))
 
 
-def _insert_trade(account="default", symbol="600519", status="pending_entry"):
-    """插一笔当日模拟交易（account 列：DECISION-17 版本隔离账户）。"""
-    with get_db() as db:
-        db.execute(
-            """INSERT INTO sim_trades (symbol, name, quantity, status, target_amount,
-                                       strategy_version, account, created_at)
-               VALUES (?, ?, 0, ?, 100000, ?, ?, datetime('now','localtime'))""",
-            (symbol, symbol, status, account.replace("default", "v1") if account != "default" else "v1",
-             account))
+# ---------------- L2D-1：今日要点版本口径 ----------------
 
+class TestBriefStrategyScope:
 
-# ---------------- L2D-1：今日要点账户/版本口径收口 ----------------
-
-class TestBriefAccountScope:
-    def test_trial_pending_does_not_promise_fill(self, tmp_db, monkeypatch):
-        """v2 试跑登记 pending + default buy 被拒同日 → 空仓解释不得承诺「已登记」。"""
-        _insert_analysis("600519", decision="buy")          # default 版本 buy（被模拟盘拒绝）
-        _insert_trade(account="v2", status="pending_entry")  # 试跑账户今日登记了待成交
-        brief = routes._today_brief(now_dt=datetime.now().replace(hour=20, minute=0))
-        assert brief["n_buy"] == 1
-        note = brief["empty_note"] or ""
-        assert "均未进入模拟盘" in note
-        assert "已登记" not in note  # L2D-1：试跑账户的 pending 不得冒充正式账户承诺
-
-    def test_default_pending_still_promised(self, tmp_db):
-        """default 账户今日真有 pending → 空仓解释照常承诺「已登记待成交」。"""
-        _insert_analysis("600519", decision="buy")
-        _insert_trade(account="default", status="pending_entry")
-        brief = routes._today_brief(now_dt=datetime.now().replace(hour=20, minute=0))
-        assert "已登记，待下一交易日开盘价成交" in (brief["empty_note"] or "")
 
     def test_today_decisions_exclude_trial_and_bottom(self, tmp_db):
         """今日新决策只计默认版本：试跑（v2）/抄底评估（bottom）决策不混入。"""
@@ -142,7 +108,6 @@ def _wait(predicate, timeout=5.0, step=0.02):
 class TestBottomColdStart:
     def test_cold_start_returns_immediately_with_stale_rows(self, tmp_db, monkeypatch):
         """冷缓存：首请求不被 12~19s 心跳阻塞，先出 stale 数据 + 后台刷新态。"""
-        monkeypatch.setattr(routes, "_in_pytest", lambda: False)  # 本例验证线程机制本身（R-1 守卫默认跳过）
         cache.invalidate("bottom:watch")
         _seed_bottom()
         gate = threading.Event()
@@ -165,7 +130,7 @@ class TestBottomColdStart:
         assert ctx["rows"][0]["symbol"] == "600001"  # stale 数据照常渲染
         _wait(lambda: calls["n"] == 1)            # 后台心跳线程已被触发
         gate.set()
-        _wait(lambda: routes._bh_active is False)  # 线程收尾复位（不残留单飞锁）
+        _wait(lambda: "bottom:watch" not in routes.live._active)  # 线程收尾复位（不残留单飞锁）
 
     def test_warm_cache_renders_counts_without_retrigger(self, tmp_db, monkeypatch):
         """缓存热（TTL 内）：照旧渲染心跳计数，不触发后台线程。"""
@@ -182,8 +147,7 @@ class TestBottomColdStart:
         assert calls["n"] == 0  # TTL 内不重跑
 
     def test_heartbeat_single_flight(self, tmp_db, monkeypatch):
-        """单飞：同一时刻仅一个心跳线程（重复调用被 _bh_active 挡回）。"""
-        monkeypatch.setattr(routes, "_in_pytest", lambda: False)  # 本例验证线程机制本身（R-1 守卫默认跳过）
+        """单飞：同一时刻仅一个心跳线程。"""
         gate = threading.Event()
         calls = {"n": 0}
 
@@ -194,35 +158,33 @@ class TestBottomColdStart:
 
         monkeypatch.setattr(bottom, "cache_ttl", lambda: 300)
         monkeypatch.setattr(bottom, "refresh_members", slow)
-        routes._bottom_heartbeat_async()
-        routes._bottom_heartbeat_async()  # 第二次：单飞挡回
+        routes._bottom_refresh()
+        routes._bottom_refresh()  # 第二次：单飞挡回
         _wait(lambda: calls["n"] == 1)
         gate.set()
-        _wait(lambda: routes._bh_active is False)
+        _wait(lambda: "bottom:watch" not in routes.live._active)
 
-    def test_heartbeat_skipped_under_pytest(self, tmp_db, monkeypatch):
-        """R-1 守卫：pytest 进程内（PYTEST_CURRENT_TEST 在场）不起心跳后台线程。
-
-        回归实测：无守卫时 daemon 线程会在测试进程内真跑 refresh_members——绕过
-        tmp_db 隔离真拉 600+ 只K并 UPDATE 共享 bottom_watchlist 全表。守卫生效的
-        判据：单飞位不置位 + mock 的 refresh_members 延迟等待后仍零调用。
-        """
-        calls = {"n": 0}
-        monkeypatch.setattr(bottom, "cache_ttl", lambda: 300)
-        monkeypatch.setattr(bottom, "refresh_members",
-                            lambda: calls.update(n=calls["n"] + 1) or {"members": 0})
-        cache.invalidate("bottom:watch")  # 缓存必 miss：守卫前该状态必然起线程
-        assert routes._in_pytest() is True  # pytest 自动设置且进程存续期常驻
-        routes._bottom_heartbeat_async()
-        assert routes._bh_active is False           # 未起线程：单飞位未置位
-        time.sleep(0.2)                             # 给假想线程窗口：确非延迟执行
-        assert calls["n"] == 0                      # refresh_members 零调用（共享库零写入）
+    def test_refresh_failure_isolated_and_has_terminal_state(self, tmp_db, monkeypatch):
+        """生产和测试走同一套异步路径，失败保留原名单并进入短退避。"""
+        def fail():
+            from stock_monitor.config import get_settings
+            assert get_settings().db_path==str(tmp_db)
+            raise OSError("日线缺失")
+        _seed_bottom()
+        monkeypatch.setattr(bottom,"refresh_members",fail)
+        cache.invalidate("bottom:watch")
+        assert routes._bottom_refresh()==(None,"loading")
+        _wait(lambda: "bottom:watch" not in routes.live._active)
+        result,state=routes._bottom_refresh()
+        assert result["unavailable"] and state=="ready"
+        assert bottom.watch_rows()[0]["symbol"]=="600001"
 
     def test_template_guardrails(self):
         """T4 同款护栏：换新走 fetch 解析 + whenIdle，不整页导航；懒加载绑定可重入。"""
         from pathlib import Path
 
         tpl = (Path(__file__).parents[1] / "src/stock_monitor/web/templates/bottom.html").read_text()
+        tpl += (Path(__file__).parents[1] / "src/stock_monitor/web/static/bottom.js").read_text()
         assert "bottom-refresh-bar" in tpl and "bottom-main" in tpl
         assert "whenIdle" in tpl and "initGroupLazyLoad" in tpl
         assert "location.reload" not in tpl

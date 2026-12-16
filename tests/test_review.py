@@ -68,14 +68,15 @@ class TestEvaluate:
 
 class TestStats:
     def _seed(self, version, decisions):
-        for d in decisions:
-            aid = insert_analysis(decision=d["decision"], version=version)
+        for i, d in enumerate(decisions):
+            symbol = f"6{i:05d}"
+            aid = insert_analysis(symbol=symbol, decision=d["decision"], version=version)
             with get_db() as db:
                 db.execute(
                     """INSERT INTO decision_outcomes (analysis_id, symbol, decision, base_close,
                             t1_pct, t5_pct, t20_pct, idx_t5_pct, excess_t5_pct, updated_at)
-                       VALUES (?, '600519', ?, 100, 1, ?, 5, 2, ?, '2026-01-06')""",
-                    (aid, d["decision"], d["t5"], d["t5"] - 2),
+                       VALUES (?, ?, ?, 100, 1, ?, 5, 2, ?, '2026-01-06')""",
+                    (aid, symbol, d["decision"], d["t5"], d["t5"] - 2),
                 )
 
     def test_grouped_by_version(self, tmp_db):
@@ -89,22 +90,6 @@ class TestStats:
         assert v1["avg_buy_t5"] == pytest.approx(1.0)
         assert v1["avg_excess_t5"] == pytest.approx(-1.0)
         assert v2["hit_rate_t5"] == 100.0 and v2["avg_buy_t5"] == 5.0
-
-    def test_trade_stats(self, tmp_db):
-        self._seed("v1", [{"decision": "buy", "t5": 1.0}])
-        with get_db() as db:
-            for pnl in (500, -200, 100):
-                db.execute(
-                    """INSERT INTO sim_trades (analysis_id, symbol, name, quantity, status,
-                           entry_price, exit_price, exit_reason, pnl, target_amount, strategy_version, created_at)
-                       VALUES (1, '600519', 'X', 1000, 'closed', 100, 100, 'take_profit', ?, 100000, 'v1', '2026-01-05')""",
-                    (pnl,),
-                )
-        s = stats.strategy_stats()[0]
-        assert s["n_closed"] == 3
-        assert s["n_win"] == 2
-        assert s["trade_win_rate"] == 66.7
-        assert s["total_pnl"] == 400
 
 
 class TestStatsMockFilter:

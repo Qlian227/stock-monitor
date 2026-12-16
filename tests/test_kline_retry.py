@@ -26,9 +26,9 @@ def test_retry_after_both_domains_fail_once(monkeypatch):
             raise httpx.ConnectError("refused")
         return _Resp()
 
-    monkeypatch.setattr(kline.httpx, "get", fake_get)
+    monkeypatch.setattr(kline._client, "get", fake_get)
     _patch_sleep(monkeypatch)
-    df = kline.fetch_kline("sz600001", bars=30)
+    df = kline._tencent("sz600001", 30, "qfq")
     assert calls["n"] == 3 and len(df) == 1
 
 
@@ -36,10 +36,10 @@ def test_all_attempts_fail_raises(monkeypatch):
     def boom(url, **kw):
         raise httpx.ConnectError("down")
 
-    monkeypatch.setattr(kline.httpx, "get", boom)
+    monkeypatch.setattr(kline._client, "get", boom)
     _patch_sleep(monkeypatch)
     with pytest.raises(ValueError, match="所有域名均失败"):
-        kline.fetch_kline("sz600001")
+        kline._tencent("sz600001", 140, "qfq")
 
 
 def test_first_domain_success_no_retry(monkeypatch):
@@ -49,6 +49,6 @@ def test_first_domain_success_no_retry(monkeypatch):
         calls["n"] += 1
         return _Resp()
 
-    monkeypatch.setattr(kline.httpx, "get", fake_get)
-    df = kline.fetch_kline("sz600001", bars=30)
+    monkeypatch.setattr(kline._client, "get", fake_get)
+    df = kline._tencent("sz600001", 30, "qfq")
     assert calls["n"] == 1 and len(df) == 1

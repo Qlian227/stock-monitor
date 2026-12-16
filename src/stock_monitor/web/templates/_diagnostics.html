@@ -1,0 +1,65 @@
+{% macro metric(n, unit='%') -%}{{ n ~ unit if n is not none else '—' }}{%- endmacro %}
+{% set actions = {'buy':'买入','hold':'观望','avoid':'回避'} %}
+<section class="card">
+  <h2>样本核验与风险</h2>
+  <div class="review-metrics">
+    <div><span>去重后决策</span><b>{{ diagnostics.total }}</b></div>
+    <div><span>重复分析已排除</span><b>{{ diagnostics.duplicates }}</b></div>
+    <div><span>实时核验</span><b>{{ diagnostics.verified }}</b></div>
+    <div><span>{{ '历史回填' if diagnostics.source == 'backfill' else '仅供探索' }}</span><b>{{ diagnostics.exploratory }}</b></div>
+  </div>
+  <p class="muted">同一来源、策略、股票和交易日仅计首次判断。未到期或停牌缺失的结果留空，不用后续判断补位。测试记录不参与核验。</p>
+  {% if diagnostics.source == 'backfill' %}
+    <p>历史回填只供探索，不计入当前模型的验证与策略提案。</p>
+  {% else %}
+    <p>实时核验要求模型 {{ diagnostics.model or '未设置' }}、策略模板和交易日一致，且数据质量通过检查。旧记录和未核实记录单列为探索，不能证明当前模型表现。</p>
+  {% endif %}
+  {% if diagnostics.outlook %}
+    <h3>独立涨跌预测</h3>
+    <div class="table-wrap"><table class="dense">
+      <thead><tr><th>策略</th><th>周期</th><th>看涨命中率</th><th>看涨样本</th><th>看跌命中率</th><th>看跌样本</th><th>待观察</th><th>方向不明</th><th>未预测</th></tr></thead>
+      <tbody>{% for r in diagnostics.outlook %}
+        <tr><td>{{ r.version }}</td><td>T+{{ r.horizon }}</td><td>{{ metric(r.up_hit) }}</td><td>{{ r.n_up }}</td>
+        <td>{{ metric(r.down_hit) }}</td><td>{{ r.n_down }}</td><td>{{ r.pending }}</td><td>{{ r.unclear }}</td><td>{{ r.missing }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <p class="muted">仅用实时核验记录中的明确预测。看涨以到期上涨、看跌以下跌为命中，持平不命中。方向不明、未预测和待观察均不进入分母。</p>
+  {% endif %}
+  {% if diagnostics.pairs %}
+    <h3>同股同日策略对照 · 5 日方向</h3>
+    <p class="muted">只用同一股票、同一交易日且到期涨跌一致的核验记录。双方都明确表态才计分。样本少时不判定优劣。</p>
+    {% for pair in diagnostics.pairs %}
+      <p>{{pair.a}} 与 {{pair.b}} 有 {{pair.compared}} 个共同样本。双方明确表态 {{pair.both_explicit}} 次{% if pair.both_explicit %}，分别命中 {{pair.a_hits}} 次和 {{pair.b_hits}} 次{% endif %}。</p>
+    {% endfor %}
+  {% endif %}
+  {% if diagnostics.horizons %}
+    <h3>不同周期的涨跌与风险</h3>
+    <div class="table-wrap"><table class="dense">
+      <thead><tr><th>样本</th><th>策略</th><th>判断</th><th>周期</th><th>已有结果 / 总数</th><th>决策日数</th><th>均值</th><th>中位数</th><th>最差</th><th>跌幅≥5%</th><th>沪深 300 配对数</th><th>平均超额</th><th>跑赢占比</th></tr></thead>
+      <tbody>{% for r in diagnostics.horizons %}
+        <tr><td>{{ r.pool }}</td><td>{{ r.version }}</td><td>{{ actions[r.decision] }}</td><td>T+{{ r.horizon }}</td>
+          <td>{{ r.n }} / {{ r.total }}</td><td>{{ r.days }}</td><td>{{ metric(r.mean) }}</td><td>{{ metric(r.median) }}</td>
+          <td>{{ metric(r.worst) }}</td><td>{{ metric(r.loss5) }}</td><td>{{ r.index_n }}</td><td>{{ metric(r.avg_excess,' 个百分点') }}</td><td>{{ metric(r.outperform) }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <p class="muted">均为标的从基准收盘到期末的涨跌。最差值取单个样本的期末涨跌，无法反映期间最大回撤。仅同期指数可用时比较超额。</p>
+    <details>
+      <summary>同日买入与回避的差异 · 按方向核对置信度</summary>
+      <p class="muted">同一策略在同一天同时有买入和回避结果时，计算买入组平均 T+5 减去回避组平均 T+5，再按交易日等权平均。</p>
+      <div class="table-wrap"><table class="dense">
+        <thead><tr><th>样本</th><th>策略</th><th>可比天数</th><th>日均差值</th><th>差值为正的天数占比</th></tr></thead>
+        <tbody>{% for r in diagnostics.same_day %}<tr><td>{{ r.pool }}</td><td>{{ r.version }}</td><td>{{ r.days }}</td>
+          <td>{{ metric(r.spread,' 个百分点') }}</td><td>{{ metric(r.positive) }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% if diagnostics.confidence %}
+      <p class="muted">按原始操作分别查看 T+5 表现。回避后股价下跌可能符合原判断，观望同时关注大涨与大跌。置信度不能直接当作上涨概率。</p>
+      <div class="table-wrap"><table class="dense">
+        <thead><tr><th>样本</th><th>策略</th><th>判断</th><th>置信度</th><th>样本数</th><th>平均涨跌</th><th>上涨占比</th><th>下跌占比</th><th>涨幅≥5%</th><th>跌幅≥5%</th></tr></thead>
+        <tbody>{% for r in diagnostics.confidence %}<tr><td>{{ r.pool }}</td><td>{{ r.version }}</td><td>{{ actions[r.decision] }}</td>
+          <td>{{ r.bucket }}</td><td>{{ r.n }}</td><td>{{ metric(r.avg_t5) }}</td><td>{{ metric(r.up) }}</td><td>{{ metric(r.down) }}</td>
+          <td>{{ metric(r.jump) }}</td><td>{{ metric(r.loss) }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% endif %}
+    </details>
+  {% endif %}
+</section>

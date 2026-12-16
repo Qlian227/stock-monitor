@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}个股研究 · 行情工作台{% endblock %}
+{% block body %}
+<link rel="stylesheet" href="/static/stock.css">
+<div class="stock-page">
+  <section class="card">
+    <h1>个股研究</h1>
+    <p>查日线走势、同行排名和最近决策。按 <kbd>/</kbd> 可随时切换股票。</p>
+    <button class="btn btn-primary" onclick="document.getElementById('ticker').focus()">按代码、名称或首字母查找</button>
+    <a class="btn" href="/ai/quality">分析质量与草稿 →</a>
+  </section>
+  {% for title, rows in [('我的自选', watching), ('最近分析', recent)] %}
+    <section class="card">
+      <h2>{{ title }}</h2>
+      <div class="stock-picks">
+      {% for r in rows %}
+        <a href="/stock/{{ r.symbol }}">{{ r.name or r.symbol }}　<span class="mono muted">{{ r.symbol }}</span></a>
+      {% else %}<span class="muted">暂无记录。可从<a href="/research">市场研究</a>或<a href="/opportunities">机会发现</a>选择股票。</span>{% endfor %}
+      </div>
+    </section>
+  {% endfor %}
+</div>
+{% endblock %}

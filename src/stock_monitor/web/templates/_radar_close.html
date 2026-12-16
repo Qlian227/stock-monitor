@@ -1,0 +1,26 @@
+<section class="card">
+<div class="rd-line"><h2>收盘形态 · 14 类</h2><a href="/radar/volume?q={{ q|urlencode }}">查首日、持续放量和缩量 →</a></div>
+<div class="rd-chips"><a href="{{ url(rule='',all_rows='') }}" {{ 'aria-current=page' if not rule and not all_rows }}>全部异动 {{ m.hits }}</a>
+{% for k,v in rules.items() %}<a href="{{ url(rule=k,all_rows='') }}" title="{{ v }}" {{ 'aria-current=page' if rule==k }}>{{ k }} <b>{{ m.counts[k] }}</b></a>{% endfor %}</div>
+<p>{{ rules.get(rule, '12 类基础信号和 2 类价量背离允许重叠，同一只股票只列一次') }}。成交量、成交额分别与前 20 日中位数比较。</p>
+<form class="rd-flex">
+<input type="hidden" name="rule" value="{{ rule }}"><input type="search" name="q" value="{{ q }}" placeholder="代码、名称或行业" aria-label="搜索收盘异动">
+<select name="industry" aria-label="行业"><option value="">所有行业</option>{% for s in report.sectors|sort(attribute='industry') %}<option {{ 'selected' if s.industry==industry }}>{{ s.industry }}</option>{% endfor %}</select>
+<select name="sort" aria-label="排序">{% for k,v in [('volume','量倍数偏离'),('cash','成交额优先'),('change','强势在前'),('weak','弱势在前')] %}<option value="{{ k }}" {{ 'selected' if sort==k }}>{{ v }}</option>{% endfor %}</select>
+<label><input type="checkbox" name="watching" value="true" {{ 'checked' if watching }}> 只看自选</label>
+<label><input type="checkbox" name="all_rows" value="true" {{ 'checked' if all_rows }}> 含无异动</label>
+<button class="btn btn-primary">筛选 {{ total }}</button><a href="/radar/close">清除</a></form>
+{% for r in volume_matches %}<div class="rd-note">独立量能 · {{ r.name }} {{ r.symbol }} · {{ num(r.vr,'×') }} · {{ r.labels|join('、') or '未命中量能条件' }}　<a href="/radar/volume?q={{ r.symbol }}">量能诊断 →</a></div>{% endfor %}
+{% if chosen %}<div class="rd-note">{{ industry }} · {{ chosen.state }} · {{ chosen.up }}/{{ chosen.n }} 上涨，涨跌中位 {{ num(chosen.median,'%',true) }}。<a href="{{ url(rule='',all_rows='true',sort='change') }}">看行业强弱排名 →</a></div>{% endif %}
+<div class="table-wrap"><table><thead><tr><th>证券 / 行业</th><th>收盘涨跌</th><th>日量 / 昨量倍数</th><th>量较昨日</th><th>额 / 倍数</th><th>距前高</th><th>信号与复查</th></tr></thead>
+<tbody>{% for r in rows %}<tr>
+<td>{{ stock(r) }}<small>{{ r.sector or '行业待核实' }}</small></td>
+<td>{{ num(r.pct,'%',true) }}<small>{{ num(r.close,' 元') }}{% if chosen %} · 较行业中位 {{ num(r.pct-chosen.median,' 点',true) }}{% endif %}</small></td>
+<td>{{ num(r.vr,'×') }} / {{ num(r.prev,'×') }}</td><td>{{ num(r.delta,'%',true,1) }}</td>
+<td>{{ num(r.amount,' 亿') }}<small>{{ num(r.ar,'×') }}</small></td><td>{{ num(r.gap,'%',true) }}</td>
+<td class="rd-tags">{% for tag in r.labels %}<em class="{{ 'rd-risk' if tag in ['放量破位','放量冲高回落'] }}">{{ tag }}</em>{% endfor %}
+<details><summary>复查</summary><p>收在日内区间 {{ num(r.pos,'%',false,1) }}，此前 5 日 {{ num(r.prior,'%',true) }}。{% if r.new_low %}跌破前低，检查原计划失效条件。{% elif r.new_high %}创新高，检查次日能否守住。{% else %}观察前高和量能是否同步变化。{% endif %}</p><a href="/intel?symbol={{ r.symbol }}">核对公告与持仓 →</a></details></td>
+</tr>{% else %}<tr><td colspan="7">当前形态筛选没有结果。<a href="/radar/volume?q={{ q|urlencode }}">检查量能与样本限制 →</a></td></tr>{% endfor %}</tbody></table></div>
+{{ pager() }}
+<details><summary>样本与规则</summary><p>要求连续 22 日有效，前 20 日成交额中位数至少 5,000 万元，当日高低不同，参考昨收衔接偏差小于 5%。量价合格 {{ m.raw }} 只。{% if m.source %}与 {{ m.source.source }} 同日收盘及行业目录核对后剔除 ST、退市标记及无法匹配的样本，保留 {{ m.pool }} 只。{% endif %}缩后再放和日线成交额观察另需足够的 5 日回看基线。</p>{% for k,v in rules.items() %}<p>{{ k }} · {{ v }}</p>{% endfor %}</details>
+</section>

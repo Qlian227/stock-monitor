@@ -6,11 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from stock_monitor import analyzer, intraday, scheduler, trading_days
+from stock_monitor.datasource import kline
 from stock_monitor.db import dumps, get_db, get_setting, loads, set_setting, today
 from stock_monitor.main import app
-from stock_monitor.paper import engine as engine_mod
 from stock_monitor.review import evaluator as evaluator_mod
-from stock_monitor.web import routes
+from stock_monitor.web import home, routes
 
 client = TestClient(app)  # 不进 with：不触发 lifespan（不起调度器/预热线程）
 
@@ -20,6 +20,11 @@ TPL_DIR = Path(__file__).parents[1] / "src/stock_monitor/web/templates"
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch):
     """看板相关路由默认离线：交易日历 mock、行情概览 mock、缓存清空。"""
+    monkeypatch.setattr(routes.em, "batch_spot", lambda symbols, **kwargs: {})
+    monkeypatch.setattr(kline, "batch_spot", lambda symbols, **kwargs: {})
+    monkeypatch.setattr(routes.stock, "fetch_spot", lambda symbol: {})
+    monkeypatch.setattr(routes.em, "all_boards", dict)
+    monkeypatch.setattr(routes.market, "halted_symbols", set)
     monkeypatch.setattr(trading_days, "is_trade_date", lambda d: True)
     monkeypatch.setattr(routes.market, "market_overview",
                         lambda: {"china": [], "overseas": [], "usdcny": None})
@@ -45,13 +50,11 @@ def _insert_analysis(symbol="600519", name="贵州茅台", decision="buy", versi
              created or f"{today()} 15:30:00"))
 
 
-def _mock_cycle(monkeypatch, *, analyze=None, settle=None, evaluate=5, t1=0):
+def _mock_cycle(monkeypatch, *, analyze=None, evaluate=5, t1=0):
     """日循环依赖全部 mock（零 LLM / 零网络）。"""
     monkeypatch.setattr(analyzer, "analyze",
                         analyze or (lambda symbol: {"id": 1, "symbol": symbol, "decision": "buy",
                                                     "confidence": 0.6, "name": "贵州茅台"}))
-    monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
-    monkeypatch.setattr(engine_mod, "settle", settle or (lambda: {"filled": 1, "closed": 2, "skipped": 0}))
     monkeypatch.setattr(evaluator_mod, "evaluate_pending", lambda: evaluate)
     monkeypatch.setattr(intraday, "evaluate_events_t1", lambda: t1)
 
@@ -61,12 +64,12 @@ class TestDailyCycleKey:
 
     def test_writes_key_on_completion(self, tmp_db, monkeypatch):
         _insert_symbol()
-        _mock_cycle(monkeypatch)
+        _mock_cycle(monkeypatch, t1=2)
         scheduler.run_daily_cycle()
         data = loads(get_setting("daily_cycle_at"))
         assert data["date"] == today() and "time" in data
         assert data["analyzed"] == 1 and data["errors"] == 0
-        assert data["settle_filled"] == 1 and data["settle_closed"] == 2  # 结算摘要入键
+        assert data["t1_evaluated"] == 2
         assert data["evaluated"] == 5
 
     def test_errors_recorded_but_key_still_written(self, tmp_db, monkeypatch):
@@ -76,27 +79,28 @@ class TestDailyCycleKey:
         def boom(symbol):
             raise RuntimeError("llm down")
 
-        _mock_cycle(monkeypatch, analyze=boom, settle=lambda: {"filled": 0, "closed": 0, "skipped": 0})
+        _mock_cycle(monkeypatch, analyze=boom)
         res = scheduler.run_daily_cycle()
         assert res["analyzed"] == 0 and res["errors"] == 1
         data = loads(get_setting("daily_cycle_at"))
         assert data["errors"] == 1 and data["analyzed"] == 0
 
     def test_key_not_written_when_crash_midway(self, tmp_db, monkeypatch):
-        """防半程：结算抛错 = 整轮未完成，不写键（看板显示"今日未跑"，不冒充已跑）。"""
+        """防半程：复盘抛错 = 整轮未完成，不写键（看板显示"今日未跑"，不冒充已跑）。"""
         _insert_symbol()
 
         def boom():
-            raise RuntimeError("settle down")
+            raise RuntimeError("review down")
 
-        _mock_cycle(monkeypatch, settle=boom)
+        _mock_cycle(monkeypatch)
+        monkeypatch.setattr(evaluator_mod, "evaluate_pending", boom)
         with pytest.raises(RuntimeError):
             scheduler.run_daily_cycle()
         assert get_setting("daily_cycle_at") is None
 
 
 class TestTodayBrief:
-    """DECISION-5：A1 今日要点区聚合逻辑（三态 / 盘前态 / 空仓解释 / mock 剔除）。"""
+    """DECISION-5：A1 今日要点区聚合逻辑（三态 / 盘前态 / mock 剔除）。"""
 
     def test_cycle_missing_state(self, tmp_db):
         b = routes._today_brief(now_dt=datetime(2026, 9, 15, 15, 0))
@@ -104,18 +108,10 @@ class TestTodayBrief:
 
     def test_cycle_run_today(self, tmp_db):
         set_setting("daily_cycle_at", dumps({"date": today(), "time": "15:36", "analyzed": 7, "errors": 1,
-                                             "symbols": 8, "settle_filled": 1, "settle_closed": 2,
-                                             "settle_skipped": 0, "evaluated": 5, "t1_evaluated": 0}))
+                                             "symbols": 8, "evaluated": 5, "t1_evaluated": 0}))
         b = routes._today_brief(now_dt=datetime(2026, 9, 15, 16, 0))
         assert b["cycle"]["state"] == "run" and b["cycle"]["analyzed"] == 7
-        assert b["settle_text"] == "今日结算：成交待买 1 · 平仓 2"
-
-    def test_cycle_run_all_zero_settle(self, tmp_db):
-        set_setting("daily_cycle_at", dumps({"date": today(), "time": "15:30", "analyzed": 7, "errors": 0,
-                                             "symbols": 8, "settle_filled": 0, "settle_closed": 0,
-                                             "settle_skipped": 0, "evaluated": 5, "t1_evaluated": 0}))
-        b = routes._today_brief(now_dt=datetime(2026, 9, 15, 16, 0))
-        assert b["settle_text"] == "今日结算：无变化"
+        assert b["cycle"]["evaluated"] == 5 and b["cycle"]["errors"] == 1
 
     def test_cycle_not_run_when_key_is_stale(self, tmp_db):
         set_setting("daily_cycle_at", dumps({"date": "2026-09-14", "time": "15:36", "analyzed": 7,
@@ -133,7 +129,7 @@ class TestTodayBrief:
         assert (b["yesterday"]["date"], b["yesterday"]["n"], b["yesterday"]["buys"]) == ("2026-09-14", 2, 1)
         assert b["yesterday"]["holdings"] == []  # 昨日决策均非持仓股（L4B-1 持仓明细为空）
         assert "09:25" in b["tplan_note"]
-        assert b["n_today"] == 0 and b["empty_note"] is None  # 不制造盘前空头内容
+        assert b["n_today"] == 0 and not b["buys"]  # 不制造盘前空头内容
 
     def test_today_decisions_with_buy(self, tmp_db):
         _insert_analysis(decision="hold")
@@ -146,44 +142,11 @@ class TestTodayBrief:
         buy = b["buys"][0]
         assert buy["name"] == "五粮液" and len(buy["reasons"]) == 2  # 一句话理由取前 1~2 条
 
-    def test_empty_position_note_zero_buy(self, tmp_db):
-        """空仓解释（S3-7/L4-6）：今日有分析、模拟盘无新开仓、0 buy。"""
+    def test_no_buys_when_all_decisions_hold_or_avoid(self, tmp_db):
         _insert_analysis(decision="hold")
         _insert_analysis(symbol="000858", name="五粮液", decision="avoid")
         b = routes._today_brief(now_dt=datetime(2026, 9, 15, 16, 0))
-        assert b["empty_note"] == "今日无新开仓：2 条决策中 0 条 buy"
-
-    def test_empty_position_note_with_buy_pending(self, tmp_db):
-        """已登记待成交（存在 pending_entry 单）：才允许承诺成交（L2B-2）。"""
-        _insert_analysis(decision="buy")
-        with get_db() as db:
-            db.execute(
-                """INSERT INTO sim_trades (symbol, name, quantity, status, target_amount,
-                                           strategy_version, created_at)
-                   VALUES ('600519', '贵州茅台', 0, 'pending_entry', 100000, 'v1', ?)""",
-                (f"{today()} 15:30:00",))
-        b = routes._today_brief(now_dt=datetime(2026, 9, 15, 16, 0))
-        assert "已登记" in b["empty_note"] and "待下一交易日开盘价成交" in b["empty_note"]
-
-    def test_empty_position_note_buy_rejected_never_promises(self, tmp_db):
-        """L2B-2：buy 被 handle_decision 拒绝（无任何登记单）时不得承诺"待成交"。"""
-        _insert_analysis(decision="buy")
-        _insert_analysis(symbol="000858", name="五粮液", decision="buy")
-        b = routes._today_brief(now_dt=datetime(2026, 9, 15, 16, 0))
-        assert "均未进入模拟盘" in b["empty_note"]
-        assert "待下一交易日开盘价成交" not in b["empty_note"]  # 永不兑现的承诺已移除
-        assert "被拒" in b["empty_note"] and "模拟盘" in b["empty_note"]  # 指路明细页
-
-    def test_no_note_when_position_opened_today(self, tmp_db):
-        _insert_analysis(decision="buy")
-        with get_db() as db:
-            db.execute(
-                """INSERT INTO sim_trades (symbol, name, quantity, status, target_amount,
-                                           strategy_version, created_at)
-                   VALUES ('600519', '贵州茅台', 100, 'open', 100000, 'v1', ?)""",
-                (f"{today()} 09:30:00",))
-        b = routes._today_brief(now_dt=datetime(2026, 9, 15, 16, 0))
-        assert b["empty_note"] is None
+        assert b["n_today"] == 2 and b["n_buy"] == 0 and b["buys"] == []
 
     def test_threshold_progress_present(self, tmp_db):
         from stock_monitor import iterate
@@ -288,11 +251,12 @@ class TestColdStart:
         _insert_symbol()
         monkeypatch.setattr(routes, "_warm_async", lambda syms: warmed.extend(syms))
         routes.cache._cache.clear()
-        r = client.get("/")
+        r = client.get("/monitor")
         assert r.status_code == 200
         assert "行情加载中" in r.text and 'data-loading="1"' in r.text
-        assert "今日要点" in r.text  # A1 要点区不依赖行情，先出
-        assert "swapWarmTable" in r.text  # 一次性局部刷新脚本已挂
+        assert 'id="tech-600519"' in r.text and 'id="price-600519"' in r.text
+        assert 'src="/static/monitor.js"' in r.text
+        assert "/monitor/context" in client.get("/static/monitor.js").text
         assert warmed == ["600519"]  # 骨架同时触发后台预热
 
     def test_warm_fills_cache_and_page(self, tmp_db, monkeypatch):
@@ -301,10 +265,10 @@ class TestColdStart:
                "indicators": {"ma_bullish": True, "macd_cross": "golden", "macd_hist": 0.5,
                               "rsi14": 38.0, "volume_ratio": 1.5, "pct_change_5d": 2.3},
                "name": "贵州茅台", "industry": "白酒", "halted": False}
-        monkeypatch.setattr(routes.market, "stock_context", lambda symbol: ctx)
+        monkeypatch.setattr(routes.market, "dashboard_context", lambda symbol: ctx)
         routes.cache._cache.clear()
         assert routes.warm_dashboard_cache() == {"ok": 1, "fail": 0, "total": 1}
-        r = client.get("/")
+        r = client.get("/monitor")
         assert "行情加载中" not in r.text and "14.0" in r.text
         assert "转强 · 金叉 · RSI38" in r.text  # 技术面结论列上屏
         assert 'class="row-other"' in r.text  # 行语义 class 供 A5 复用
@@ -315,10 +279,39 @@ class TestColdStart:
         def boom(symbol):
             raise RuntimeError("source down")
 
-        monkeypatch.setattr(routes.market, "stock_context", boom)
+        monkeypatch.setattr(routes.market, "dashboard_context", boom)
         routes.cache._cache.clear()
         res = routes.warm_dashboard_cache()
         assert res == {"ok": 0, "fail": 1, "total": 1}  # 单只失败不中断
+
+    def test_warm_counts_degraded_as_fail(self, tmp_db, monkeypatch):
+        """数据源整体故障的降级 ctx（无快照）计为 fail 并告警，不再假报「11 成功 / 0 失败」。
+
+        2026-09-23 东财断连日：预热把 spot=None 的空壳计入 ok，日志误导排查。
+        """
+        _insert_symbol()
+        monkeypatch.setattr(
+            routes.market, "dashboard_context",
+            lambda symbol: {"spot": None, "indicators": None},
+        )
+        routes.cache._cache.clear()
+        assert routes.warm_dashboard_cache() == {"ok": 0, "fail": 1, "total": 1}
+
+    def test_ctx_does_not_cache_degraded(self, tmp_db, monkeypatch):
+        """全源降级 ctx（行情+指标双缺）不写缓存：下次访问/预热立即重试而非钉死在 TTL 里。"""
+        monkeypatch.setattr(
+            routes.market, "dashboard_context",
+            lambda symbol: {"symbol": "600519", "spot": None, "indicators": None},
+        )
+        routes.cache._cache.clear()
+        assert routes.warm_dashboard_cache(["600519"])["fail"]==1
+        assert routes.cache.peek("ctx:600519") is None  # 降级产物不占缓存
+        monkeypatch.setattr(
+            routes.market, "dashboard_context",
+            lambda symbol: {"spot": {"price": 1.0}, "indicators": {"ma_bullish": True}},
+        )
+        assert routes.warm_dashboard_cache(["600519"])["ok"]==1
+        assert routes.cache.peek("ctx:600519") is not None  # 正常数据照常缓存
 
     def test_warm_async_runs_in_background(self, tmp_db, monkeypatch):
         import threading
@@ -331,7 +324,7 @@ class TestColdStart:
             done.set()
             return {}
 
-        monkeypatch.setattr(routes.market, "stock_context", fake_ctx)
+        monkeypatch.setattr(routes.market, "dashboard_context", fake_ctx)
         routes.cache._cache.clear()
         routes._warm_async(["600519"])
         assert done.wait(timeout=5) and seen["symbol"] == "600519"
@@ -343,7 +336,7 @@ class TestQuotesDecisionPayload:
     def test_quotes_carries_decisions(self, tmp_db, monkeypatch):
         _insert_symbol()
         _insert_analysis(decision="buy", holder_action="hold")
-        monkeypatch.setattr(routes.em, "batch_spot", lambda symbols: {"600519": {"price": 1.0, "pct_change": 0.5}})
+        monkeypatch.setattr(routes.em, "batch_spot", lambda symbols, **kwargs: {"600519": {"price": 1.0, "pct_change": 0.5}})
         routes.cache._cache.clear()
         body = client.get("/quotes").json()
         dec = body["decisions"]["600519"]
@@ -353,24 +346,90 @@ class TestQuotesDecisionPayload:
     def test_quotes_refresh_also_carries_decisions(self, tmp_db, monkeypatch):
         _insert_symbol()
         _insert_analysis()
-        monkeypatch.setattr(routes.em, "batch_spot", lambda symbols: {})
+        monkeypatch.setattr(routes.em, "batch_spot", lambda symbols, **kwargs: {})
         body = client.post("/quotes/refresh").json()
         assert "600519" in body["decisions"]
+
+    def test_quotes_degrades_to_200_when_source_down(self, tmp_db, monkeypatch):
+        """行情源故障（东财断连）时 /quotes 返回 200 + ok:false，不再 500 被前端静默吞掉。
+
+        2026-09-23 故障日：batch_spot 抛 RemoteProtocolError 未捕获 → 123 次 500，
+        轮询端只 catch 不重试，价格列在故障期完全无法更新。
+        """
+        _insert_symbol()
+        _insert_analysis()
+
+        def boom(symbols, **kwargs):
+            raise RuntimeError("server disconnected")
+
+        monkeypatch.setattr(routes.em, "batch_spot", boom)
+        routes.cache._cache.clear()
+        r = client.get("/quotes")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False and body["quotes"] == {}
+        assert "600519" in body["decisions"]  # 决策摘要不依赖行情源，照常返回
+
+    def test_quotes_refresh_degrades_too(self, tmp_db, monkeypatch):
+        _insert_symbol()
+
+        def boom(symbols, **kwargs):
+            raise RuntimeError("server disconnected")
+
+        monkeypatch.setattr(routes.em, "batch_spot", boom)
+        r = client.post("/quotes/refresh")
+        assert r.status_code == 200
+        assert r.json()["ok"] is False
+
+    def test_quotes_backfills_batch_missing_symbol(self, tmp_db, monkeypatch):
+        """东财批量接口丢行时用腾讯批量补齐，单股故障不拖住整页。"""
+        _insert_symbol("600519")
+        monkeypatch.setattr(routes.em, "batch_spot", lambda symbols, **kwargs: {})  # 极端：整批无行
+        monkeypatch.setattr(kline, "batch_spot",
+                            lambda syms: {"600519": {"price": 12.34, "pct_change": 1.2, "name": "贵州茅台"}})
+        routes.cache._cache.clear()
+        body = client.get("/quotes").json()
+        assert body["ok"] is True
+        assert body["quotes"]["600519"]["price"] == 12.34
+
+    def test_quotes_backfill_failure_stays_quiet(self, tmp_db, monkeypatch):
+        """腾讯补齐失败时留空，不返回 500。"""
+        _insert_symbol("600519")
+        monkeypatch.setattr(routes.em, "batch_spot", lambda symbols, **kwargs: {})
+
+        def boom(s):
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(kline, "batch_spot", boom)
+        routes.cache._cache.clear()
+        r = client.get("/quotes")
+        assert r.status_code == 200
+        assert r.json()["quotes"] == {}
 
 
 class TestDashboardRender:
     """看板整页渲染断言（真 TestClient 走路由聚合路径）。"""
 
-    def _get(self, **params):
-        return client.get("/", params=params)
+    @pytest.fixture(autouse=True)
+    def _home_feeds(self, monkeypatch):
+        routes.cache.store("listings:market", 60, {})
+        routes.cache.store("listings:boards", 60, {})
+        self.now = datetime(2026, 9, 15, 16)
+        monkeypatch.setattr(home, "today", lambda: self.now.date().isoformat())
+        monkeypatch.setattr(routes, "today", home.today)
+        routes.cache.store(f"calendar:{home.today()}", 60, True)
+        monkeypatch.setattr(home, "_today_brief",
+                            lambda **kw: routes._today_brief(now_dt=self.now, **kw))
+
+    def _get(self):
+        return client.get("/")
 
     def test_cycle_run_state_renders(self, tmp_db):
-        set_setting("daily_cycle_at", dumps({"date": today(), "time": "15:36", "analyzed": 7, "errors": 0,
-                                             "symbols": 8, "settle_filled": 1, "settle_closed": 2,
-                                             "settle_skipped": 0, "evaluated": 5, "t1_evaluated": 0}))
+        set_setting("daily_cycle_at", dumps({"date": home.today(), "time": "15:36", "analyzed": 7, "errors": 0,
+                                             "symbols": 8, "evaluated": 5, "t1_evaluated": 0}))
         r = self._get()
         assert "今日日循环已跑" in r.text and "15:36" in r.text
-        assert "今日结算：成交待买 1 · 平仓 2" in r.text
+        assert "分析 7 只" in r.text and "评估 5 条" in r.text
 
     def test_cycle_missing_renders_honest_text(self, tmp_db):
         r = self._get()
@@ -379,12 +438,13 @@ class TestDashboardRender:
 
     def test_premarket_renders_yesterday_summary(self, tmp_db):
         _insert_analysis(created="2026-09-14 15:21:00", decision="hold")
-        r = client.get("/")
-        # 盘前态依赖真实时钟（现在时间可能已过 09:25），只断言两种合法形态之一
-        assert ("昨日决策摘要" in r.text) or ("今日暂无新决策" in r.text or "今日新决策" in r.text)
+        self.now = datetime(2026, 9, 15, 8, 50)
+        html = self._get().text
+        assert "昨日决策摘要" in html and "2026-09-14" in html and "今日新决策" not in html
 
     def test_independent_title(self, tmp_db):
-        assert "自选看板" in self._get().text
+        assert "<title>首页" in self._get().text
+        assert "<title>自选监控" in client.get("/monitor").text
 
 
 class TestBatch1Debts:
@@ -457,37 +517,23 @@ class TestBatch1Debts:
         r = client.get("/analyses")
         assert r.text.count('>测试</span>') == 1  # 仅 mock 行有徽章
 
-    # —— 挂账2：mock 视图 KPI 口径标注（标签不再写"仅真实"）
-    def test_mock_kpi_label_on_paper(self, tmp_db):
-        assert "总盈亏（仅真实交易）" in client.get("/paper").text
-        assert "总盈亏（含测试数据）" in client.get("/paper", params={"mock": 1}).text
-
-    def test_mock_kpi_label_on_dashboard(self, tmp_db):
-        with get_db() as db:  # 造 1 笔 mock 交易，让 mock 视图说明行有内容可标
-            db.execute(
-                """INSERT INTO sim_trades (symbol, name, quantity, status, entry_price, exit_price, pnl,
-                                           target_amount, strategy_version, created_at)
-                   VALUES ('600519', '贵州茅台', 100, 'closed', 10.0, 11.0, 100.0, 100000, 'mock',
-                           '2026-09-01 10:00:00')""")
-        assert "总盈亏（仅真实交易）" in client.get("/").text
-        assert "总盈亏（含测试数据）" in client.get("/", params={"mock": 1}).text
-        assert "以上 KPI 口径含 mock" not in client.get("/").text  # 默认视图不显示该行
-        assert "以上 KPI 口径含 mock" in client.get("/", params={"mock": 1}).text
-
     # —— 挂账5：toast 9s + 积压强刷 + 扣住小字（base.html 护栏）
     def test_base_html_guards(self):
-        base = (TPL_DIR / "base.html").read_text()
+        base = (TPL_DIR / "base.html").read_text() + (TPL_DIR.parent / "static/app.js").read_text()
         assert "9000" in base  # toast 时长 4.5s → 9s
         assert "pendingFlush.length > 3" in base and "60000" in base  # 积压强刷兜底
         assert 'id="pending-hint"' in base and "updatePendingHint" in base  # 扣住小字提示
         assert "条通知等您离开输入框后显示" in base
 
     def test_dashboard_template_guards(self):
-        dash = (TPL_DIR / "dashboard.html").read_text()
-        assert "自选看板" in dash  # 独立 <title>
-        assert 'id="today-brief"' in dash
-        for cls in ("row-holding", "row-today", "row-active", "row-other",
-                    "cell-price", "cell-tech", "cell-decision", "cell-ops"):
-            assert cls in dash, cls  # A5 卡片化复用的语义化 class
-        assert "data-fp" in dash and "decCellHTML" in dash  # 决策徽章局部上屏
-        assert "margin-left:12px" in dash  # 删除按钮与主操作拉开
+        home = (TPL_DIR / "_home.html").read_text()
+        assert 'id="today-brief"' in home and 'href="/monitor"' in home
+        watch = (TPL_DIR / "monitor.html").read_text()
+        js = (TPL_DIR.parent / "static/monitor.js").read_text()
+        css = (TPL_DIR.parent / "static/monitor.css").read_text()
+        assert set(routes.ROW_CLS.values()) == {"row-holding", "row-today", "row-active", "row-other"}
+        assert "r.row_cls" in watch
+        for cls in ("cell-price", "cell-tech", "cell-decision", "cell-ops"):
+            assert cls in watch
+        assert "data-fp" in watch and "decCellHTML" in js
+        assert ".m-remove { margin-left:" in css

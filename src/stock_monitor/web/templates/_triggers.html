@@ -1,0 +1,25 @@
+{% if triggers and triggers.total %}
+<section class="card" aria-label="收盘条件跟踪">
+  <h2>收盘条件跟踪</h2>
+  <p>已触发 <b>{{ triggers.counts.triggered }}</b>　待确认 <b>{{ triggers.counts.pending }}</b>　已失效 <b>{{ triggers.counts.invalid }}</b>　已过期 <b>{{ triggers.counts.expired }}</b></p>
+  <p class="muted">仅复核已验证的买入条件，剔除测试数据。{% if not triggers.detail %}每个来源按股票、策略和决策日取第一条，去重 {{ triggers.deduped }} 条。{% endif %}{{ '交易日历截至 ' ~ triggers.asof if triggers.asof else '暂无可核实交易日历' }}。</p>
+  <div class="table-wrap">
+    <table class="dense">
+      <thead><tr><th>股票与决策日</th><th>收盘条件</th><th>核验结果</th><th>触发后 1 日</th><th>5 日</th><th>20 日</th></tr></thead>
+      <tbody>
+      {% for row in triggers.rows %}
+        <tr>
+          <td><a href="/analysis/{{ row.id }}">{{ row.name }} {{ row.symbol }}</a><br><small class="muted">{{ row.day }} · {{ '历史回填' if row.source == 'backfill' else '实时' }} · {{ row.strategy }}</small></td>
+          <td style="white-space:normal;min-width:150px">{{ row.condition }}</td>
+          <td style="white-space:normal;min-width:145px"><b>{{ row.label }}</b> {{ row.event_day or '' }}<br><small class="muted">{{ row.reason }}</small></td>
+          {% for n in ('1','5','20') %}{% set value = row.returns[n] %}
+            <td>{% if value is number %}<span class="{{ 'up' if value > 0 else 'down' if value < 0 else '' }}">{{ '%+.2f%%'|format(value) }}</span>{% else %}—{% endif %}</td>
+          {% endfor %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">从决策日和行情日两者中较晚者的下一交易日起算。同日先核对失效条件，量比对比前 5 个交易日的均量。涨跌从触发日收盘起算，按每日参考昨收连续计算，不代表实际成交。未触发、期限未到或行情不完整时显示 —，不计作亏损。</p>
+</section>
+{% endif %}

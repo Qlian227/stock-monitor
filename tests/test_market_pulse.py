@@ -9,9 +9,10 @@ class FakeAk:
     """覆盖 market_pulse 各子源的 akshare 依赖。"""
 
     def stock_info_global_em(self):
+        stamp = market.datetime.now(market.local.CN)
         return pd.DataFrame([
-            {"标题": "央行降准", "摘要": "下调存款准备金率。", "发布时间": "2026-09-10 10:00:00", "链接": ""},
-            {"标题": "美CPI超预期", "摘要": "通胀回落不及预期。", "发布时间": "2026-09-10 09:00:00", "链接": ""},
+            {"标题": "央行降准", "摘要": "下调存款准备金率。", "发布时间": stamp.isoformat(), "链接": ""},
+            {"标题": "美CPI超预期", "摘要": "通胀回落不及预期。", "发布时间": (stamp-market.timedelta(hours=1)).isoformat(), "链接": ""},
         ])
 
     def stock_hsgt_fund_flow_summary_em(self):
@@ -161,7 +162,7 @@ class TestIndustryNews:
             def stock_news_em(self, symbol):
                 queried["kw"] = symbol
                 return pd.DataFrame([
-                    {"发布时间": "2026-09-11 11:29:41", "新闻标题": "板块回调", "新闻内容": "多股跌超3%。"},
+                    {"发布时间": market.datetime.now(market.local.CN).isoformat(), "新闻标题": "板块回调", "新闻内容": "多股跌超3%。"},
                 ])
 
         monkeypatch.setattr(market, "ak", Ak())

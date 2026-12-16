@@ -1,0 +1,114 @@
+{% macro pct(n) -%}
+  <span class="{{ 'up' if n is number and n > 0 else 'down' if n is number and n < 0 else 'muted' }}">{{ '%+.2f%%'|format(n) if n is number else '—' }}</span>
+{%- endmacro %}
+<header id="today-brief" class="home-head" {% if brief.calendar_state == 'loading' %}data-pending{% endif %}>
+  <div>
+    <h1>市场概览</h1><span class="session">{{ brief.today }} · {% if brief.premarket %}盘前{% elif brief.non_trading %}今日非交易日{% elif brief.calendar_confirmed %}交易日{% elif brief.calendar_state == 'loading' %}确认交易日中{% else %}交易日历暂不可用{% endif %}</span>
+  </div>
+  <div class="home-updates">
+      <a href="/radar">异动雷达 →</a>
+    <a href="/monitor#events">{{ alerts.active }} 条规则　<b>{{ alerts.unread }}</b> 条未读提醒 →</a>
+    <button type="button" id="home-refresh" class="btn" title="读取最新本地行情和提醒">刷新</button>
+  </div>
+</header>
+<div id="market-overview" data-available="{{ overview.china|length }}" class="index-strip card" {% if overview_state == "loading" %}data-pending{% endif %}>
+  {% if old_indices %}<span class="muted">{{ old_indices }}</span>{% endif %}
+  {% for i in overview.china %}
+  <div class="index">
+    <div class="muted">{{ i.name }}</div><b>{{ i.price if i.price is not none else '—' }}</b> {{ pct(i.pct_change) }}
+    <div class="muted">{{ i.source or '' }} {{ overview.asof or '' }} · 近 5 日 {{ pct(i.pct_change_5d) }}</div>
+  </div>
+  {% else %}
+  <div class="muted">{{ '正在更新市场概览…' if overview_state == 'loading' else '指数行情暂不可用，其他数据可继续查看' }}</div>
+  {% endfor %}
+  {% if overview.overseas or overview.usdcny %}
+  <details class="overseas"><summary>海外与汇率</summary>
+    {% for i in overview.overseas %}<span>{{ i.name }} <b>{{ i.price }}</b> {{ pct(i.pct_change) }}</span>{% endfor %}
+    {% if overview.usdcny %}<span>{{ overview.usdcny.name }} <b>{{ overview.usdcny.price }}</b> {{ pct(overview.usdcny.pct_change) }}</span>{% endif %}
+  </details>
+  {% endif %}
+</div>
+<div class="home-grid">
+  <section class="card" id="breadth" {% if market_state == 'loading' %}data-pending{% endif %}>
+    <h2>沪深涨跌分布 <span>{% if breadth %}行情 {{ breadth.day[5:] }}{% if breadth.fetched %} · {{ breadth.fetched[:11] }} 获取{% endif %}{% endif %}</span></h2>
+    {% if breadth %}
+    <div class="muted">{{ old_market or '延时行情' }} · {{ breadth.source }} · 有效报价 {{ breadth.n }} 只</div>
+    <div class="breadth-bar-label"><span class="up">上涨 <b>{{ breadth.up }}</b></span><span class="muted">平盘 {{ breadth.flat }}</span><span class="down">下跌 <b>{{ breadth.down }}</b></span></div>
+    <div class="breadth-bar" aria-hidden="true"><i style="flex:{{ breadth.up }}"></i><i style="flex:{{ breadth.flat }}"></i><i style="flex:{{ breadth.down }}"></i></div>
+    <div class="breadth-caption">
+      <span>涨幅 ≥ 5% <b class="up">{{ breadth.rise5 }}</b></span>
+      <span>跌幅 ≥ 5% <b class="down">{{ breadth.drop5 }}</b></span>
+      <span>成交 <b>{% if breadth.turnover is not none %}{{ breadth.turnover|money }} 亿{% else %}—{% endif %}</b>
+        {% if breadth.n_amount < breadth.n %}<small>覆盖 {{ breadth.n_amount }}/{{ breadth.n }} 只</small>{% endif %}</span>
+    </div>
+    {% else %}<p class="muted">{{ '正在读取沪深行情…' if market_state == 'loading' else '有效报价不足，暂无涨跌分布。' }}</p>{% endif %}
+  </section>
+  <section class="card" id="discovery" {% if signal_state == 'loading' %}data-pending{% endif %}>
+    <h2>机会发现 <a href="/opportunities">全部筛选 →</a></h2>
+    <div class="signal-links">
+    {% for mode,label in labels.items() %}
+      <a href="/opportunities?mode={{ mode }}">{{ label }}<b>{{ signals.counts[mode] if signals else '—' }}</b></a>
+    {% endfor %}
+    </div>
+    {% if signals and signals.watch %}
+    <nav class="watch-hits" aria-label="自选形态筛选">
+      {% for mode,label in labels.items() %}
+      <a aria-label="自选中{{ label }} {{ signals.watch[mode] }} 只" href="/opportunities?mode={{ mode }}&amp;watching=true">自选 {{ signals.watch[mode] }}</a>
+      {% endfor %}
+    </nav>
+    {% endif %}
+    <div class="muted">{% if signals %}截至 {{ signals.day }} · 近 20 个交易日，各组可重叠{% if signals.watch and signals.watch_n < focus.count %} · 自选覆盖 {{ signals.watch_n }}/{{ focus.count }}{% endif %}{% elif signal_state == 'loading' %}正在读取本地日线…{% else %}日线尚未就绪，可进入筛选页同步{% endif %}</div>
+  </section>
+  <section class="card" id="radar" {% if board_state == 'loading' %}data-pending{% endif %}>
+    <h2>近 5 日领涨行业 <a href="/research">市场研究 →</a></h2>
+    {% if radar %}
+    <div class="muted">{{ old_boards or '延时行情' }} · {{ radar[0].source }}{% if radar[0].source == '成分股等权' %} · 分类截至 {{ radar[0].industry_day or "未知" }} · 非官方行业指数{% endif %}</div>
+    <div class="table-wrap"><table class="mini">
+      <thead><tr><th>行业 · {{ radar[0].day[5:] }}</th><th>当日</th><th>5 日</th><th>20 日</th><th>状态</th></tr></thead>
+      <tbody>{% for r in radar %}
+      <tr><td><a href="/research?board={{ r.code }}">{{ r.name }}</a></td><td>{{ pct(r.d1) }}</td><td><b>{{ pct(r.d5) }}</b></td><td>{{ pct(r.d20) }}</td><td class="muted">{{ r.status }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="muted">{{ '正在读取板块…' if board_state == 'loading' else '暂时没有可用行业报价' }}</p>{% endif %}
+  </section>
+  <section class="card" id="home-watch" data-available="{{ focus.priced }}" {% if focus.pending or (market_state == 'loading' and focus.priced < focus.count) %}data-pending{% endif %}>
+    <h2>我的自选 <span>{{ focus.count }} 只 · 持仓 {{ focus.holding }} 只</span><a href="/monitor">自选监控 →</a></h2>
+    {% if focus.rows %}
+    <div class="table-wrap"><table class="mini"><thead><tr><th>持仓优先</th><th>报价</th><th>当日</th><th>持仓盈亏</th><th>报价时间</th></tr></thead>
+      <tbody>{% for r in focus.rows %}
+      <tr><td><a href="/stock/{{ r.symbol }}">{{ r.name or r.symbol }}</a></td><td>{{ r.price or '—' }}</td><td>{{ pct(r.change) }}</td><td>{{ pct(r.profit) }}</td><td class="muted">{% if r.old %}上次 {% endif %}{{ r.time or '—' }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="muted">按 / 搜索股票，或在<a href="/monitor">自选监控</a>中添加第一只自选。</p>{% endif %}
+  </section>
+  <section class="card" id="home-alerts">
+    <h2>最近提醒 <a href="/monitor#events">查看全部 →</a></h2>
+    {% for event in anomalies %}<p class="alert">{{ event.title }} · {{ event.text }}</p>{% endfor %}
+    {% for event in alerts.events %}
+      <a class="event" href="/monitor?symbol={{ event.symbol }}">{{ event.name }} · {{ event.title }}<span class="muted">{{ event.created_at[5:16] }}</span></a>
+      <div class="muted">{{ event.text }}</div>
+    {% else %}{% if not anomalies %}<p class="muted">暂无触发记录。可为自选设置价格、涨跌幅和日内回撤提醒。</p>{% endif %}{% endfor %}
+    {% if not scheduler %}<p class="muted">定时调度已关闭，持续监控需保持监控页打开。</p>{% endif %}
+  </section>
+  <section class="card" id="decisions" {% if brief.calendar_state == 'loading' %}data-pending{% endif %}>
+    <h2>今日要点 <a href="/review">决策复盘 →</a></h2>
+    {% if brief.premarket %}
+      {% if brief.yesterday %}<div>昨日决策摘要 · {{ brief.yesterday.date }} 共 {{ brief.yesterday.n }} 条</div>
+        {% for h in brief.yesterday.holdings %}<p><a href="/analysis/{{ h.id }}">{{ h.name }} · {{ badge[h.decision] }}</a> {{ h.summary }}</p>{% endfor %}
+      {% else %}<p>暂无昨日决策</p>{% endif %}
+      {% if scheduler %}<p class="muted">{{ brief.tplan_note }}</p>{% endif %}
+    {% elif brief.cycle.state == "run" %}
+      <div>{{ '今日 ' ~ brief.cycle.time ~ ' 补跑' if brief.cycle.trigger == 'catchup' else '今日日循环已跑 · ' ~ brief.cycle.time }}{% if brief.cycle.trigger == "scheduled" %} · 定时{% endif %} · 分析 {{ brief.cycle.analyzed }} 只{% if brief.cycle.partial %}，资金待核 {{ brief.cycle.partial }} 只{% endif %}，跳过 {{ brief.cycle.skipped or 0 }}，失败 {{ brief.cycle.errors or 0 }} 只，评估 {{ brief.cycle.evaluated }} 条</div>
+    {% elif brief.non_trading %}<div>休市期间可查看<a href="/review/signals">历史信号验证</a>和<a href="/analyses">决策记录</a>。</div>
+    {% elif brief.calendar_state == 'ready' %}
+      <div>{{ '今日日循环未跑' if brief.cycle.state == 'not_run' else '暂无日循环执行记录' }}{% if scheduler %} · 交易日 15:20 自动执行{% endif %}</div>
+    {% endif %}
+    {% if brief.n_today %}
+      <div><a href="/analyses">今日新决策 {{ brief.n_today }} 条</a>{% for b in brief.buys[:4] %}　<a href="/analysis/{{ b.id }}">{{ b.name }} · {{ badge[b.decision] }}</a>{% endfor %}</div>
+    {% endif %}
+    {% if brief.threshold %}<p class="muted">{{ brief.threshold.version }} · 已跟踪 T+5 决策 {{ brief.threshold.tracked }} 条 · <a href="/iterate">迭代门槛</a></p>{% endif %}
+    {% if llm_ok and focus.count %}
+      <form action="/run/daily" method="post" onsubmit="return confirm('将对尚未分析的自选调用模型，可能产生费用。确认继续？')"><button class="btn">手动运行收盘分析</button></form>
+    {% elif not llm_ok %}<a href="/settings">配置模型后可启用 AI 分析</a>{% endif %}
+  </section>
+</div>

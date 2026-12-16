@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}{{ name }} {{ symbol }} · 个股研究{% endblock %}
+{% block body %}
+<link rel="stylesheet" href="/static/stock.css">
+<link rel="stylesheet" href="/static/deep-research.css">
+<article class="stock-page" data-symbol="{{ symbol }}">
+  <div id="stock-result" role="status" hidden></div>
+  <header class="stock-header">
+    <div>
+      <h1 id="stock-name">{{ name or "个股研究" }}</h1> <span class="mono muted">{{ symbol }}</span>
+      <div class="muted" id="stock-meta"></div>
+    </div>
+    <div class="stock-actions">
+      <a class="btn" href="/ai/quality?q={{ symbol }}">分析质量与草稿</a>
+      <a class="btn" href="/radar/volume?q={{ symbol|urlencode }}">量能诊断</a>
+{% if symbol[:2] in ['00','30','60','68'] %}<a href="/intel?symbol={{ symbol }}" class="btn">公告与持仓逻辑</a>{% endif %}
+      <button type="button" class="btn" id="stock-add" {% if holding %}hidden{% endif %}>＋ 加自选</button>
+      <a class="btn" id="stock-alarms" {% if not holding %}hidden{% endif %} href="/monitor?symbol={{ symbol }}">设置提醒</a>
+      {% if llm_ok %}
+      <form action="/analyze/{{ symbol }}?view=stock" method="post" onsubmit="return confirm('将调用已配置的模型进行一次分析，可能产生费用。继续吗？')">
+        <button class="btn btn-primary analyze-btn" type="submit">AI 分析</button>
+      </form>
+      <form action="/analyze/{{ symbol }}?view=stock&amp;depth=1" method="post" onsubmit="return confirm('先生成正式分析，核验通过后额外调用模型最多三次，分别用于选证、撰写和独立复核。可能产生费用，继续吗？')">
+        <button class="btn deep-action analyze-btn" type="submit">分析 + 深度研判</button>
+      </form>
+      {% else %}<a href="/settings" class="btn">配置 AI 分析</a>{% endif %}
+    </div>
+  </header>
+  <div id="stock-info" role="status" class="alert" hidden></div>
+  <section class="card stock-quote">
+    <div class="price"><b id="stock-price">—</b> <strong id="stock-move">—</strong></div>
+    <div><span>换手率</span><b id="stock-turn">—</b></div>
+    <div><span>成交额</span><b id="stock-amount">—</b></div>
+    <div><span>主力净流入</span><b id="stock-net">—</b></div>
+    {% if holding and holding.quantity and holding.cost_price %}
+      <div><span>持仓成本 · {{ holding.quantity|money }} 股</span><b id="stock-cost" data-cost="{{ holding.cost_price }}">{{ holding.cost_price }}</b></div>
+    {% endif %}
+    <div id="stock-time" class="muted">获取报价中…</div>
+    <div class="muted" id="stock-no-net" hidden>实时源未提供主力净额。{% if flow_record %}<a href="/analysis/{{ flow_record }}#fund-evidence">查看分析留存的日线净额 →</a>{% else %}日线资金另见下方资金页。{% endif %}</div>
+  </section>
+  <div class="stock-grid">
+    <div class="stock-main">
+      <section class="card">
+        <div class="stock-line">
+          <h2>日 K 与成交量</h2>
+          <div class="ranges" aria-label="显示交易日">
+            {% for days in (20,60,120) %}<button disabled data-days="{{ days }}" aria-pressed="{{ 'true' if days == 60 else 'false' }}">{{ days }} 日</button>{% endfor %}
+          </div>
+        </div>
+        <div class="muted" id="chart-status" role="status">读取收盘日线…</div>
+        <div id="chart-area" hidden>
+          <div id="chart-legend" aria-live="polite"></div>
+          <canvas id="stock-chart" tabindex="0" aria-label="日 K 折线与蜡烛图，可用左右方向键逐日查看开高低收。下方有明细表。"></canvas>
+          <div class="stock-line muted"><span id="chart-source"></span><span>移动光标或用 ← → 逐日查看</span></div>
+          <details id="stock-bars"><summary>查看日线明细</summary>
+            <div class="table-wrap"><table><thead><tr><th>日期</th><th>开</th><th>高</th><th>低</th><th>收</th><th>成交量（手）</th></tr></thead><tbody></tbody></table></div>
+          </details>
+        </div>
+      </section>
+      <section class="card">
+        <div class="stock-tabs" role="group" aria-label="研究资料">
+          {% for key, text in [('technical','技术指标'),('funds','资金流'),('financials','财务数据'),('news','相关新闻')] %}
+            <button type="button" data-part="{{ key }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ text }}</button>
+          {% endfor %}
+        </div>
+        <div id="stock-panel" aria-live="polite" class="stock-panel">正在准备技术面…</div>
+      </section>
+      <div data-research-url="/stock/{{ symbol }}/quant" aria-live="polite">
+        <p class="muted">正在计算多周期表现和相似案例…</p>
+      </div>
+    </div>
+    <aside>
+      <section class="card" id="stock-facts">
+        <h2>观察要点</h2>
+        <div id="stock-signals"></div>
+        <div class="muted" id="stock-notes">等待已核实的日线…</div>
+        <a href="/opportunities?q={{ symbol }}">查看选股条件 →</a>
+      </section>
+      <section class="card" id="stock-peers"><h2>行业对比</h2><div class="muted">读取行业样本…</div></section>
+      <section class="card" id="stock-recent">
+        <div class="stock-line"><h2>最近分析</h2><a href="/analyses?q={{ symbol }}">全部记录 →</a></div>
+        {% if quality %}
+          <div class="stock-analysis">
+          <a href="/ai/quality/{{ quality.key }}">{{ quality.created_at[:16] }} · {{ '资金待核 · 查看核对详情' if quality.status=='partial' else '修复后资料（只读）' if quality.repair_status=='repaired' else '查看暂存资料与缺口' if quality.status=='draft' else '查看失败原因' }}</a>
+          <p class="muted">本次未生成正式判断。下方历史记录按各自分析时间展示。</p>
+          </div>
+        {% endif %}
+        {% for r in records %}
+          <div class="stock-analysis">
+            <a href="/analysis/{{ r.id }}"><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span> {{ r.created_at[:16] }}</a>
+            <div class="muted">{{ r.strategy_version }}{% if r.strategy_version == version %} · 当前策略{% endif %}{% if r.decision=='pending' %} · 未纳入统计{% else %} · T+5 {{ '%+.2f%%'|format(r.t5_pct) if r.t5_pct is number else '待跟踪' }}{% endif %}</div>
+            {% if loop.first and r.decision!='pending' %}<p>{{ r.summary }}</p>
+            {% if r.entry_trigger %}<p>触发条件　{{ r.entry_trigger }}</p>{% endif %}
+            {% if r.invalidation %}<p>失效条件　{{ r.invalidation }}</p>{% endif %}{% endif %}
+            {% if loop.first and deep %}
+              {% with compact=true %}{% include '_deep.html' %}{% endwith %}
+            {% endif %}
+          </div>
+        {% else %}<p class="muted">暂无实时分析记录。点击 AI 分析后可查看理由、风险和失效条件。</p>{% endfor %}
+      </section>
+    </aside>
+  </div>
+</article>
+<script type="module" src="/static/stock.js"></script>
+<script defer src="/static/research-panels.js"></script>
+{% endblock %}

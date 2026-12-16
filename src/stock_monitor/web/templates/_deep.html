@@ -1,0 +1,48 @@
+{% if deep %}
+<section id="deep-research" class="depth{% if compact %} depth-compact{% else %} card{% endif %}"
+  {% if deep.pending %}data-deep-pending="AI 深度研判 #{{ deep.id }}"{% endif %} aria-labelledby="depth-label">
+  <div class="depth-head">
+    <h2 id="depth-label">AI 深度研判</h2>
+    {% if deep.status == "ready" %}<span class="depth-tag">研究假设</span>{% endif %}
+  </div>
+  {% if deep.status == "invalid" %}
+    <p class="muted">无法核实这份研判与原快照的对应关系，已隐藏内容。</p>
+  {% else %}
+    <div class="muted depth-asof">依据 {{ deep.quoted }} 的快照</div>
+    {% if deep.status == "ready" %}
+      <h3 class="depth-question">{{ deep.question }}</h3>
+      {% if compact %}
+        <p>{{ deep.sections[0].text }}</p>
+        <a href="/analysis/{{ deep.id }}#deep-research">查看两种解释与 {{ deep.count }} 项引用 →</a>
+      {% else %}
+        <p class="depth-hint">引用来自原始快照，解释仍需验证。研判不会改变正式判断、触发条件或复盘统计。</p>
+        <div class="depth-facts" aria-label="共同证据">
+          <strong>两种解释共同依据的事实</strong>
+          {% for fact in deep.evidence %}<div><span class="mono">[{{ loop.index }}]</span> <span>{{ fact }}</span></div>{% endfor %}
+        </div>
+        <div class="depth-grid">
+        {% for section in deep.sections %}
+          <section class="depth-block">
+            <h4>{{ section.title }}</h4>
+            <p>{{ section.text }}</p>
+          </section>
+        {% endfor %}
+        </div>
+        <footer>{{ deep.model }} · {{ deep.published }} 生成 · {{ deep.count }} 项快照证据 · 同一模型分开选证、撰写和复核{% if deep.usage.total_tokens %} · {{ deep.usage.total_tokens }} Token{% endif %}</footer>
+      {% endif %}
+    {% elif deep.pending %}
+      <p role="status" class="depth-progress">{{ '正在撰写研判并复核引用' if deep.status != 'queued' else '深度研判正在排队' }}，完成后自动更新。正式分析已保存。</p>
+    {% else %}
+      {% if deep.reason %}<p role="status" class="depth-alert">未发布本次研判。{{ deep.reason }}原判断不变，不会自动重发。</p>{% endif %}
+      <p class="depth-hint">比较对同一组证据的不同解释，找出能推翻假设的信号和还缺的资料。仅供研究。</p>
+      {% if deep.configured %}
+      <form method="post" action="/analysis/{{ deep.id }}/depth" onsubmit="return confirm('仅用这条记录的原始快照，最多调用三次模型。可能产生费用，继续吗？')">
+        {% if deep.ticket %}<input type="hidden" name="prior" value="{{ deep.ticket }}">{% endif %}
+        <button class="btn deep-action" type="submit">{{ '重新发起研判' if deep.ticket else '生成深度研判' }}</button>
+        <span class="muted">选证、撰写与复核，最多三次模型请求</span>
+      </form>
+      {% else %}<a href="/settings">配置模型 →</a>{% endif %}
+    {% endif %}
+  {% endif %}
+</section>
+{% endif %}

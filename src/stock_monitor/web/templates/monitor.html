@@ -1,0 +1,207 @@
+{% extends "base.html" %}
+{% block title %}自选监控{% endblock %}
+{% block body %}
+<link rel="stylesheet" href="/static/monitor.css">
+<section id="monitor">
+  <header class="m-head">
+    <div>
+      <h1>自选监控</h1>
+      <div class="m-meta">
+        <span id="quote-time">{% if quote_snapshot and quote_snapshot.time %}{{ quote_snapshot.source }}延时行情 · 上次抓取 {{ quote_snapshot.time }}{% elif rows %}正在更新报价…{% else %}输入股票代码开始跟踪{% endif %}</span>
+        <span id="m-mode"></span>
+      </div>
+    </div>
+    <div class="m-actions">
+      <a class="btn" href="/radar/volume?watching=true">自选量能</a>
+      <a class="btn" href="/intel">持仓风险与订阅</a>
+      <form method="post" action="/watchlist/add" class="m-add">
+        <input type="text" name="symbol" placeholder="6 位股票代码" aria-label="要添加的股票代码" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+        <button class="btn btn-primary" type="submit">添加自选</button>
+      </form>
+      {% if rows %}<button id="btn-refresh" class="btn" type="button">刷新行情</button>{% endif %}
+    </div>
+  </header>
+
+  <div id="m-intraday">
+  {% if t_events or alerts %}
+    <section class="m-panel" id="tbar">
+      <h2>策略与做T提醒</h2>
+      {% for a in alerts %}
+        <article><b>{{ a.title }}</b> · {{ a.created_at[11:16] }}
+          <div>{{ a.text }}</div>
+        </article>
+      {% endfor %}
+      {% for e in t_events %}
+        <article>
+          <b>{{ t_event_label[e.event_type] }}</b>
+          <a href="/stock/{{ e.symbol }}">{{ e.symbol }}</a>
+          触发价 {{ e.trigger_price }} · 行情价 {{ e.actual_price }} · {{ e.created_at[11:16] }}
+          <small>{{ "LLM已确认" if e.llm_confirmed == 1 else "LLM证伪" if e.llm_confirmed == 0 else "规则提醒" }}</small>
+          <div>{{ e.advice_text }}</div>
+        </article>
+      {% endfor %}
+    </section>
+  {% endif %}
+  </div>
+  <section class="m-panel m-summary">
+    {% if rows %}
+    <div class="m-breadth">
+      <strong>自选涨跌</strong>
+      <div id="m-meter" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div id="m-breadth-text" class="m-meta">等待有效报价</div>
+    </div>
+    {% endif %}
+    <details id="events">
+      <summary>
+        <strong>站内提醒</strong> <span id="m-unread"></span>
+        <span class="m-meta" id="m-active">读取规则中…</span>
+        <span id="m-preview"></span>
+      </summary>
+      <div class="m-inbox">
+        <div class="m-actions">
+          <button class="btn" id="m-read-all" disabled>全部已读</button>
+          <button class="btn" id="m-newest" hidden>返回最新</button>
+          <button class="btn" id="m-older" hidden>更早记录</button>
+        </div>
+        <div id="m-history"></div>
+      </div>
+    </details>
+    <div class="m-error" id="m-error" role="status" hidden></div>
+  </section>
+
+  <section class="m-panel m-list">
+    <div class="m-toolbar">
+      <div class="m-tabs" role="group" aria-label="筛选自选">
+        <button data-list="all" aria-pressed="true">全部 <span>{{ rows|length }}</span></button>
+        <button data-list="held" aria-pressed="false">持仓 <span></span></button>
+        <button data-list="move" aria-pressed="false" title="有效报价中涨跌幅绝对值 ≥ 3% 或量比 ≥ 2">异动 <span></span></button>
+        <button data-list="rules" aria-pressed="false">有提醒 <span></span></button>
+      </div>
+      <input type="search" id="m-search" placeholder="名称、代码或板块" aria-label="搜索自选">
+      <select id="m-sort" aria-label="自选排序">
+        <option value="initial">默认排序</option>
+        <option value="gain">涨幅优先</option>
+        <option value="loss">跌幅优先</option>
+        <option value="drawdown">日内回撤优先</option>
+        <option value="return">持仓收益率优先</option>
+      </select>
+    </div>
+    {% if not llm_ok %}<div class="m-model m-meta">如需模型分析，请先<a href="/settings">配置模型</a>。行情和站内提醒可正常使用。</div>{% endif %}
+    <div id="batch-bar">
+      <form id="batch-form" method="post" action="/analyze/batch" class="m-actions">
+        <button class="m-link" type="button" id="m-select">全选</button>
+        <button id="btn-batch" class="btn js-batch" type="submit" disabled>分析选中 0 只</button>
+        <span class="m-meta">默认勾选今日未分析及有持仓的股票，只分析当前筛选结果中的勾选项</span>
+      </form>
+      <span id="m-total" class="m-meta"></span>
+    </div>
+    <div class="table-wrap">
+      <table class="dense m-cardize" id="wl-table" {% if ctx_loading %}data-loading="1"{% endif %}>
+        <thead><tr>
+          <th><input type="checkbox" id="check-all" title="全选当前结果" aria-label="全选当前结果"></th>
+          <th>股票</th><th>现价</th><th title="当日涨跌幅绝对值 ≥ 3% 或量比 ≥ 2 记为「今日异动」">涨跌幅</th><th>板块</th>
+          <th title="均线多头且（MACD金叉或红柱）= 转强，均线空头且（MACD死叉或绿柱）= 转弱，其余为震荡">技术面</th><th>持仓</th><th>最新决策</th><th>提醒</th><th>操作</th>
+        </tr></thead>
+        <tbody>
+        {% for r in rows %}
+        {% set pct = r.spot.pct_change if r.spot and r.spot.pct_change is number else none %}
+        <tr class="{{ r.row_cls or '' }}" data-stock="{{ r.symbol }}" data-pos="{{ loop.index }}"
+            data-ratio="{{ r.indicators.volume_ratio if r.indicators and r.indicators.volume_ratio is number else '' }}"
+            data-pct="{{ pct if pct is not none else '' }}" data-quote="{{ r.spot.quote_time if r.spot and r.spot.quote_time else '' }}">
+          <td class="cell-check"><input type="checkbox" class="batch-check" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}" onchange="recalcBatch()" {% if r.batch_default %}checked{% endif %} aria-label="勾选 {{ r.name }}"></td>
+          <td class="cell-name"><a href="/stock/{{ r.symbol }}">{{ r.name or r.symbol }}</a><small class="cell-code">{{ r.symbol }}</small></td>
+          <td class="cell-price" data-label="现价">
+            <b id="price-{{ r.symbol }}">{% if r.spot and r.spot.price %}{{ r.spot.price }}{% elif ctx_loading %}行情加载中…{% else %}—{% endif %}</b>
+            <small class="m-stamp"></small><small id="halt-{{ r.symbol }}">{% if r.halted %}停牌{% endif %}</small>
+          </td>
+          <td class="cell-change" data-label="涨跌幅">
+            <b id="pct-{{ r.symbol }}" class="{{ 'up' if pct and pct > 0 else 'down' if pct and pct < 0 else 'muted' }}">{{ '%+.2f'|format(pct) ~ '%' if pct is not none else '—' }}</b>
+            <small class="m-drop" title="距当日最高价"></small>
+          </td>
+          <td id="industry-{{ r.symbol }}" class="cell-board" data-label="板块">
+            {{ r.board_today.name if r.board_today else (r.industry or '—') }}
+            {% if r.board_today and r.board_today.pct_change is number %}<small class="{{ 'up' if r.board_today.pct_change > 0 else 'down' }}">{{ '%+.2f'|format(r.board_today.pct_change) }}%</small>{% endif %}
+          </td>
+          <td id="tech-{{ r.symbol }}" class="cell-tech" data-label="技术面" title="{{ r.tech_title }}">
+            {% if r.indicators %}<span class="{{ r.tech_cls or 'muted' }}">{{ r.tech or '—' }}</span>
+            {% elif r.saved_date %}<span class="muted">{{ r.tech }}<small>历史 · {{ r.saved_date }}{{ " · 更新中" if r.pending else " · 更新失败" }}</small></span>
+            {% else %}<span class="muted">{{ "加载中…" if r.pending else "指标缺失" }}</span>{% endif %}
+          </td>
+          <td class="cell-holding" data-label="持仓">
+            {% set held = r.cost_price and r.quantity %}
+            {% if held %}
+             <div>成本 {{ '%g'|format(r.cost_price) }} · {{ '%.0f'|format(r.quantity) }}股</div>
+             <span id="gain-{{ r.symbol }}" data-cost="{{ r.cost_price }}">{% if r.spot and r.spot.price %}{{ '%+.1f'|format((r.spot.price / r.cost_price - 1) * 100) }}%{% endif %}</span>
+             <form class="inline" method="post" action="/watchlist/{{ r.symbol }}/tplan">
+               <button class="m-link" type="submit">做T</button>
+             </form>
+            {% endif %}
+            {% if held and r.symbol[:2] in ['00','30','60','68'] %}<a href="/intel?symbol={{ r.symbol }}#plan">持仓逻辑</a>{% endif %}
+            <details class="hold-edit">
+              <summary>{{ "改持仓" if held else "记持仓" }}</summary>
+              <form class="m-hold" method="post" action="/watchlist/{{ r.symbol }}/holding">
+                <input type="number" step="any" min="0.0001" name="cost_price" placeholder="成本" aria-label="持仓成本" value="{{ r.cost_price or '' }}">
+                <input type="number" step="1" min="1" max="1000000000000" name="quantity" placeholder="股数" aria-label="持仓股数" value="{{ r.quantity or '' }}">
+                <input type="date" name="entry_date" aria-label="买入日期" value="{{ r.entry_date or '' }}">
+                {% if held %}<small>成本和股数留空可清除持仓</small>{% endif %}
+                <button class="btn" type="submit">保存持仓</button>
+              </form>
+            </details>
+          </td>
+          {% set a = r.latest_analysis %}
+          <td id="dec-{{ r.symbol }}" class="cell-decision" data-label="最新决策" data-fp="{{ a.id if a else '' }}">
+            {% if a %}
+              <a href="/analysis/{{ a.id }}"><span class="badge {{ a.decision }}">{{ badge[a.decision] }} {% if a.confidence is number %}{{ '%.0f'|format(a.confidence * 100) }}%{% else %}—{% endif %}</span></a>
+              {% if a.holder_action and a.holder_action in hbadge %}<span class="badge {{ hbadge[a.holder_action][0] }}">{{ hbadge[a.holder_action][1] }}</span>{% endif %}
+              {% if a.decision == 'buy' and a.entry_trigger %}<div class="m-trigger" title="{{ a.entry_trigger }}">触发：{{ a.entry_trigger[:26] }}{% if a.entry_trigger|length > 26 %}…{% endif %}</div>{% endif %}
+              <small title="上次分析 {{ a.created_at[:16] }}">{{ '今日未分析 · ' if not r.analyzed_today else '' }}{{ a.created_at[5:16] }}</small>
+            {% else %}<span class="muted">今日未分析</span>{% endif %}
+          </td>
+          <td class="cell-rules"><button type="button" class="m-rule btn" data-rule="{{ r.symbol }}" disabled>设置提醒</button></td>
+          <td class="cell-ops" data-label="操作">
+            {% if llm_ok %}<form class="inline" method="post" action="/analyze/{{ r.symbol }}"><button class="btn js-analyze" type="submit">分析</button></form>{% endif %}
+            <form class="inline m-remove" method="post" action="/watchlist/{{ r.symbol }}/delete"><button class="m-link" type="submit">移除</button></form>
+          </td>
+        </tr>
+        {% endfor %}
+        <tr id="m-no-results" {% if rows %}hidden{% endif %}><td colspan="10">{% if rows %}没有匹配的股票，试试其他条件。{% else %}还没有自选股，可以输入代码添加，或从<a href="/opportunities">机会发现</a>挑选。{% endif %}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <dialog id="m-dialog" aria-labelledby="m-symbol">
+    <form id="m-edit">
+      <div class="m-dialog-head"><h2 id="m-symbol">设置提醒</h2><button type="button" class="m-link" id="m-cancel">取消</button></div>
+      <div id="m-reference" class="m-meta" aria-live="polite"></div>
+      <fieldset>
+        <legend>价格到达</legend>
+        <label>上限（元）<input type="number" step="0.001" min="0.001" max="1000000" name="above" inputmode="decimal"></label>
+        <label>下限（元）<input type="number" step="0.001" min="0.001" max="1000000" name="below" inputmode="decimal"></label>
+      </fieldset>
+      <fieldset>
+        <legend>当日涨跌幅</legend>
+        <label>上涨至少（%）<input type="number" step="0.01" min="0.01" name="rise" inputmode="decimal"></label>
+        <label>下跌至少（%）<input type="number" step="0.01" min="0.01" max="100" name="fall" inputmode="decimal"></label>
+      </fieldset>
+      <fieldset>
+        <legend>日内回撤</legend>
+        <label>距最高价跌幅（%）<input type="number" step="0.01" min="0.01" max="99.99" name="drawdown" inputmode="decimal"></label>
+        <label class="m-enable"><input type="checkbox" name="enabled" checked> 启用本股提醒</label>
+      </fieldset>
+      <p class="m-meta">填写正数，留空表示不监控此项。只使用盘中 5 分钟内的有效报价。首次达标时提醒，条件解除或交易日切换后复位，同一条件 5 分钟内不重复提醒。</p>
+      <p class="m-error" id="m-edit-error" role="alert" hidden></p>
+      <div class="m-actions">
+        <button type="button" class="m-link" id="m-delete">移除全部条件</button>
+        <button type="submit" class="btn btn-primary">保存提醒</button>
+      </div>
+    </form>
+  </dialog>
+</section>
+<div data-research-url="/review/conditions" aria-live="polite"></div>
+<script defer src="/static/research-panels.js"></script>
+<script type="application/json" id="m-config">{{ {
+  "badge": badge or {}, "holder": hbadge or {}, "tLabels": t_event_label or {},
+  "modelReady": llm_ok or false, "costMin": cost_min|default(0), "costMax": cost_max|default(0)
+} | tojson }}</script>
+<script defer src="/static/monitor.js"></script>
+{% endblock %}

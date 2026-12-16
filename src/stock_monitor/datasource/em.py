@@ -1,13 +1,19 @@
-"""东财行情快照数据源（push2delay 网关，本网络下 push2/push2his 不可达）。
+"""东财行情快照数据源（push2delay 网关）。
 
 东财数值字段按整数放大传输：价格/涨跌幅一律除以 10^f59（A股/指数/美股均为 2 位）。
 """
+import atexit
 import logging
+import math
+from datetime import date, datetime
 import time
 
 import httpx
 
 log = logging.getLogger(__name__)
+
+_client = httpx.Client(limits=httpx.Limits(max_connections=24, max_keepalive_connections=12))
+atexit.register(_client.close)
 
 BASE = "https://push2delay.eastmoney.com"
 HEADERS = {
@@ -23,21 +29,21 @@ INDEX_SECIDS = {
     "沪深300": "1.000300",
     "恒生指数": "100.HSI",
     "道琼斯": "100.DJIA",
-    "纳斯达克": "100.IXIC",
+    "纳斯达克": "100.NDX",  # 东财代码，与腾讯 usIXIC / 新浪 .IXIC 对应
     "标普500": "100.SPX",
 }
 
 
-def _get(path: str, params: dict, tries: int = 3) -> dict:
+def _get(path: str, params: dict, tries: int = 2, timeout: float = 8) -> dict:
     for i in range(tries):
         try:
-            r = httpx.get(f"{BASE}{path}", params=params, headers=HEADERS, timeout=15)
+            r = _client.get(f"{BASE}{path}", params=params, headers=HEADERS, timeout=timeout)
             r.raise_for_status()
             return r.json()
         except Exception:
             if i == tries - 1:
                 raise
-            time.sleep(1.0 * (i + 1))
+            time.sleep(0.5 * (i + 1))
     raise RuntimeError("unreachable")
 
 
@@ -56,11 +62,22 @@ def secid_of(symbol: str) -> str:
     """
     s = symbol.strip().lower()
     code = s[2:] if s[:2] in ("sh", "sz", "bj") and len(s) == 8 else s
-    market = "1" if code[0] in "569" else "0"
+    market = "1" if code[0] in "569" and not code.startswith("920") else "0"
     return f"{market}.{code}"
 
 
 def index_update_date() -> str | None:
+    from . import alternate, local
+    try:
+        result = _east_index_day()
+        if result == datetime.now(local.CN).date().isoformat():
+            return result
+    except Exception:
+        pass
+    return local.day(alternate.indices()[0]["quote_time"])
+
+
+def _east_index_day() -> str | None:
     """上证指数行情最近更新日期。集合竞价 09:15 起即为当日，供交易日历在当日K线
     生成前确认"今天是否交易日"；拿不到返回 None。个股 f124 在 stock/get 上恒 0，
     指数要用 ulist.np 取（实测）。"""
@@ -80,13 +97,14 @@ def stock_spot(symbol: str) -> dict:
     """个股实时（延时）快照：名称、最新价、涨跌幅、开盘、最高最低、量额、总股本。"""
     data = _get(
         "/api/qt/stock/get",
-        {"secid": secid_of(symbol), "fields": "f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f84,f169,f170"},
+        {"secid": secid_of(symbol), "fields": "f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f84,f124,f169,f170"},
     ).get("data") or {}
     p = data.get("f59")
     out = {
         "code": data.get("f57"),
         "name": data.get("f58"),
         "price": _scale(data.get("f43"), p),
+        "quote_time": data.get("f124") if isinstance(data.get("f124"), int) else None,
         "pct_change": _scale(data.get("f170"), 2),
         "change": _scale(data.get("f169"), p),
         "open": _scale(data.get("f46"), p),
@@ -102,7 +120,7 @@ def stock_spot(symbol: str) -> dict:
     return out
 
 
-def batch_spot(symbols: list[str]) -> dict[str, dict]:
+def batch_spot(symbols: list[str], *, quick: bool = False) -> dict[str, dict]:
     """批量个股实时（延时）快照，一次请求。返回 {code: {price, pct_change, name}}。
 
     f1 是 f2（价格）的小数位精度；批量接口的 f59 不是精度（实测返回 0.0/垃圾值，
@@ -113,7 +131,8 @@ def batch_spot(symbols: list[str]) -> dict[str, dict]:
     secids = ",".join(secid_of(s) for s in symbols)
     data = _get(
         "/api/qt/ulist.np/get",
-        {"secids": secids, "fields": "f1,f2,f3,f12,f13,f14"},
+        {"secids": secids, "fields": "f1,f2,f3,f5,f6,f12,f13,f14,f15,f16,f18,f100,f124"},
+        **({"tries": 1, "timeout": 4} if quick else {}),
     ).get("data") or {}
     diff = data.get("diff") or []
     if isinstance(diff, dict):  # 东财在部分场景返回 {secid: row} 对象
@@ -122,78 +141,81 @@ def batch_spot(symbols: list[str]) -> dict[str, dict]:
     for row in diff:
         out[row.get("f12")] = {
             "price": _scale(row.get("f2"), row.get("f1")),
+            "high": _scale(row.get("f15"), row.get("f1")),
+            "low": _scale(row.get("f16"), row.get("f1")),
+            "prev_close": _scale(row.get("f18"), row.get("f1")),
+            "volume": row.get("f5"),
+            "amount": row.get("f6"),
+            "quote_time": row.get("f124") if isinstance(row.get("f124"), int) else None,
+            "halted": row.get("f5") in (0, "-"),
             "pct_change": _scale(row.get("f3"), 2),
+            "industry": row.get("f100") if row.get("f100") != "-" else None,
             "name": row.get("f14"),
         }
     return out
 
 
 def index_snapshot(names: list[str]) -> list[dict]:
+    from . import alternate
+
+    try:
+        rows = _index_primary(names)
+    except Exception as exc:
+        log.warning("东财指数不可用 %s", type(exc).__name__)
+        rows = []
+    found = {r["name"]: r for r in rows}
+    try:
+        for r in alternate.overseas([n for n in names if n not in found]):
+            found[r["name"]] = r
+    except Exception as exc:
+        log.warning("腾讯海外指数不可用 %s", type(exc).__name__)
+    return [found[n] for n in names if n in found]
+
+
+def _index_primary(names: list[str]) -> list[dict]:
     """批量指数快照，保持传入顺序。"""
-    secids = ",".join(INDEX_SECIDS[n] for n in names)
-    data = _get(
-        "/api/qt/ulist.np/get",
-        {"secids": secids, "fields": "f2,f3,f4,f12,f13,f14,f59"},
-    ).get("data") or {}
+    secids = {INDEX_SECIDS[n]: n for n in names}
+    data = _get("/api/qt/ulist.np/get", {
+        "secids": ",".join(secids), "fields": "f2,f3,f4,f12,f13,f14,f109,f124", "fltt": 2, "invt": 2,
+    }).get("data") or {}
     rows = data.get("diff") or []
+    if isinstance(rows, dict):
+        rows = rows.values()
+    found = {f"{r['f13']}.{r['f12']}": r for r in rows}
     out = []
-    for row in rows:
-        p = row.get("f59")
-        out.append(
-            {
-                "code": row.get("f12"),
-                "name": row.get("f14"),
-                "price": _scale(row.get("f2"), p),
-                "pct_change": _scale(row.get("f3"), 2),
-                "change": _scale(row.get("f4"), p),
-            }
-        )
+    for secid, name in secids.items():
+        row = found.get(secid) or {}
+        if not all(isinstance(row.get(k), (float, int)) for k in ("f2", "f3", "f4")):
+            continue
+        info = {"name": name, "code": row["f12"], "price": row["f2"],
+                "quote_time": row.get("f124"), "source":"东财指数",
+                "pct_change": row["f3"], "change": row["f4"]}
+        # 美股 f109 实测与近 5 日收盘涨幅不符，只复用沪深和香港指数的值。
+        if (row["f13"] != 100 or row["f12"] == "HSI") and isinstance(row.get("f109"), (float, int)):
+            info["pct_change_5d"] = row["f109"]
+        out.append(info)
     return out
 
 
-def _board_page(fs: str, pn: int) -> tuple[int, list[dict]]:
-    data = _get(
-        "/api/qt/clist/get",
-        {
-            "pn": pn, "pz": 100, "po": 1, "np": 1, "fltt": 2, "invt": 2,
-            "fid": "f3", "fs": fs,
-            "fields": "f3,f12,f14,f104,f105",
-        },
-    ).get("data") or {}
-    rows = [
-        {
-            "code": row.get("f12"),
-            "name": row.get("f14"),
-            "pct_change": row.get("f3"),
-            "up_count": row.get("f104"),
-            "down_count": row.get("f105"),
-        }
-        for row in data.get("diff") or []
-    ]
-    return data.get("total", 0), rows
-
-
 def all_boards() -> dict[str, dict]:
-    """行业板块(t:2) + 概念板块(t:3) 全量：名称 -> 信息。接口单页上限 100，分页拉取。"""
-    boards: dict[str, dict] = {}
-    for fs in ("m:90 t:2", "m:90 t:3"):
-        pn, total = 1, 0
-        while True:
-            total, rows = _board_page(fs, pn)
-            for row in rows:
-                boards[row["name"]] = row
-            pn += 1
-            if not rows or len(boards) >= total or pn > 10:
-                break
-    return boards
+    """按名称查询。行业优先，避免把同名概念板块当作股票所属行业。"""
+    from . import listings
+
+    return {r["f14"]: {"code": r["f12"], "name": r["f14"], "pct_change": r["f3"],
+                       "date": listings.quote_day(r), "source": r.get("source", "东财板块行情"),
+                       "industry_day": r.get("industry_day", listings.quote_day(r)), "main_net": r.get("f62"),
+                       "up_count": r.get("f104"), "down_count": r.get("f105"), "level": r["level"]}
+            for r in sorted(listings.board_quotes(), key=lambda r: (r["level"] != "concept", r["level"] == "2"))}
 
 
 def stock_profile(symbol: str) -> dict:
     """个股画像：名称、所属行业(f127)、地域(f128)、概念(f129)。"""
     data = _get(
         "/api/qt/stock/get",
-        {"secid": secid_of(symbol), "fields": "f57,f58,f127,f128,f129"},
+        {"secid": secid_of(symbol), "fields": "f57,f58,f127,f128,f129"}, tries=1, timeout=2,
     ).get("data") or {}
+    if data.get("f57") != symbol:
+        raise ValueError("个股资料代码不符")
     return {
         "code": data.get("f57"),
         "name": data.get("f58"),
@@ -205,33 +227,33 @@ def stock_profile(symbol: str) -> dict:
 
 def fund_flow(symbol: str, days: int = 5) -> list[dict] | None:
     """个股资金流日K（主力/小/中/大/超大单净流入，元）。失败返回 None。"""
-    try:
-        data = _get(
-            "/api/qt/stock/fflow/kline/get",
-            {
-                "secid": secid_of(symbol),
-                "fields1": "f1,f2,f3,f7",
-                "fields2": "f51,f52,f53,f54,f55,f56",
-                "klt": 101, "lmt": days, "end": "20500101",
-            },
-        ).get("data") or {}
-        rows = []
-        for line in data.get("klines") or []:
-            parts = line.split(",")
-            rows.append(
-                {
-                    "date": parts[0],
-                    "main_net": float(parts[1]),       # 主力净流入
-                    "small_net": float(parts[2]),      # 小单
-                    "mid_net": float(parts[3]),        # 中单
-                    "big_net": float(parts[4]),        # 大单
-                    "huge_net": float(parts[5]),       # 超大单
-                }
-            )
-        return rows or None
-    except Exception as e:
-        log.warning("fund_flow(%s) 失败: %s", symbol, e)
-        return None
+    params = {"secid": secid_of(symbol), "fields1": "f1,f2,f3,f7",
+              "fields2": "f51,f52,f53,f54,f55,f56", "klt": 101, "lmt": days, "end": "20500101"}
+    keys = ("main_net", "small_net", "mid_net", "big_net", "huge_net")
+    for source in ("东财历史资金流", "东财资金流"):
+        try:
+            if source == "东财历史资金流":
+                response = _client.get("https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
+                                       params=params, headers=HEADERS, timeout=2)
+                response.raise_for_status()
+                data = response.json().get("data") or {}
+            else:
+                data = _get("/api/qt/stock/fflow/kline/get", params, tries=1, timeout=2).get("data") or {}
+            if f"{data.get('market')}.{data.get('code')}" != params["secid"]:
+                raise ValueError("资金流代码或市场不符")
+            rows = {}
+            for line in data.get("klines") or []:
+                raw, *fields = line.split(",")
+                day = date.fromisoformat(raw).isoformat()
+                values = list(map(float, fields[:5]))
+                if day in rows or len(values) != 5 or not all(map(math.isfinite, values)):
+                    raise ValueError("资金流重复或金额无效")
+                rows[day] = dict(date=day, source=source, **dict(zip(keys, values)))
+            if rows:
+                return [rows[d] for d in sorted(rows)[-days:]]
+        except Exception as e:
+            log.warning("%s(%s) 失败: %s", source, symbol, e)
+    return None
 
 
 def forex_usdcny() -> dict | None:
@@ -239,12 +261,15 @@ def forex_usdcny() -> dict | None:
     try:
         data = _get(
             "/api/qt/stock/get",
-            {"secid": "133.USDCNH", "fields": "f43,f57,f58,f59,f170"},
+            {"secid": "133.USDCNH", "fields": "f43,f57,f58,f59,f124,f170"},
         ).get("data") or {}
+        if data.get("f57") != "USDCNH":
+            return None
         p = data.get("f59")
         return {
-            "name": data.get("f58") or "USDCNH",
+            "name": data.get("f58") or "USDCNH", "source": "东财外汇",
             "price": _scale(data.get("f43"), p),
+            "quote_time": data.get("f124") if isinstance(data.get("f124"), int) else None,
             "pct_change": _scale(data.get("f170"), 2),
         }
     except Exception as e:
@@ -257,14 +282,15 @@ def industry_fund_flow() -> list[dict]:
 
     字段：板块代码/名称/涨跌幅/主力净流入(元)/主力净占比(%)/领涨股。
     """
-    data = _get(
-        "/api/qt/clist/get",
-        {
-            "pn": 1, "pz": 100, "po": 1, "np": 1, "fltt": 2, "invt": 2,
-            "fid": "f62", "fs": "m:90 t:2",
-            "fields": "f12,f14,f3,f62,f184,f204",
-        },
-    ).get("data") or {}
+    from . import listings
+
+    levels = listings.board_levels()
+    quotes = [r for r in listings.board_quotes() if r["level"] == "2"]
+    # 不用前 100 名或多级板块的合计代替全行业资金流。
+    if {r["f12"] for r in quotes if isinstance(r.get("f62"), (int, float))} != {
+        code for code, level in levels.items() if level == "2"
+    }:
+        raise ValueError("行业资金流不完整")
     rows = [
         {
             "code": row.get("f12"),
@@ -272,33 +298,30 @@ def industry_fund_flow() -> list[dict]:
             "pct_change": row.get("f3"),
             "main_net": row.get("f62"),
             "main_pct": row.get("f184"),
+            "date": listings.quote_day(row),
             "leader": row.get("f204"),
         }
-        for row in (data.get("diff") or [])
+        for row in quotes
         if isinstance(row.get("f62"), (int, float))
     ]
-    return rows
+    return sorted(rows, key=lambda r: -r["main_net"])
 
 
 def board_constituents(board_code: str, limit: int = 8) -> list[dict]:
     """板块成分股（按当日涨跌幅降序取前 limit，带主力净流入）。"""
-    data = _get(
-        "/api/qt/clist/get",
-        {
-            "pn": 1, "pz": 100, "po": 1, "np": 1, "fltt": 2, "invt": 2,
-            "fid": "f3", "fs": f"b:{board_code}",
-            "fields": "f2,f3,f12,f14,f62",
-        },
-    ).get("data") or {}
+    from . import listings
+
+    quotes = listings.constituents(board_code, "f3", limit)
     rows = [
         {
             "symbol": str(row.get("f12")),
+            "source": row.get("source", "东财"), "industry_day": row.get("industry_day"),
             "name": row.get("f14"),
             "price": row.get("f2"),
             "pct_change": row.get("f3"),
             "main_net": row.get("f62") if isinstance(row.get("f62"), (int, float)) else None,
         }
-        for row in (data.get("diff") or [])
+        for row in quotes
         if isinstance(row.get("f2"), (int, float))
     ]
     return rows[:limit]

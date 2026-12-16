@@ -1,0 +1,30 @@
+<div class="card">
+<div class="rd-line"><h2>{{ study.first }} 至 {{ study.last }} · 日线信号</h2><div class="rd-chips">{% for n in (1,5,20) %}<a href="{{ url(h=n) }}" {{ 'aria-current=page' if n==h }}>T + {{ n }}</a>{% endfor %}</div></div>
+<p>信号日收盘到第 {{ h }} 个交易日收盘，按事件等权。相对全池和行业均为百分点，不含成本。历史只使用当时可得日线，未套用今天的 ST 标签。样本重叠，结果不能当成未来概率。</p>
+{% for kind in ('规则','预算') %}
+{% if kind=='预算' %}
+<h2>同一提醒上限 · 每日最多 {{ study.budget }} 只</h2>
+<p>按日量倍数降序，代码打破平局。纯量价取放量未突破且涨跌小，再要求全池上涨面 ≥ 35%，行业上涨面优于全池、去头部份额倍数 ≥ 1 且中位上涨。公告两行只比较收盘时最近 72 小时内有抓取记录的子集，排除近 7 天已可见风险，缺记录视为未知。</p>
+{% endif %}
+<div class="table-wrap"><table class="rd-replay">
+<thead><tr><th>条件</th><th>可评估 / 日期</th><th>上涨占比</th><th>均值</th><th>中位</th><th>相对全池</th><th>相对行业</th><th>下 10% 分位</th><th>平均最不利</th><th>模拟净均值</th></tr></thead>
+<tbody>{% for row in study.rows if row.kind==kind %}{% set v=row.metrics[h] %}{% set x=v.execution %}{% set l=row.lead %}
+<tr><td><b>{{ row.label }}</b></td><td>{{ v.n }} / {{ v.days }}</td><td>{{ num(v.win,'%') }}</td><td>{{ num(v.avg,'%',true) }}</td><td>{{ num(v.median,'%',true) }}</td><td>{{ num(v.excess,' 点',true) }}</td><td>{{ num(v.sector,' 点',true) }}</td><td>{{ num(v.p10,'%',true) }}</td><td>{{ num(v.adverse,'%',true) }}</td><td>{{ num(x.net,'%',true) }}</td></tr>
+<tr><td colspan="10" class="rd-detail"><details><summary>查看 {{ row.label }} 的提前量、漏报与成交限制</summary>
+<p>触发 {{ row.n }} 次，前 5 日内重复 {{ row.repeats }} 次，待到期 {{ v.pending }}，缺失 {{ v.missing }}，行业可比 {{ v.sector_n }}。{% if v.ci %}全池超额 95% 分块区间 [{{ num(v.ci[0]) }}, {{ num(v.ci[1]) }}] 点。{% else %}独立日期块不足。{% endif %}前段 / 后段全池超额 {{ num(v.early,' 点',true) }} / {{ num(v.late,' 点',true) }}。</p>
+<p>未来 5 日有完整路径 {{ l.n }} 次，命中原放量突破 {{ l.hits }} 次，未兑现 {{ l.unmet }} 次。命中时提前中位 {{ num(l.median,' 日',false,1) }}。原突破 {{ l.targets }} 次中，此条件前 5 日没有提示 {{ l.miss }} 次。</p>
+<p>模拟入场 {{ x.entered }} 次，其中特定日无法买入后顺延 {{ x.deferred }} 次，平均开盘跳空 {{ num(x.gap,'%',true) }}。未入场 {{ x.blocked }} 次，入场待观察 {{ x.waiting }} 次。完成退出 {{ x.n }} 次，其中卖出顺延 {{ x.delayed }} 次，未到期或路径中断 {{ x.unclosed }} 次。</p>
+</details></td></tr>
+{% endfor %}</tbody></table></div>
+{% endfor %}
+</div>
+<section class="card"><h2>同日正常量对照</h2>
+<p>普通组配平板别、当日与此前 5 日涨跌、成交额。严格组再匹配过去波动率、前高位置和对应的非量条件。正常量在 0.5 与 2 倍之间，每格至少 5 只。</p>
+<div class="table-wrap"><table><thead><tr><th>形态</th><th>普通样本</th><th>普通超额</th><th>严格样本</th><th>异动均值</th><th>对照均值</th><th>严格超额</th></tr></thead><tbody>
+{% for r in study.controls[h] %}<tr><td>{{ r.label }}</td><td>{{ r.ordinary.n }}</td><td>{{ num(r.ordinary.excess,' 点',true) }}</td><td>{{ r.strict.n }}</td><td>{{ num(r.strict.avg,'%',true) }}</td><td>{{ num(r.strict.ref,'%',true) }}</td><td>{{ num(r.strict.excess,' 点',true) }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+<section class="card"><h2>覆盖与验证边界</h2>{% set c=study.continuation %}
+<p>同日行业目录 {{ study.sector_days }} 天，公告可核验 {{ study.coverage }} 个证券日。行业扩散次日可比 {{ c.n }} 组，延续率 {{ num(c.continued,'%') }}，去头部仍保持份额 {{ num(c.robust,'%') }}。固定信号日成分，5 日可比 {{ c.return_n }} 组，平均超额 {{ num(c.excess,' 点',true) }}。缺失记录显示为 —，不回填未来信息。</p>
+<p>模拟普通 A 股新仓，从信号后第一个可用开盘开始，最多尝试 5 个交易日。主板按 10%、创业板和科创板按 20% 近似涨跌停，开盘触及涨停不买，入场后第 {{ h }} 个交易日收盘退出，跌停最多顺延 5 日。跳过停牌开盘，持有路径断档不填零。往返成本 {{ study.cost }} 个基点，单边滑点 {{ study.slippage }} 个基点。现有持仓仅复核失效条件，未假设重新买入。</p>
+<p>未还原特殊限价、除权全部细节、排队和实际成交。分块区间按连续 5 日分块重采样，前后段之间剔除标签期限。尚无独立未来验证，盘中不使用日线替代同刻样本。</p>
+</section>

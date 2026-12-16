@@ -1,0 +1,50 @@
+<section class="rd-feed">
+<div class="rd-line"><div><b class="rd-status {{ feed.state }}">{{ {'ready':'采样正常','warming':'积累基线','stale':'历史采样','error':'采集异常','empty':'待采样'}.get(feed.state,'待核验') }}</b>
+{{ feed.message }}</div><span>{{ feed.source or '暂无来源' }} · {{ feed.asof or '尚无采集时间' }}</span></div>
+<div class="rd-stats"><span>有效报价 <b>{{ feed.coverage }} / {{ feed.requested }}</b></span><span>同刻基线最多 <b>{{ feed.baseline_days }} / 20 日</b></span><span>五分钟可比 <b>{{ feed.comparable or 0 }}</b></span><span>当前有效异动 <b>{{ feed.events|length }} 条 · {{ current_symbols }} 只</b></span><span>上次成功 <b>{{ feed.last_success or '—' }}</b></span></div>
+<details><summary>数据质量与判定范围</summary>
+<p>按源时间对齐。全天额倍数为盘中累计额除以前 20 日全天中位额。相同时段未满 20 个有效样本，不判定盘中缩额。报价年龄中位 {{ num(feed.ages.median,' 秒',false,1) }}，最长 {{ num(feed.ages.maximum,' 秒',false,1) }}。</p>
+<p>日线可比 {{ feed.daily_coverage or 0 }} 只。缺成交量 {{ feed.missing.volume|default('—') }}，缺成交额 {{ feed.missing.amount|default('—') }}，缺昨收 {{ feed.missing.prev_close|default('—') }}。{% for name,count in (feed.rejected or {}).items() %}{{ name }} {{ count }}　{% endfor %}</p>
+{% if feed.interval_issues %}<p>区间降级　{% for reason,n in feed.interval_issues.items() %}{{ reason }} {{ n }}　{% endfor %}</p>{% endif %}
+{% if feed.industry_day and feed.industry_day != feed.day %}<p>行业标签来自 {{ feed.industry_day }}，仅供参考，无法确认当日成分。</p>{% endif %}
+</details></section>
+{% if risks %}
+<section class="card"><div class="rd-line"><h2>持仓优先复查</h2><a href="/intel">核对失效条件 →</a></div>
+{% for r in risks %}<div class="rd-line"><div>{{ stock(r) }} <em class="rd-risk">{{ r.label }}</em></div><a href="/intel?symbol={{ r.symbol }}">{{ r.reason }} →</a></div>{% endfor %}
+</section>
+{% endif %}
+<div class="card">
+<div class="rd-line"><h2>{{ '阶段记录 · 最近 1,000 条内筛选' if historical else '盘中异动' }} <em>展示 {{ total }} 条</em></h2><a href="/radar/rotation?mode=live">盘中行业宽度 →</a></div>
+<div class="rd-line rd-list-summary">
+{% if historical %}<span>按记录时间倒序，仅供复查，不产生新提醒。</span>
+{% else %}<span>全部有效 {{ feed.events|length }} 条 · 筛选匹配 {{ matched }} 条 · 同行合并 {{ merged }} 条 · 展示 {{ total }} 条</span>{% endif %}
+<nav class="rd-flex" aria-label="异动快捷入口">
+{% if merged %}<a href="{{ url(all_rows='true') }}">展开同行 {{ merged }} 条</a>{% endif %}
+<a href="/radar?all_rows=true">全部有效</a><a href="/radar?focus=fresh">近期新热 {{ fresh }}</a><a href="/radar?stage=invalid">复查失效</a><a href="/radar?stage=expired">查看到期</a>
+</nav></div>
+{% if not historical and (heavy or focus) %}
+<nav class="rd-chips" aria-label="逐层筛选累计额">
+<a href="/radar?kind=heavy_amount&amp;all_rows=true" {{ 'aria-current=page' if kind=='heavy_amount' and not focus }}>全天两倍额 {{ heavy }}</a>
+<a href="/radar?focus=quiet" {{ 'aria-current=page' if focus=='quiet' }}>涨跌 ±2% 内 {{ quiet }}</a>
+<a href="/radar?focus=fresh" {{ 'aria-current=page' if focus=='fresh' }}>近五日未热 {{ fresh }}</a>
+</nav><p>按当前有效事件的触发时刻逐层筛选。近五日未热要求前五日均未达两倍额且累计涨跌在 ±5% 内。</p>
+{% endif %}
+<form class="rd-flex" action="/radar">
+<select name="stage" aria-label="阶段">{% for k,v in [('', '当前有效'), ('watch','初现'), ('confirmed','已确认'), ('invalid','条件失效记录'), ('expired','到期记录'), ('history','全部历史阶段')] %}<option value="{{ k }}" {{ 'selected' if stage == k }}>{{ v }}</option>{% endfor %}</select>
+<select name="kind" aria-label="信号类型"><option value="">全部信号</option>{% for k,v in kinds.items() %}<option value="{{ k }}" {{ 'selected' if kind == k }}>{{ v }}</option>{% endfor %}</select>
+<input type="search" name="q" value="{{ q }}" placeholder="代码、名称或行业" aria-label="搜索异动">
+<label><input type="checkbox" name="all_rows" value="true" {{ 'checked' if all_rows }}> 展开同行</label><button class="btn">筛选</button><a href="/radar">清除</a></form>
+<p>{% if historical %}失效表示复查时条件不再满足。采集中断、切源或时段结束会使记录到期。{% else %}持仓优先，同组内风险优先。默认每行业最多两条普通信号，持仓和风险不合并。{% endif %}“已确认”仅表示复查时条件仍满足，不代表涨跌方向。</p>
+{% for r in rows %}
+<article class="rd-event">
+<div>{{ stock(r) }}<small>{{ r.industry or '行业待核实' }} · {{ r.source }}</small></div>
+<div><em class="{{ 'rd-risk' if r.risk }}">{{ labels[r.stage] }} · {{ r.label }}</em> {{ num(r.pct_change,'%',true) }}<p>{{ r.reason }}</p>
+<details><summary>复查依据与时点</summary><p>首次 {{ r.first_seen }}　源时间 {{ r.asof }}　记录 {{ r.observed_at }}　到期 {{ r.expires_at }}</p>
+<p>价格 {{ num(r.price) }}　累计量 {{ num(r.volume,' 手',false,0) }}　累计额 {{ num(r.amount/1e8 if r.amount else none,' 亿元') }}　同刻区间 {{ num(r.ratio,'×') }}　同刻累计 {{ num(r.cum_ratio,'×') }}　对全天 {{ num(r.daily_ratio,'×') }}</p>
+<p>基线 · 同段额 {{ num(r.amount_base/1e4 if r.amount_base else none,' 万元') }}　累计额 {{ num(r.cumulative_base/1e4 if r.cumulative_base else none,' 万元') }}　全天额 {{ num(r.daily_base/1e8 if r.daily_base else none,' 亿元') }}　同段量 {{ num(r.volume_base,' 手',false,0) }}　量倍数 {{ num(r.volume_ratio,'×') }}。</p>
+<p>触发时均价 {{ num(r.vwap,' 元') }}，行业涨跌中位 {{ num(r.sector_median,'%',true) }}，此前五日涨跌 {{ num(r.pct_5d,'%',true) }}。{% if r.symbol in held %}持仓优先检查原计划失效条件。{% else %}未持仓时先观察持续性和反证。{% endif %}</p>
+<p>下一完整区间检查能否守住成交均价、同业上涨是否扩散。失守或成交回落时复核原判断。触发原因待公告核实。</p></details></div>
+<a href="/intel?symbol={{ r.symbol }}">核对事件 →</a>
+</article>{% else %}<div class="rd-empty">{{ '没有匹配的阶段记录' if historical else '暂无符合条件的有效异动' }} · <a href="/radar?stage=history">回看阶段记录</a>　<a href="/radar/close">查看收盘结果</a></div>{% endfor %}
+{{ pager() }}
+</div>

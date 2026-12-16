@@ -12,7 +12,7 @@ class _FakeDT(datetime):
     _fixed = datetime(2026, 1, 5, 10, 0, 0)  # 周一 10:00，默认在刷新窗口内
 
     @classmethod
-    def now(cls):
+    def now(cls, tz=None):
         return cls._fixed
 
 
@@ -60,7 +60,7 @@ class TestTradeDates:
 
     def test_ttl_cache_avoids_refetch(self, monkeypatch):
         counter = []
-        _patch_kline(monkeypatch, ["2026-01-04", "2026-01-05"], counter)  # 含"今天"(假时钟01-05)
+        _patch_kline(monkeypatch, ["2026-01-02", "2026-01-05"], counter)
         td.trade_dates()
         td.trade_dates()
         assert counter == [("sh000001", td._CAL_BARS)]  # 第二次命中 12h 缓存
@@ -104,11 +104,34 @@ class TestTradeDates:
         assert not td.is_trade_date("2026-01-05")
         assert spot_calls == []
 
-    def test_failure_falls_back_to_weekdays(self, monkeypatch):
+    def test_cold_failure_never_invents_open_days(self, monkeypatch, tmp_db):
+        monkeypatch.setattr(td, "datetime", _FakeDT)
+        counter = []
+        _patch_kline(monkeypatch, [], counter=counter, fail=True)
+        assert td.trade_dates() == ()
+        assert td.is_trade_date("2026-01-05") is None  # 周一，无数据
+        assert td.is_trade_date("2026-01-03") is False  # 周六
+        assert td.next_trade_date("2026-01-02") is None
+        assert len(counter) == 1
+
+    def test_cold_failure_uses_verified_file_without_recursion(self, monkeypatch, tmp_db):
+        (tmp_db.parent / "close-dates.json").write_text('["2026-01-02", "2026-01-05"]')
         _patch_kline(monkeypatch, [], fail=True)
-        days = td.trade_dates()
-        assert "2026-01-05" in days  # 周一
-        assert "2026-01-03" not in days  # 周六
+        assert td.trade_dates() == ("2026-01-02", "2026-01-05")
+        assert td.is_trade_date("2026-01-05") is True
+        assert td.next_trade_date("2026-01-02") == "2026-01-05"
+        assert td.is_trade_date("2026-01-06") is None
+
+    @pytest.mark.parametrize("days", [
+        ["2026-01-01", "2026-01-06"],  # 未来
+        ["2026-01-02", "2026-01-03"],  # 周末
+        ["2026-01-05", "2026-01-05"],  # 重复
+        ["2026-01-05", "2026-01-02"],  # 逆序
+    ])
+    def test_invalid_index_does_not_confirm_today(self, monkeypatch, tmp_db, days):
+        monkeypatch.setattr(td, "datetime", _FakeDT)
+        _patch_kline(monkeypatch, days)
+        assert td.is_trade_date("2026-01-05") is None
 
     def test_failure_keeps_stale_cache(self, monkeypatch):
         """刷新失败时沿用旧缓存，而不是退化为工作日（旧数据仍比近似好）。"""
@@ -131,5 +154,25 @@ class TestTradeDates:
         assert len(counter) == 1  # 退避期内未重试
 
     def test_days_between(self, monkeypatch):
-        _patch_kline(monkeypatch, ["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"])
+        dates = ("2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08")
+        monkeypatch.setattr(td, "_cache", (td.time.monotonic(), dates))
+        monkeypatch.setattr(td, "trade_dates", lambda: pytest.fail("持仓天数不联网"))
         assert td.trade_days_between("2026-01-05", "2026-01-08") == 3
+
+    def test_days_between_local_calendar_without_network(self, monkeypatch):
+        from stock_monitor.datasource import history
+
+        monkeypatch.setattr(td, "trade_dates", lambda: pytest.fail("持仓天数不联网"))
+        monkeypatch.setattr(history, "closed_days", lambda: ["2026-02-13", "2026-02-24"])
+        assert td.trade_days_between("2026-02-13", "2026-02-24") == 1
+
+    @pytest.mark.parametrize("cache", [(), ("2026-01-06", "2026-01-09"),
+                                      ("2026-01-01", "2026-01-07"), ("2026-01-01", "2099-12-31")])
+    def test_days_between_rejects_partial_or_assumed_calendar(self, monkeypatch, cache):
+        from stock_monitor.datasource import history
+
+        monkeypatch.setattr(td, "_cache", (td.time.monotonic(), cache))
+        monkeypatch.setattr(history, "closed_days", list)
+        monkeypatch.setattr(td, "trade_dates", lambda: pytest.fail("持仓天数不联网"))
+        with pytest.raises(ValueError, match="交易日历"):
+            td.trade_days_between("2026-01-05", "2026-01-08")

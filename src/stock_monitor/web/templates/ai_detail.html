@@ -1,0 +1,73 @@
+{% extends 'base.html' %}
+{% block title %}{{ record.symbol if record }} 分析核验详情 · 行情工作台{% endblock %}
+{% block body %}
+<link rel="stylesheet" href="/static/ai-quality.css">
+<section class="aq" id="ai-detail" {% if running %}data-repair-job="{{ running.id }}"{% endif %}>
+{% if not record %}
+  <section class="card aq-empty"><h1>记录不存在或已过期</h1>
+  <p>这里只显示当前账户保留的分析记录。未保留原始结果的旧任务无法补做修复。</p><a href="/ai/quality">返回分析质量 →</a></section>
+{% else %}
+  {% set r=record %}
+  <header class="aq-line">
+    <div><h1>{{ r.symbol }} · 分析核验</h1><p>{{ r.created_at }} · {{ r.model or '模型未知' }} · 策略 {{ r.strategy_version }}</p></div>
+    <div class="aq-actions"><a href="/ai/quality?q={{ r.symbol }}">该股质量记录</a><a class="btn" href="/stock/{{ r.symbol }}">返回个股 →</a></div>
+  </header>
+  <section class="card">
+    <div class="aq-line"><h2>首次校验</h2><span class="aq-tag {{ r.status }}">{{ statuses.get(r.status,'状态未知') }}</span></div>
+    {% if r.reason %}<p>{{ explain(r.reason) }}</p>{% endif %}
+    {% if r.fields %}
+      {% if 'confidence' in r.fields %}<p><b>模型置信度</b>　需要 0 至 1 之间的 JSON 数字。字符串和百分号格式均不通过。无法确定原意时不会补默认值，也不会把裸数字 65 当成 65%。</p>{% endif %}
+      {% if 'change_reason' in r.fields %}<p><b>结论变化依据</b>　与上次同策略判断有变化，需要根据当时核实的数值解释原因。</p>{% endif %}
+    {% endif %}
+    {% if r.normalized %}<p>已在本地规范化模型置信度，未因此增加模型请求。</p>{% endif %}
+    {% if r.status=='partial' %}<p>资金表述待核实。保留其他可查资料，未生成操作建议。</p>
+    {% elif r.status=='failed' %}<p>本次未生成正式判断，也没有可以单独修复的草稿。</p>
+    {% elif r.status=='draft' %}<p>仅供复查原时点资料。草稿和修复结果都不生成正式判断、触发条件或复盘样本。</p>{% endif %}
+    {% if r.analysis_id %}<a href="/analysis/{{ r.analysis_id }}">查看原分析记录 →</a>{% endif %}
+  </section>
+  {% include '_diagnostic.html' %}
+  {% if r.status=='draft' %}
+  <div class="aq-grid">
+    <section class="card">
+      <h2>原时点研究资料</h2>
+      {% if r.research %}
+        <p>行情日期 {{ r.research.asof or '未知' }} · 报价时间 {{ r.research.quote_time or '未知' }}</p>
+        {% if r.research.price is number %}<p><b>参考价 {{ '%.2f'|format(r.research.price) }} 元</b></p>{% endif %}
+        <h3>已核对数值</h3>
+        <ul>{% for anchor in r.research.anchors %}<li>{{ anchor }}</li>{% else %}<li>暂无可显示数值</li>{% endfor %}</ul>
+        <p>原始缺口　{% for k in r.fields %}{{ fields.get(k,'待核字段') }}{{ '、' if not loop.last }}{% endfor %}</p>
+        <p>未展示未经核验的操作建议和模型原文。</p>
+      {% else %}<p>临时资料已过期或不可用，仅保留校验记录。</p>{% endif %}
+    </section>
+    <section class="card">
+      <div class="aq-line"><h2>单次字段修复</h2>
+        {% if r.repair_status %}<span class="aq-tag {{ r.repair_status }}">{{ repairs.get(r.repair_status,'状态未知') }}</span>{% endif %}
+      </div>
+      {% if feedback %}<div class="alert" role="status">{{ feedback }}</div>{% endif %}
+      {% if running %}
+        <p class="alert" role="status">{{ '等待模型资源' if running.status=='queued' else '正在核对原资料与修复结果' }}。完成后自动更新。可在顶部任务栏取消，已发出的请求仍可能计费。</p>
+        <a href="/ai/quality/{{ r.key }}">刷新进度</a>
+      {% elif r.repair_status=='repaired' %}
+        <p class="alert-ok">补充字段通过复核。只读资料对应 {{ r.created_at }} 的原分析，不替代当前判断。</p>
+        {% if r.patch and r.patch.confidence is number %}<p>补充的模型主观置信度　<b>{{ '%.2f'|format(r.patch.confidence*100) }}%</b></p>{% endif %}
+        {% if r.patch and r.patch.change_reason %}<p>补充的变化依据　{{ r.patch.change_reason }}</p>{% endif %}
+      {% elif token %}
+        <p>草稿有效至 {{ r.expires_at }}。仅补充缺失字段并重新核验，保留原时点和原始数值。</p>
+        <form method="post" action="/ai/quality/{{ r.key }}/repair" onsubmit="return confirm('将向原模型发送当时的研究依据，仅请求一次，可能产生费用。是否确认修复？')">
+          <input type="hidden" name="token" value="{{ token }}">
+          <label class="aq-consent"><input type="checkbox" name="consent" value="once" required>
+            <span>我同意向原模型 {{ r.model }} 发送当时的研究依据、风险和相关前次判断，调用一次，可能产生费用。</span></label>
+          <button class="btn btn-primary" type="submit">请求修复一次</button>
+        </form>
+        <p>不会重新拉取行情或调用工具。请求失败不自动重试。请在 15 分钟内确认，超时后刷新本页。</p>
+      {% elif r.repair_status=='running' %}<p>请求已登记，请稍后刷新核对。不会自动重复发送。</p>
+      {% else %}<p>{{ r.blocked or '当前无法使用原模型，请检查配置。' }}</p><a href="/settings#ai-output">查看模型设置 →</a>{% endif %}
+      {% if r.repair_reason %}<p>{{ explain(r.repair_reason) }}</p>{% endif %}
+      <p>已登记模型请求 {{ r.repair_calls }} 次{% if r.repair_at %} · {{ r.repair_at }}{% endif %}</p>
+    </section>
+  </div>
+  {% endif %}
+  <a href="/ai/quality">查看全部分析质量 →</a>
+{% endif %}
+</section>
+{% endblock %}

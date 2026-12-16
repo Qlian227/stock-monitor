@@ -1,8 +1,38 @@
-"""测试公共 fixture：隔离的临时数据库。"""
+"""测试只接触隔离数据库。未标记 integration 的用例在套接字层禁用外网。"""
+
+import socket
+
 import pytest
 
 from stock_monitor import db
 from stock_monitor.config import get_settings
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolated_service(tmp_path_factory):
+    # 用例结束后仍在收尾的异步任务也不应回到个人库或读取真实模型凭据。
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("DB_PATH", str(tmp_path_factory.mktemp("service") / "empty.db"))
+        mp.setenv("SCHEDULER_ENABLED", "false")
+        mp.setenv("LLM_API_KEY", "")
+        get_settings.cache_clear()
+        db.init_db()
+        yield
+        get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def no_network(request, monkeypatch):
+    if request.node.get_closest_marker("integration"):
+        return
+    connect = socket.socket.connect
+
+    def offline(sock, address, *args):
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            raise OSError("离线测试不可访问外网")
+        return connect(sock, address, *args)
+
+    monkeypatch.setattr(socket.socket, "connect", offline)
 
 
 @pytest.fixture

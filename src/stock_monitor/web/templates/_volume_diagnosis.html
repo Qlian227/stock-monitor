@@ -1,0 +1,96 @@
+{% set r=diagnosis.row %}
+<section class="card vol-detail">
+<div class="rd-line">
+<h2>{{ r.name if r and r.name else '量能诊断' }} {{ symbol }} <span class="rd-code">{{ selected }} · {{ r.sector if r and r.sector else '行业未知' }}</span></h2>
+<div class="rd-flex">
+{% if history %}<a href="#volume-history">时间线</a>{% endif %}
+<a href="#volume-proof">公告与资金</a>
+{% if selected in daily_dates %}<a href="{{ link(mode='tracking',q=symbol,day=selected) }}">5 / 10 / 20 日跟踪</a>
+<a href="{{ link(mode='live',q=symbol,day=selected,archive=true) }}">当日盘中档案</a>
+{% if r and r.sector %}<a href="{{ link(mode='sectors',q=r.sector,day=selected) }}">同业扩散</a>{% endif %}{% endif %}
+<a href="/stock/{{ symbol }}">最新个股页 →</a>
+</div>
+</div>
+{% if r %}
+<div class="vol-kpis">
+<div>成交量<b>{{ lots(r.volume) }}</b></div><div>前 20 日量倍数<b>{{ num(r.vr,'×',false,4) }}</b></div>
+<div>较昨日成交量<b>{{ num(r.yday,'×') }}</b></div>
+<div>成交额<b>{{ cash(r.amount) }}</b></div><div>前 20 日额倍数<b>{{ num(r.ar,'×') }}</b></div>
+<div>收盘 {{ num(r.close,' 元') }}<b>{{ num(r.pct,'%',true) }}</b></div>
+</div>
+<div>{{ tags(r.labels) }} {% if r.risk %}<em class="rd-risk">风险复核</em>{% endif %}</div>
+<p>{{ '主池 · ' ~ r.tier if diagnosis.eligible else '未进入主池' }}。前 20 日成交额中位 {{ cash(r.cash) }}，当日 {{ cash(r.amount) }}。原雷达要求历史中位额达 5,000 万元，量能主池也接纳当日达线股票。</p>
+{% if r.cash is number and r.cash < 0.5 %}<p>历史中位额未达门槛，原雷达排除本股。</p>{% endif %}
+{% if r.streak and r.streak>=2 %}<p>昨日量倍数 {{ num(r.prev_vr,'×') }}，已连续 {{ r.streak }} 日达到 2 倍量，今天不属于首日放量。</p>{% elif r.dry_streak and r.dry_streak>=2 %}<p>已连续 {{ r.dry_streak }} 日不超过 0.5 倍量。</p>{% endif %}
+{% endif %}
+{% if r and diagnosis.metrics %}
+{% set five=diagnosis.metrics|selectattr('label','equalto','前5日均量')|first %}
+<p>原放量突破{{ '命中' if r.original_breakout and diagnosis.eligible else '未命中' }}。当日量 / 前 5 日均量 {{ num(five.ratio,'×') }}{% if five.ratio is number and five.ratio < 1.5 %}，未达 1.5 倍{% else %}，门槛为 1.5 倍{% endif %}。还要求原池合格、收盘创新高和首次触发。</p>
+{% endif %}
+{% for reason in diagnosis.reasons %}<p class="rd-note">{{ reason }}</p>{% endfor %}
+{% if r %}
+<div class="vol-two">
+<section>
+<h2>多周期对照</h2>
+<div class="table-wrap"><table><thead><tr><th>基线</th><th>成交量</th><th>当日 / 基线</th><th>分位</th></tr></thead>
+<tbody>{% for m in diagnosis.metrics %}<tr><td>{{ m.label }}</td><td>{{ lots(m.base) }}</td><td>{{ num(m.ratio,'×') }}</td><td>{{ num(m.percentile,'%',false,1) }}</td></tr>{% endfor %}</tbody></table></div>
+<small>分位为历史量不超过当日量的占比。样本不全时留空。</small>
+</section>
+<section>
+<h2>股价位置与相对量能</h2>
+<div class="rd-line">距此前 20 日最高收盘<b>{{ num(r.gap,'%',true) }}</b></div>
+<div class="rd-line">此前 5 日涨跌<b>{{ num(r.prior,'%',true) }}</b></div>
+<div class="rd-line">当日收盘在高低区间的位置<b>{{ num(r.pos,'%') }}</b></div>
+<div class="rd-line">昨收在此前 60 日区间的位置<b>{{ num(r.position60,'%') }}</b></div>
+<div class="rd-line">前 3 日均量 / 再前 10 日均量<b>{{ num(r.trend3_10,'×') }}</b></div>
+<div class="rd-line">量倍数 / 全市场中位 {{ num(r.market_vr,'×') }}<b>{{ num(r.vs_market,'×') }}</b></div>
+<div class="rd-line">量倍数 / 行业中位 {{ num(r.sector_vr,'×') }}<b>{{ num(r.vs_sector,'×') }}</b></div>
+<small>行业至少 10 只可比，历史目录缺失时不回填。</small>
+</section>
+</div>
+{% endif %}
+</section>
+{% if history %}
+<section class="card" id="volume-history">
+<div class="rd-line"><h2>量能时间线</h2><span class="muted">最近 {{ history[:30]|length }} 根日线 · 点击柱形查看当日</span></div>
+<div class="vol-bars">
+{% for row in history[:30]|reverse %}
+{% set caption = row.day ~ ' · ' ~ (('%.2f×'|format(row.vr)) if row.vr is number else '未知') %}
+<a {% if row.day in dates %}href="{{ link(q=symbol,day=row.day) }}"{% endif %} title="{{ caption }}" aria-label="{{ caption }}" class="{{ 'v-risk' if row.risk else 'v-hot' if row.vr and row.vr>=2 else 'v-normal' }}"><i style="height:{{ 100 * (row.vr or 0) / peak }}%"></i></a>
+{% endfor %}
+</div>
+<div class="rd-line"><small>{{ history[:30][-1].day }}</small><small>蓝色 ≥ 2 倍 · 橙色风险 · 峰值 {{ num(history[:30]|selectattr('vr','number')|map(attribute='vr')|max,'×') }}</small><small>{{ history[0].day }}</small></div>
+<div class="vol-scroll">
+<div class="table-wrap"><table class="m-cardize"><thead><tr><th>日期</th><th>量 / 涨跌</th><th>量倍数</th><th>较昨日</th><th>当日命中</th></tr></thead>
+<tbody>{% for row in history %}
+<tr><td>{% if row.day in dates %}<a href="{{ link(q=symbol,day=row.day) }}">{{ row.day }}</a>{% else %}{{ row.day }}{% endif %}{% if not row.eligible %}<small>主池外</small>{% endif %}</td>
+<td data-label="成交量 / 涨跌">{{ lots(row.volume) }} <small>{{ num(row.pct,'%',true) }}</small></td>
+<td data-label="量倍数">{{ num(row.vr,'×') }}</td><td data-label="较昨日">{{ num(row.yday,'×') }}</td>
+<td class="v-labels" data-label="当日命中">{{ tags(row.labels) }}</td></tr>
+{% endfor %}</tbody></table></div></div>
+</section>
+{% endif %}
+<section class="card" id="volume-proof">
+<div class="rd-line"><h2>当时能查到的证据</h2><a href="/intel?symbol={{ symbol }}">核对最新资料与公告原文 →</a></div>
+<p>仅使用截至 {{ selected }} 15:00 已记录的公共行情与本账户资料。量价与事件同时出现无法证明因果，资金净额也无法识别买卖主体。</p>
+{% if proof %}
+<div class="vol-two">
+<section><h2>公告记录</h2>
+{% if proof.checked %}<p>最近核对 {{ proof.checked.checked_at }}。按已知发布时间计，{% for n in (1,3,7) %}近{{ n }}日 {{ proof.counts[n] if proof.counts[n]!=none else '未知' }}{{ ' · ' if not loop.last else ' 篇' }}{% endfor %}。</p>{% endif %}
+{% for d in proof.docs %}
+<p>{% if d.url %}<a href="{{ d.url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a>{% else %}{{ d.title }}{% endif %}
+<small>{{ d.kind }} · {{ d.day }} · 首见 {{ d.first_seen }} · {{ d.body_source or '仅标题' }}</small>
+{% for k in ['amount_quote','shares_quote','period','warning'] if d.details and d.details.get(k) %}<small>{{ d.details[k] }}</small>{% endfor %}</p>
+{% else %}<p>公告影响未知，近 90 日没有可展示的已采资料。</p>{% endfor %}
+</section>
+<section><h2>资金与基本面</h2>
+{% if proof.flow %}<p>{{ proof.flow.source }} · 主力净流入 {{ num(proof.flow.net/10000,' 万元',true) }} {% if proof.flow.id %}<a href="/analysis/{{ proof.flow.id }}">查看 {{ proof.flow.at }} 记录</a>{% else %} · {{ proof.flow.at }} 采到{% endif %}</p>
+{% else %}<p>资金流向未知，缺少当日有来源的资金快照。</p>{% endif %}
+{% if proof.facts %}<p>东财 · 采到 {{ proof.facts.visible }}</p>
+{% for line in proof.facts.lines %}<p>{{ line }}</p>{% endfor %}
+{% for warning in proof.facts.warnings %}<p>{{ warning }}</p>{% endfor %}
+{% else %}<p>财务与估值未知，缺少当时可见的财报资料。</p>{% endif %}
+{% for d in proof.drivers %}<p>个人记录待核实 · {{ d.day }} {{ d.label }} {{ d.amount }} {{ d.unit }} · {{ d.source }}</p>{% endfor %}
+</section></div>
+{% else %}<p>个人资料暂不可读，公告、财务和资金证据未知。</p>{% endif %}
+</section>

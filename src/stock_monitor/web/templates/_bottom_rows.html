@@ -5,18 +5,18 @@
       14 列瘦身后次要列（今日/10日涨次/MA20乖离/80日回撤/板块/量能/抄底评估/进池）全部进 b-extra。
       qs=当前排序 query（L2B-1）：行内分析表单 action 透传，303 回跳不丢排序；空串=裸路径。
       more=翻页信息（L4B-2，None=无）：片段尾部渲染「加载更多」按钮行（保序截断，懒加载翻页）。 #}
-{% macro bottom_rows(rows, boards, status_label, badge, llm_ok, qs="", more=None) %}
+{% macro bottom_rows(rows, boards, status_label, badge, llm_ok, qs="", more=None, board_state="ready") %}
 {% for r in rows %}
 <tr class="b-row" data-symbol="{{ r.symbol }}">
-  <td class="cell-code mono" data-label="代码">{{ r.symbol }}</td>
-  <td class="cell-name" data-label="名称"><button type="button" class="row-toggle" title="展开/收起详情" aria-label="展开详情">▾</button>{{ r.name }}</td>
-  <td class="cell-price" data-label="现价">{% if r.price is not none %}<b>{{ '%.2f'|format(r.price) }}</b>{% else %}—{% endif %}</td>
+  <td class="cell-code mono" data-label="代码"><a href="/stock/{{ r.symbol }}">{{ r.symbol }}</a></td>
+  <td class="cell-name" data-label="名称"><button type="button" class="row-toggle" aria-expanded="false" title="展开/收起详情" aria-label="展开详情">▾</button>{{ r.name }}</td>
+  <td class="cell-price" data-label="收盘价" title="{{ r.quote_day or '未记录报价日期' }}">{% if r.price is not none %}<b>{{ '%.2f'|format(r.price) }}</b>{% if r.quote_day %} <small class="muted">{{ r.quote_day[5:] }}</small>{% endif %}{% else %}—{% endif %}</td>
   <td class="cell-drop20 down" data-label="近20日跌幅"><b>{{ '%+.1f'|format(r.drop_20d) }}%</b></td>
   <td class="cell-stall" data-label="连续未涨"><b>{{ r.consec_down }}</b> 日</td>
   <td class="cell-status" data-label="状态"><span class="badge st-{{ r.status }}">{{ status_label[r.status] }}</span></td>
   <td class="cell-ops" data-label="操作">
     {% if llm_ok %}
-    <form class="inline" method="post" action="/bottom/analyze/{{ r.symbol }}{% if qs %}?{{ qs }}{% endif %}"><button class="btn" type="submit" style="padding:3px 10px;font-size:12px">分析</button></form>
+    <form class="inline" method="post" onsubmit="return confirm('将调用模型分析该股，可能产生费用。是否继续？')" action="/bottom/analyze/{{ r.symbol }}{% if qs %}?{{ qs }}{% endif %}"><button class="btn js-analyze" type="submit" style="padding:3px 10px;font-size:12px">分析</button></form>
     {% else %}<span class="muted" style="font-size:12px">未配置 LLM</span>{% endif %}
   </td>
 </tr>
@@ -27,9 +27,9 @@
       <span data-label="10日涨次">{{ r.up_days_10 }} 次</span>
       <span data-label="MA20乖离"><span class="{{ 'up' if r.bias_ma20 >= 0 else 'down' }}">{{ '%+.1f'|format(r.bias_ma20) }}%</span></span>
       <span data-label="80日回撤"><span class="down">{{ '%+.0f'|format(r.drawdown_80d) }}%</span></span>
-      <span data-label="板块">{% if r.industry %}<a href="#" onclick="openSector('{{ r.symbol }}');return false" title="点开看板块近期走势">{{ r.industry }}</a>{% set b = boards.get(r.industry) %}{% if b and b.pct_today is not none %} <span class="{{ 'up' if b.pct_today > 0 else 'down' if b.pct_today < 0 else 'muted' }}">{{ '%+.1f'|format(b.pct_today) }}%</span>{% endif %}{% else %}—{% endif %}</span>
+      <span data-label="板块" id="sector-{{ r.symbol }}" {% if board_state == "loading" %}data-pending{% endif %}>{% if r.industry %}<a href="#" onclick="openSector('{{ r.symbol }}');return false" title="点开看板块近期走势">{{ r.industry }}</a>{% set b = boards.get(r.industry) %}{% if b and b.pct_today is number %} <span class="{{ 'up' if b.pct_today > 0 else 'down' if b.pct_today < 0 else 'muted' }}">{{ '%+.1f'|format(b.pct_today) }}%</span>{% endif %}{% else %}—{% endif %}</span>
       <span data-label="量能" title="{{ r.vol_note }}">{{ r.vol_note.split('（')[0] }}</span>
-      <span data-label="抄底评估">{% if r.analysis %}<a href="/analysis/{{ r.analysis.id }}"><span class="badge {{ r.analysis.decision }}">{{ badge[r.analysis.decision] }} {{ '%.0f'|format((r.analysis.confidence or 0) * 100) }}%</span></a>{% if llm_ok %} <form class="inline" method="post" action="/bottom/analyze/{{ r.symbol }}{% if qs %}?{{ qs }}{% endif %}"><button class="btn" type="submit" style="padding:2px 8px;font-size:11px">重新分析</button></form>{% endif %}{% else %}<span class="muted">未评估</span>{% endif %}</span>
+      <span data-label="抄底评估">{% if r.analysis %}<a href="/analysis/{{ r.analysis.id }}"><span class="badge {{ r.analysis.decision }}">{{ badge[r.analysis.decision] }} {% if r.analysis.confidence is number %}{{ '%.0f'|format(r.analysis.confidence * 100) }}%{% else %}—{% endif %}</span></a>{% if llm_ok %} <form class="inline" method="post" onsubmit="return confirm('将调用模型分析该股，可能产生费用。是否继续？')" action="/bottom/analyze/{{ r.symbol }}{% if qs %}?{{ qs }}{% endif %}"><button class="btn" type="submit" style="padding:2px 8px;font-size:11px">重新分析</button></form>{% endif %}{% else %}<span class="muted">未评估</span>{% endif %}</span>
       <span data-label="进池">{{ r.first_seen[:10] }}</span>
     </div>
   </td>

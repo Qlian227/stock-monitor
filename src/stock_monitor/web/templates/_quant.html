@@ -1,0 +1,65 @@
+{% macro q_pct(value, unit='%') -%}
+  {%- if value is number -%}<span class="{{ 'up' if value > 0 else 'down' if value < 0 else '' }}">{{ '%+.2f'|format(value) }}{{ unit }}</span>{%- else -%}—{%- endif -%}
+{%- endmacro %}
+{% if quant %}
+<section class="card" aria-label="量化证据与历史相似案例">
+  <div class="stock-line">
+    <h2>多周期量化证据</h2>
+    <span class="muted">{{ quant.asof }} 收盘 · 连续 {{ quant.bars }} 根日线</span>
+  </div>
+  {% if quant.available %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px;margin:12px 0">
+    <div><span class="muted">形态评分</span><div><b style="font-size:22px">{{ '%.1f'|format(quant.score) if quant.score is number else '—' }}</b> / 100</div></div>
+    {% for part in quant.components %}
+    <div title="{{ part.note }}">
+      <div class="muted">{{ part.label }}</div>
+      <b>{{ '%.1f'|format(part.score) if part.score is number else '—' }}</b>
+      {% if part.score is number %}<progress max="100" value="{{ part.score }}" aria-label="{{ part.label }}" style="display:block;width:100%;height:6px"></progress>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  <details>
+    <summary>评分依据 · 四项等权，不衡量盈利概率或公司财务质量</summary>
+    {% for part in quant.components %}<p><b>{{ part.label }}</b>　{{ part.note }}</p>{% endfor %}
+  </details>
+  {% if quant.risk.drawdown20 is number %}
+  <p>近 20 日最大收盘回撤 {{ q_pct(quant.risk.drawdown20) }}　日波动率 {{ '%.2f'|format(quant.risk.volatility20) }}%　近 5 日均量为此前 5 日的 {{ '%.2f'|format(quant.risk.volume_ratio) }} 倍</p>
+  {% endif %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>周期</th><th>个股</th><th>全市场均值</th><th>涨幅百分位</th><th>{{ quant.industry or '同行' }}均值</th></tr></thead>
+    <tbody>{% for row in quant.periods %}
+      <tr><td>{{ row.days }} 日</td><td>{{ q_pct(row.change) }}</td>
+          <td>{{ q_pct(row.market) }} <small class="muted">{{ row.market_n }} 只</small></td>
+          <td>{{ '%.1f'|format(row.percentile) if row.percentile is number else '—' }}</td>
+          <td>{{ q_pct(row.industry) }} <small class="muted">{{ row.industry_n }} 只</small></td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  <p class="muted">按已收盘收益等权比较。涨幅百分位越高，相对表现越强。同行剔除本股，少于 3 只不展示均值。</p>
+  <h3>历史相似案例 · {{ quant.similar.matches }} 只股票，覆盖 {{ quant.similar.dates }} 个交易日</h3>
+  <details><summary>如何匹配和去重</summary><p>{{ quant.similar.criteria }}</p></details>
+  <div class="table-wrap"><table>
+    <thead><tr><th>期限</th><th>有效 / 日期</th><th>未到 / 缺价</th><th>上涨占比</th><th>中位数</th><th>第 10 至 90 百分位</th><th>均值</th><th>市场基准</th><th>平均超额</th></tr></thead>
+    <tbody>{% for row in quant.similar.metrics %}
+      <tr><td>T+{{ row.days }}</td><td>{{ row.n }} / {{ row.dates }}</td><td>{{ row.pending }} / {{ row.missing }}</td>
+      {% if row.reliable %}
+        <td>{{ '%.1f'|format(row.win_rate) }}%</td><td>{{ q_pct(row.median) }}</td>
+        <td>{{ q_pct(row.p10) }} 至 {{ q_pct(row.p90) }}</td><td>{{ q_pct(row.mean) }}</td>
+        <td>{{ q_pct(row.benchmark) }}</td><td>{{ q_pct(row.excess, ' 个百分点') }}</td>
+      {% else %}<td class="muted" colspan="6">样本不足，暂不展示分布</td>{% endif %}</tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if quant.similar.examples %}
+  <details><summary>最近入选案例</summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>匹配日</th><th>证券代码</th><th>T+1</th><th>T+5</th><th>T+20</th></tr></thead>
+      <tbody>{% for row in quant.similar.examples %}
+        <tr><td>{{ row.day }}</td><td>{{ row.symbol }}</td>{% for n in ('1','5','20') %}<td>{{ q_pct(row.returns[n]) }}</td>{% endfor %}</tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
+  <p class="muted">收益从匹配日收盘算起，与同期沪深连续交易股票的等权收益比较。未计交易成本。观察期可能重叠，样本并不独立，历史分布不能预测未来。</p>
+  {% endif %}
+  {% for message in quant.warnings %}<p class="muted">{{ message }}</p>{% endfor %}
+</section>
+{% endif %}

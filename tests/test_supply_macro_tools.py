@@ -28,12 +28,12 @@ class TestSupplyShock:
             {"解禁时间": "2027-06-01", "实际解禁数量": 5e8, "占总市值比例": 0.03},  # 90 日外
         ]))
         recent = (datetime.strptime(TODAY, "%Y-%m-%d") - timedelta(days=5)).strftime("%Y-%m-%d")
-        monkeypatch.setattr(ak, "stock_ggcg_em", lambda symbol="全部": pd.DataFrame([
+        monkeypatch.setattr(llmtools, "_holder_changes", lambda symbol, cut: pd.DataFrame([
             {"代码": "600519", "持股变动信息-增减": "减持", "持股变动信息-变动数量": 116.7, "公告日": recent},
             {"代码": "600519", "持股变动信息-增减": "增持", "持股变动信息-变动数量": 16.7, "公告日": recent},
             {"代码": "000001", "持股变动信息-增减": "减持", "持股变动信息-变动数量": 999.0, "公告日": recent},
         ]))
-        monkeypatch.setattr(ak, "stock_dzjy_mrmx", lambda start_date, end_date: pd.DataFrame([
+        monkeypatch.setattr(llmtools, "_blocks", lambda *args: pd.DataFrame([
             {"交易日期": "2026-09-08", "证券代码": "600519", "成交价": 9.9, "成交额": 5e7},
         ]))
         monkeypatch.setattr(stock, "fetch_daily", lambda s, bars=60: pd.DataFrame([
@@ -52,8 +52,8 @@ class TestSupplyShock:
             raise RuntimeError("接口挂了")
 
         monkeypatch.setattr(ak, "stock_restricted_release_queue_em", boom)
-        monkeypatch.setattr(ak, "stock_ggcg_em", boom)
-        monkeypatch.setattr(ak, "stock_dzjy_mrmx", lambda start_date, end_date: pd.DataFrame([
+        monkeypatch.setattr(llmtools, "_holder_changes", boom)
+        monkeypatch.setattr(llmtools, "_blocks", lambda *args: pd.DataFrame([
             {"交易日期": "2026-09-08", "证券代码": "600519", "成交价": 9.9, "成交额": 5e7},
         ]))
         out = llmtools.execute_tool("get_supply_shock", {}, snap())
@@ -63,7 +63,7 @@ class TestSupplyShock:
 class TestHolderStats:
     def test_latest_quarter(self, monkeypatch):
         cache._cache.clear()
-        monkeypatch.setattr(ak, "stock_zh_a_gdhs", lambda symbol: pd.DataFrame([
+        monkeypatch.setattr(llmtools, "_quarter_data", lambda *args: pd.DataFrame([
             {"代码": "600519", "股东户数-本次": 296404, "股东户数-上次": 243159,
              "股东户数-增减比例": 21.897, "股东户数统计截止日-本次": "2026-06-30",
              "户均持股数量": 4217.5},
@@ -73,7 +73,7 @@ class TestHolderStats:
 
     def test_no_data(self, monkeypatch):
         cache._cache.clear()
-        monkeypatch.setattr(ak, "stock_zh_a_gdhs", lambda symbol: pd.DataFrame(
+        monkeypatch.setattr(llmtools, "_quarter_data", lambda *args: pd.DataFrame(
             [{"代码": "000001", "股东户数-本次": 1, "股东户数-上次": 1, "股东户数-增减比例": 0.0,
               "股东户数统计截止日-本次": "2026-06-30", "户均持股数量": 1.0}]))
         out = llmtools.execute_tool("get_holder_stats", {}, snap())

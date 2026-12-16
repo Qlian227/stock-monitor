@@ -1,0 +1,40 @@
+#signal-result h1{font-size:21px;margin:0 0 4px}
+#signal-result h2{margin:0 0 14px}
+#signal-result th,#signal-result td{text-align:right;font-size:13px;padding:10px 8px}
+#signal-result th:first-child,#signal-result td:first-child{text-align:left}
+#signal-result .selected td{background:#edf3ff}
+#signal-result .selected a{font-weight:700}
+#signal-result a{text-decoration:none}
+#signal-result a:hover{text-decoration:underline}
+#signal-result summary{color:var(--blue)}
+#signal-result details .table-wrap{max-height:410px}
+#signal-result th{position:sticky;top:0;background:white}
+.sg-head,.sg-axis,.sg-caption{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.sg-head{margin-bottom:16px}
+#signal-result .sg-head h2{margin:0}
+.sg-switch{display:flex;gap:3px;border-radius:7px;background:#e5ebf5;padding:3px}
+.sg-switch a{padding:5px 14px;border-radius:5px;color:var(--muted)}
+.sg-switch a[aria-current]{color:var(--blue);font-weight:600;background:#fff;box-shadow:0 1px 3px #1c304f16}
+.sg-caption{justify-content:flex-start;font-size:13px;gap:8px 28px}
+.sg-caption b{margin-left:3px}
+.sg-plot{display:flex;height:184px;margin:15px 0 5px;border-block:1px solid #edf1f7;background:linear-gradient(transparent calc(50% - .5px),#93a4bc calc(50% - .5px),#93a4bc calc(50% + .5px),transparent calc(50% + .5px))}
+.sg-plot button{position:relative;flex:1;min-width:0;padding:0;border:0;background:none}
+.sg-plot button:is(:hover,:focus-visible,[aria-pressed=true]){background:#2646750e}
+.sg-plot i{position:absolute;left:14%;right:14%;min-height:1px}
+.sg-plot .rise{background:#df5258;bottom:50%}
+.sg-plot .fall{background:#169568;top:50%}
+.sg-axis{font-size:12px}
+#sg-readout{background:#f5f8fc;padding:11px 13px;border-radius:5px;font-size:13px}
+.sg-columns{display:grid;grid-template-columns:1.2fr 1fr;gap:16px}
+.sg-columns>*{min-width:0}
+.sg-explain h3{margin:18px 0 5px;font-size:14px}
+.sg-explain p{font-size:13px;color:#485972;line-height:1.8;margin:4px 0 12px}
+@media(max-width:940px){.sg-columns{display:block}}
+@media(max-width:610px){
+ #signal-result h1{font-size:19px}
+ #signal-result th,#signal-result td{padding:9px 6px;font-size:12px}
+ #signal-result .sg-summary td:first-child,#signal-result .sg-summary th:first-child{position:sticky;left:0;background:#f4f7fd;z-index:1}
+ .sg-axis{font-size:11px;gap:3px}
+ .sg-caption{gap:7px 13px}
+ .sg-plot{height:150px}
+}

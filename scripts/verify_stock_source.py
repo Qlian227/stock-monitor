@@ -26,7 +26,7 @@ print(" ", stock.fetch_spot(symbol))
 
 print(f"\n=== 4. 名称: {stock.fetch_name(symbol)}")
 
-print(f"\n=== 5. 资金流近3日")
+print("\n=== 5. 资金流近3日")
 for row in (stock.fetch_fund_flow(symbol, days=3) or [])[-3:]:
     print(" ", row)
 

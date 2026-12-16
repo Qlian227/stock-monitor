@@ -1,0 +1,161 @@
+#research { --sub:#53647a; color:var(--ink); font-size:14px; }
+#research [hidden] { display:none; }
+#research button, #research select { cursor:pointer; }
+#research button:disabled { color:var(--sub); cursor:default; }
+#research :focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+#research h1 { font:700 26px/1.2 "PingFang SC",sans-serif; margin:0 0 5px; letter-spacing:.02em; }
+#research h2 { margin:0; font-size:16px; }
+#research h3 { margin:0; font-size:21px; }
+.r-head, .r-controls, .r-options, .r-subhead, .r-line, .r-radar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.r-head, .r-subhead, .r-line { justify-content:space-between; }
+.r-head { margin-bottom:18px; }
+.r-label, .r-info, .r-options label, .r-filter { color:var(--sub); font-size:13px; }
+.r-switch { background:#e9edf4; border-radius:8px; display:inline-flex; padding:3px; }
+.r-switch button { font:inherit; background:transparent; border:none; border-radius:6px; padding:7px 14px; color:var(--sub); }
+.r-switch [aria-pressed=true] { color:var(--blue); background:white; font-weight:600; box-shadow:0 1px 3px #1c243022; }
+.r-panel { background:white; border-radius:12px; border:1px solid var(--line); overflow:hidden; }
+.r-radar { padding:0 18px; margin-bottom:16px; }
+.r-radar h2 { padding-right:14px; }
+.r-tabs { display:flex; gap:12px; }
+.r-tabs button { font:inherit; color:var(--sub); background:none; border:none; padding:17px 10px; }
+.r-tabs b { font:600 13px Menlo,Consolas,monospace; padding-left:5px; }
+.r-tabs [aria-pressed=true] { color:var(--blue); box-shadow:inset 0 -3px var(--blue); font-weight:600; }
+.r-tabs button:hover, .r-switch button:not(:disabled):hover { color:var(--blue); }
+#research input[type=search], #research input[type=number], #research select { height:34px; padding:0 10px; border:1px solid #cfd7e4; border-radius:6px; font-size:14px; background:white; color:var(--ink); }
+#research input[type=search] { margin-left:auto; width:188px; }
+#research input[type=number] { width:72px; font-weight:600; }
+#research input[type=checkbox] { accent-color:var(--blue); vertical-align:text-bottom; }
+#research select { max-width:220px; }
+.r-controls .btn { height:34px; }
+.r-buttons { display:flex; gap:8px; }
+.r-columns { display:grid; grid-template-columns:minmax(360px, 39fr) minmax(0,61fr); gap:16px; align-items:start; }
+.r-subhead { padding:17px 18px 13px; }
+.r-scroll { overflow:auto; scrollbar-width:thin; max-height:548px; position:relative; }
+.r-heat { font:inherit; display:grid; grid-template-columns:minmax(0,1fr) repeat(3, 68px); gap:3px; align-items:center; text-align:right; width:100%; border:0; background:white; padding:2px 12px 2px 15px; color:inherit; }
+.r-heat span:first-child { text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.r-titles { font-size:13px; color:var(--sub); padding-block:9px; }
+.r-titles span:not(:first-child){ padding-right:6px; }
+.r-titles .r-focus { font-weight:700; color:var(--blue); }
+button.r-heat:hover, button.r-heat[aria-pressed=true] { background:#edf3ff; }
+button.r-heat[aria-pressed=true] { box-shadow:inset 3px 0 var(--blue); color:var(--blue); font-weight:600; }
+.r-heat small { display:inline-block; min-width:24px; margin-right:3px; font:12px Menlo,monospace; color:var(--sub); }
+.r-heat b { padding:9px 5px; border-radius:4px; background:color-mix(in srgb, currentColor var(--pct), white); }
+.r-heat b, .r-num, .r-panel td { font:500 13px/1.35 Menlo,Consolas,monospace; font-variant-numeric:tabular-nums; }
+.r-heat em, .r-evidence a { display:inline-block; font:500 11px "PingFang SC",sans-serif; margin:0 5px; color:var(--blue); padding:1px 4px; border-radius:4px; background:#eaf0ff; }
+.r-info { margin:16px 0; line-height:1.7; }
+.r-info summary { cursor:pointer; }
+.r-top { padding:16px 18px; border-bottom:1px solid var(--line); }
+.r-top strong { font:600 20px Menlo,monospace; }
+.r-evidence { font-size:13px; margin:10px 0; color:var(--sub); line-height:1.7; }
+.r-evidence a { font-size:12px; text-decoration:none; margin-left:0; }
+.r-breadth { display:flex; height:4px; border-radius:3px; overflow:hidden; margin:10px 0 7px; background:var(--down); }
+.r-breadth i { background:var(--up); }
+.r-breadth-label { margin-top:11px; padding-top:10px; border-top:1px solid var(--line); font-size:13px; }
+.r-options { padding:12px 16px; gap:8px; border-bottom:1px solid var(--line); }
+.r-options .r-switch button { padding:6px 11px; }
+.r-filter { padding:9px 16px; }
+#research #leaderSearch { width:150px; }
+.r-link { color:var(--blue); padding:5px; text-decoration:none; margin-left:auto; }
+.r-stock { font:600 14px "PingFang SC",sans-serif; color:var(--ink); text-decoration:none; }
+.r-link:hover, .r-stock:hover, .r-evidence a:hover { color:var(--blue); text-decoration:underline; }
+.r-panel table th, .r-panel td { white-space:nowrap; padding:11px 10px; text-align:right; }
+.r-panel th { position:sticky; top:0; background:#f6f8fb; font-size:13px; color:var(--sub); z-index:1; }
+.r-panel th:first-child, .r-panel td:first-child { padding-left:16px; text-align:left; }
+.r-panel td:last-child { padding-right:15px; }
+.r-panel td small { display:block; color:var(--sub); margin-top:3px; font-size:12px; }
+.r-panel td .btn { padding:5px 7px; font-size:12px; }
+.r-empty { padding:52px 18px; color:var(--sub); text-align:center; }
+.r-empty progress { display:block; max-width:100%; width:300px; margin:15px auto; }
+#detail .r-scroll { max-height:350px; }
+.r-screen .r-tabs { padding:0 10px; }
+.r-criteria { padding:13px 18px; border-block:1px solid var(--line); background:#f7f9fd; }
+.r-criteria p { margin:0; line-height:1.6; }
+.r-criteria form { margin-top:10px; }
+.r-industry::before, .r-last-price::before { content:" · "; }
+.r-spark { width:155px; height:44px; display:block; }
+#opResults .r-scroll { max-height:650px; }
+#opResults th:nth-child(2) { width:175px; text-align:center; }
+#opResults[aria-busy=true] table { opacity:.45; pointer-events:none; }
+.r-actions { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; padding:12px; align-items:center; }
+@media(min-width:871px) and (max-width:1040px){
+  .r-panel table th, .r-panel td { font-size:12px; padding-inline:6px; }
+  .r-panel td small { font-size:11px; }
+  #opResults th:nth-child(2) { width:142px; }
+  .r-spark { width:128px; }
+}
+@media(max-width:950px){
+  .r-columns { grid-template-columns:100%; }
+  #boards { max-height:275px; }
+  .r-radar { padding:12px; }
+  .r-tabs { gap:3px; }
+  .r-tabs button { padding:11px 6px; }
+  .r-radar h2 { padding-right:0; }
+}
+@media(max-width:870px){
+  #opResults .r-scroll { max-height:none; }
+  #opResults table,#opResults tbody { display:block; }
+  #opResults thead { display:none; }
+  #opResults tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:10px; border-top:1px solid var(--line); }
+  #opResults td { text-align:left; border:0; min-width:0; padding:6px; white-space:normal; }
+  #opResults td[data-label]::before { content:attr(data-label); display:block; color:var(--sub); font:12px sans-serif; margin-bottom:4px; }
+  #opResults td:nth-child(2) { grid-column:span 2; }
+  .r-spark { width:100%; }
+}
+@media(max-width:660px){
+  .r-head { margin:12px 0; }
+  .r-head .r-controls { width:100%; gap:6px; justify-content:space-between; }
+  .r-head .r-link { margin-left:0; }
+  .r-industry { display:block; margin-top:2px; }
+  .r-industry::before { content:none; }
+  .r-head .r-controls .r-switch:last-child { flex:1; }
+  .r-head .r-controls .r-switch:last-child button { flex:1; }
+  .r-radar { padding:10px 11px 0; margin-bottom:10px; }
+  .r-radar .r-tabs { order:2; width:100%; }
+  .r-tabs { justify-content:space-between; gap:0; }
+  .r-tabs button { font-size:13px; padding:6px 4px 10px; }
+  .r-tabs b { display:block; margin-top:3px; padding-left:0; }
+  .r-screen .r-tabs button { padding-top:13px; }
+  .r-criteria { padding:10px; }
+  #rules { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+  #rules label { font-size:13px; }
+  #rules .btn { padding-inline:10px; }
+  #research input[type=number] { width:58px; padding-inline:6px; }
+  .r-screen .r-options { display:grid; grid-template-columns:80px repeat(2,minmax(0,1fr)) 80px; }
+  #research .r-screen select { width:100%; max-width:none; min-width:0; grid-column:span 2; }
+  #research #stockSearch { width:100%; min-width:0; grid-column:span 3; }
+  .r-switch button { padding:7px 8px; white-space:nowrap; }
+  .r-heat { grid-template-columns:minmax(0,1fr) repeat(3,58px); padding-inline:9px; }
+  .r-heat b { font-size:12px; padding:9px 3px; }
+  .r-heat em { display:none; }
+  .r-heat small { min-width:21px; }
+  .r-options, .r-filter, .r-top, .r-subhead { padding:11px; }
+  .r-options .r-switch button { padding-inline:8px; }
+  .r-filter #leaderCount { order:2; width:100%; }
+  .r-link { font-size:13px; padding:4px; }
+  .r-panel td, .r-panel th { padding:9px 5px; font-size:12px; }
+  .r-panel td:first-child,.r-panel th:first-child { padding-left:10px; }
+  .r-panel td:last-child { padding-right:10px; }
+  .r-stock { font-size:13px; }
+  .r-panel td small { font-size:11px; }
+  .r-optional { display:none; }
+}
+@media(max-width:470px){
+  #leaders table[data-order=gain] tr > :nth-child(4),
+  #leaders table:not([data-order=gain]) tr > :nth-child(3) { display:none; }
+  .r-options { font-size:13px; }
+}
+@media(max-width:410px){
+  #leaders .r-last-price { display:block; }
+  #leaders .r-last-price::before { content:"现价 "; }
+  #leaders .r-stock { white-space:normal; }
+}
+@media(max-width:360px){
+  #research .r-tabs button { font-size:12px; padding-inline:2px; }
+  #leaders .r-position { display:none; }
+  #leaders td { padding-inline:3px; font-size:11px; }
+  #opResults td[data-label] small { font-size:10px; word-spacing:-2px; }
+  .r-head .r-switch button { padding-inline:5px; }
+  .r-heat { grid-template-columns:minmax(0,1fr) repeat(3,55px); }
+  .r-panel td .btn { padding-inline:4px; }
+  .r-options .r-switch button { padding-inline:5px; }
+}

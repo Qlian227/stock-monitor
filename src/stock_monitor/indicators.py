@@ -2,6 +2,9 @@
 
 约定 DataFrame 列：date, open, close, high, low, volume, amount（升序）。
 """
+import math
+
+import numpy as np
 import pandas as pd
 
 
@@ -88,6 +91,9 @@ def indicators_snapshot(df: pd.DataFrame) -> dict | None:
     if df is None or len(df) < 26:
         return None
     close, volume = df["close"], df["volume"]
+    values = df[["close", "high", "low", "volume"]].to_numpy(dtype=float)
+    if not np.isfinite(values).all() or (values[:, :3] <= 0).any() or (values[:, 3] < 0).any():
+        return None
     ma5, ma10, ma20, ma60 = (moving_average(close, n) for n in (5, 10, 20, 60))
     dif, dea, hist = macd(close)
     r = rsi(close)
@@ -106,24 +112,25 @@ def indicators_snapshot(df: pd.DataFrame) -> dict | None:
     a_v = float(a.iloc[last])
 
     def _round(v, digits=2):
-        return None if v is None or pd.isna(v) else round(float(v), digits)
+        return None if v is None or not math.isfinite(v) else round(float(v), digits)
 
     return {
         "date": str(df["date"].iloc[last]),
-        "price": round(price, 2),
+        "price": round(price, 4),
+        "bars": len(df),
         "pct_change_1d": round((price / float(close.iloc[-2]) - 1) * 100, 2),
         "pct_change_5d": round((price / float(close.iloc[-6]) - 1) * 100, 2),
         "ma5": round(float(ma5.iloc[last]), 2),
         "ma10": round(float(ma10.iloc[last]), 2),
         "ma20": round(float(ma20.iloc[last]), 2),
-        "ma60": round(float(ma60.iloc[last]), 2),
+        "ma60": _round(ma60.iloc[last]),
         "ma_bullish": bool(bullish),
         "macd_dif": round(float(dif.iloc[last]), 3),
         "macd_dea": round(float(dea.iloc[last]), 3),
         "macd_hist": round(float(hist.iloc[last]), 3),
         "macd_cross": cross,
         "rsi14": round(float(r.iloc[last]), 1),
-        "volume_ratio": round(float(vr.iloc[last]), 2),
+        "volume_ratio": _round(vr.iloc[last]),
         "high_20d": round(float(close.rolling(20).max().iloc[last]), 2),
         "low_20d": round(float(close.rolling(20).min().iloc[last]), 2),
         # 统计增强（提示词 E）：波动率锚 / 筹码结构 / 量能历史参照，数据不足为 None

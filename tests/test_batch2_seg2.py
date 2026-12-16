@@ -1,8 +1,8 @@
-"""批次二第二段测试（DECISION-7 抄底重点化 / DECISION-8 扫描分层+板块选择器 / DECISION-9 移动端），全离线 mock。
+"""批次二第二段测试（DECISION-7 抄底重点化 / DECISION-8 扫描分层+板块联动 / DECISION-9 移动端），全离线 mock。
 
 要点：默认视图=全场按近20日跌幅的重点前20（最深必在第1行，修复 A-06 组内榜一误导）；
 排序 query 参数白名单（服务端唯一事实源）；分组真懒加载（默认页不渲染 600+ 行）；
-全量板块选择器（非强势板块如银行可查）；375px 卡片化的模板护栏。
+板块入口与行业成分股排序；375px 卡片化的模板护栏。
 """
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from stock_monitor import bottom as bottom_mod, trading_days
-from stock_monitor.db import dumps, get_db, get_setting, set_setting, today
+from stock_monitor.db import dumps, get_db, set_setting, today
 from stock_monitor.main import app
 from stock_monitor.web import routes
 
@@ -23,6 +23,7 @@ TPL_DIR = Path(__file__).parents[1] / "src/stock_monitor/web/templates"
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch):
     """抄底/扫描路由默认离线：心跳、板块清单、市场概览全 mock，缓存清空。"""
+    monkeypatch.setattr(trading_days, "is_trade_date", lambda d: True)
     monkeypatch.setattr(routes.market, "market_overview",
                         lambda: {"china": [], "overseas": [], "usdcny": None})
     routes.cache._cache.clear()
@@ -132,7 +133,7 @@ class TestBottomDefaultView:
         assert html.count('class="b-row"') == 20  # 默认页只渲染重点 20（不渲染 600+ 行）
         first_sym = html.split('data-symbol="', 1)[1].split('"', 1)[0]
         assert first_sym == "600000"  # 全场最深（-40%）在第 1 行（A-06 组内榜一误导修复）
-        assert "重点规则一句话" in html and "跌幅最深的就是第 1 行" in html  # 一句话说明
+        assert "重点前 20" in html and "近 20 日跌幅从大到小" in html  # 一句话说明
         # 不在重点 20 的股票不渲染其行（懒加载前页面上不存在）
         assert '<tr class="b-row" data-symbol="600025">' not in html
         # 分组折叠：stabilizing 余 4 / recovered 余 4，falling 无余量不渲染
@@ -155,7 +156,7 @@ class TestBottomDefaultView:
         first_sym = html.split('data-symbol="', 1)[1].split('"', 1)[0]
         assert first_sym == "600027"  # 连跌最久（27 天）在第 1 行
         assert 'id="bottom-groups"' not in html  # 平铺时状态分组不生效
-        assert "全场平铺排序" in html
+        assert "全场排序结果" in html and "共 28 只" in html
 
     def test_invalid_sort_falls_back_to_default_view(self, tmp_db, monkeypatch):
         _mock_bottom_net(monkeypatch)
@@ -244,134 +245,135 @@ class TestBottomRedirectKeepsSort:
 
 
 class TestScanSortAndFold:
-    """DECISION-8：候选表服务端排序（复用 A3 机制）+ 池折叠 + 靠不靠谱折叠。"""
+    """扫描结果先按全市场筛选。风格内可排序，次要分组默认收起。"""
 
     def _mock_scan(self, monkeypatch):
-        import stock_monitor.scanner as scanner_mod
-        from stock_monitor.datasource import em
-
-        monkeypatch.setattr(em, "all_boards", lambda: {
-            "银行": {"code": "BK0475", "name": "银行", "pct_change": 0.5, "up_count": 30, "down_count": 10},
-            "白酒": {"code": "BK0194", "name": "白酒", "pct_change": -1.0, "up_count": 5, "down_count": 15},
-            "综合": {"code": "BK0000", "name": "综合", "pct_change": "-", "up_count": 1, "down_count": 1},
+        monkeypatch.setattr(routes.analyzer, "llm_config", lambda: {"api_key": "test"})
+        routes.cache.store("boards", 120, {
+            "银行": {"code": "BK0475", "name": "银行", "level": "2"},
+            "白酒": {"code": "BK0194", "name": "白酒", "level": "2"},
         })
 
-        def fake_scan():
-            return {
-                "pool_size": 5000,
-                "styles": [{"style": "momentum", "label": "题材动量", "rule": "r", "strategy": "momentum",
-                            "candidates": [
-                                {"symbol": "600001", "name": "甲", "price": 10.0, "pct_change": 5.0, "reasons": ["放量"]},
-                                {"symbol": "600002", "name": "乙", "price": 20.0, "pct_change": 1.0, "reasons": []},
-                                {"symbol": "600003", "name": "丙", "price": 5.0, "pct_change": 8.0, "reasons": []},
-                            ]}],
-                "buy_pool": [], "watch_pool": [{"symbol": "600010", "name": "丁", "price": 3.0,
-                                                "pct_change": 0.2, "reasons": ["未达门槛"]}],
-                "avoid_pool": [{"symbol": "600011", "name": "戊", "price": 2.0,
-                                "pct_change": -5.0, "reasons": ["ST"]}],
-            }
+        def row(code, name, price, change, ratio):
+            return {"f12": code, "f14": name, "f2": price, "f3": change, "f8": 8,
+                    "f10": ratio, "f62": 2e7, "f100": "银行" if code == "600001" else "白酒"}
 
-        monkeypatch.setattr(scanner_mod, "market_scan", fake_scan)
+        routes.cache.store("listings:market", 300, {
+            "rows": [row("600001", "甲", 10, 5, 4), row("600002", "乙", 20, 4, 3),
+                     row("600003", "丙", 5, 8, 2), row("600010", "丁", 3, 3, 1),
+                     row("600011", "ST戊", 2, -5, 2)],
+            "date": "2026-12-11", "fetched": "15:30", "requested": 5,
+        })
 
     def test_candidates_sort_reuses_bottom_mechanism(self, tmp_db, monkeypatch):
-        self._mock_scan(monkeypatch)
-        html = client.get("/scan").text
-        assert html.index("600001") < html.index("600002") < html.index("600003")  # 默认保持原序
-        html2 = client.get("/scan", params={"sort": "pct_change", "dir": "asc"}).text
-        body = html2.split("题材动量", 1)[1]
-        assert body.index("600002") < body.index("600001") < body.index("600003")  # 升序：1.0 → 5.0 → 8.0
         from html import unescape
 
-        assert "/scan?sort=pct_change&dir=desc" in unescape(html2)  # 表头反向切换
+        self._mock_scan(monkeypatch)
+        html = client.get("/scan").text
+        assert html.index("600001") < html.index("600002") < html.index("600003")
+        html2 = client.get("/scan", params={"sort": "pct_change", "dir": "asc"}).text
+        body = html2.split("题材动量", 1)[1]
+        assert body.index("600002") < body.index("600001") < body.index("600003")
+        assert "/scan?sort=pct_change&dir=desc&style=momentum" in unescape(html2)
         assert 'name="sort"' in html2 and "恢复默认排序" in html2
+        assert 'value="asc" selected>从低到高' in html2
+        # 默认查询不能被上一次排序污染。
+        assert client.get("/scan").text == html
 
     def test_invalid_scan_sort_keeps_default(self, tmp_db, monkeypatch):
         self._mock_scan(monkeypatch)
         html = client.get("/scan", params={"sort": "evil", "dir": "asc"}).text
-        assert html.index("600001") < html.index("600002")  # 白名单外=原序
+        assert html.index("600001") < html.index("600002") < html.index("600003")
+        assert client.get("/scan?page=0").status_code == 422
+        assert client.get("/scan?style=other").status_code == 422
+        assert client.get("/scan", params={"q": "a" * 33}).status_code == 422
 
-    def test_pools_and_reliability_folded(self, tmp_db, monkeypatch):
+    def test_pools_and_model_folded(self, tmp_db, monkeypatch):
         self._mock_scan(monkeypatch)
-        # 造 1 条真实策略已跟踪决策：让「靠不靠谱」卡有数据也保持折叠（DECISION-8：不占黄金位）
-        from stock_monitor.db import today
-
-        with get_db() as db:
-            cur = db.execute(
-                """INSERT INTO analyses (symbol, name, decision, confidence, reasons, risks, summary,
-                                         strategy_version, snapshot, created_at)
-                   VALUES ('600001', '甲', 'hold', 0.6, '[]', '[]', 's', 'v1', '{}', ?)""",
-                (f"{today()} 15:30:00",))
-            db.execute(
-                "INSERT INTO decision_outcomes (analysis_id, symbol, decision, base_close) "
-                "VALUES (?, '600001', 'hold', 10.0)", (cur.lastrowid,))
         html = client.get("/scan").text
-        # 观望/回避池与「靠不靠谱」默认折叠只显计数摘要（details 无 open 属性）
-        assert '<details class="card fold">' in html
-        assert "观望池（1 只）" in html and "回避池（1 只）" in html
-        assert "这套方法靠不靠谱" in html and "buy 命中率" in html  # 折叠标题带数字摘要
+        assert "活跃观察 <b>1</b>" in html and "风险观察 <b>1</b>" in html
+        assert 'href="/analyses?source=live"' in html and 'href="/review"' in html
+        assert "可能产生费用" in html and 'type="checkbox" required' in html
+        assert html.index('class="scan-tabs"') < html.index("活跃观察") < html.index("模型分析")
         for chunk in html.split("<details")[1:]:
-            assert "open" not in chunk.split(">")[0]  # 所有折叠卡默认收起
-        assert 'data-label="观望原因"' in html  # 池表仍在（点开可见），供 A5 卡片化
+            assert "open" not in chunk.split(">")[0]
+        monkeypatch.setattr(routes.analyzer, "llm_config", lambda: {"api_key": ""})
+        without_key = client.get("/scan").text
+        assert 'action="/scan/analyze' not in without_key and 'href="/settings"' in without_key
 
-    def test_board_selector_rendered(self, tmp_db, monkeypatch):
+    def test_stock_and_industry_links_replace_full_board_selector(self, tmp_db, monkeypatch):
         self._mock_scan(monkeypatch)
         html = client.get("/scan").text
-        assert 'id="board-pick"' in html
-        assert ">银行（+0.50%）</option>" in html  # 任意板块（非强势也可查）
-        assert 'onclick="pickBoard(\'BK0194\')' in html  # Top8 板块名可点
+        assert 'href="/research?board=BK0475"' in html and 'href="/research?board=BK0194"' in html
+        assert 'href="/stock/600001"' in html and 'href="/opportunities"' in html
+        assert 'id="board-pick"' not in html and "momentum.md" not in html
+        assert "适合买" not in html and "涨停封死" not in html
+        assert html.index("风格扫描") < html.index("题材动量") < html.index("600001")
 
 
 class TestBoardEndpoints:
-    """DECISION-8 板块接口：/boards 全清单 + /board/{code} 成份股，TTL 缓存+容错+白名单。"""
+    """板块查询统一使用市场研究，校验行情、排序、白名单和故障提示。"""
 
-    def _mock_boards(self, monkeypatch, constituents=None, boards_exc=None, cons_exc=None):
-        from stock_monitor.datasource import em
+    def _mock_boards(self, monkeypatch, boards_exc=None, cons_exc=None):
+        from stock_monitor.datasource import listings
 
-        def all_boards():
+        stamp = int(datetime.fromisoformat("2026-12-11T15:00:00+08:00").timestamp())
+
+        def board_quotes():
             if boards_exc:
                 raise boards_exc
-            return {"银行": {"code": "BK0475", "name": "银行", "pct_change": 0.5},
-                    "白酒": {"code": "BK0194", "name": "白酒", "pct_change": -1.0},
-                    "综合": {"code": "BK0000", "name": "综合", "pct_change": "-"}}
+            return [
+                {"f12": "BK0475", "f14": "银行", "f3": .5, "f109": 1, "level": "2", "f124": stamp},
+                {"f12": "BK0194", "f14": "白酒", "f3": -1, "f109": 2, "level": "2", "f124": stamp},
+            ]
 
-        def board_constituents(code, limit=8):
-            if cons_exc:
+        routes.cache.store("listings:market", 120, {
+            "date": "2026-12-11", "rows": [
+                {"f12": "601939", "f14": "建设银行", "f2": 5.2, "f3": -1.1,
+                 "f6": 1.8e8, "f20": 1e12, "f100": "银行", "f124": stamp},
+                {"f12": "601398", "f14": "工商银行", "f2": 5.4, "f3": 1.2,
+                 "f6": 2.3e8, "f20": 1.5e12, "f100": "银行", "f124": stamp},
+                {"f12": "600519", "f14": "贵州茅台", "f2": 1600, "f3": 5.0,
+                 "f6": 3e8, "f20": 2e12, "f100": "白酒", "f124": stamp},
+            ],
+        })
+        monkeypatch.setattr(listings, "board_quotes", board_quotes)
+        monkeypatch.setattr(listings, "board_levels", lambda: {"BK0475": "2", "BK0194": "2"})
+        if cons_exc:
+            def unavailable(*args):
                 raise cons_exc
-            assert limit == 100  # 一次拉全（pz=100 上限），前端截断展示
-            return [{"symbol": "601398", "name": "工商银行", "price": 5.4,
-                     "pct_change": 1.2, "main_net": 2.3e8}]
+            monkeypatch.setattr(listings, "constituents", unavailable)
 
-        monkeypatch.setattr(em, "all_boards", all_boards)
-        monkeypatch.setattr(em, "board_constituents", board_constituents)
-
-    def test_boards_list_sorted(self, tmp_db, monkeypatch):
+    def test_boards_include_comparable_periods_and_negative_returns(self, tmp_db, monkeypatch):
         self._mock_boards(monkeypatch)
-        body = client.get("/boards").json()
-        assert body["ok"] is True
-        names = [b["name"] for b in body["boards"]]
-        assert names == ["银行", "白酒", "综合"]  # 按当日涨幅降序，无数据的排后
+        rows = client.get("/research/directions").json()["rows"]
+        assert {b["name"]: (b["d1"], b["d5"]) for b in rows} == {"银行": (.5, 1), "白酒": (-1, 2)}
+        compact = client.get("/research/directions?compact=true").json()["rows"]
+        assert {b["name"]: b["code"] for b in compact} == {"银行": "BK0475", "白酒": "BK0194"}
+        assert all("d1" not in b for b in compact)
 
     def test_boards_source_failure_degrades(self, tmp_db, monkeypatch):
         self._mock_boards(monkeypatch, boards_exc=RuntimeError("down"))
-        body = client.get("/boards").json()
-        assert body["ok"] is False and "行情源异常" in body["error"]
+        result = client.get("/research/directions")
+        assert result.status_code == 503 and "板块行情" in result.json()["error"]
 
-    def test_board_constituents_ok(self, tmp_db, monkeypatch):
+    def test_board_constituents_sorted_and_scoped(self, tmp_db, monkeypatch):
         self._mock_boards(monkeypatch)
-        body = client.get("/board/BK0475").json()
-        assert body["ok"] is True and body["rows"][0]["symbol"] == "601398"
-        assert body["rows"][0]["main_net"] == 2.3e8
+        body = client.get("/research/leaders/BK0475").json()
+        assert body["day"] == "2026-12-11"
+        assert [r["symbol"] for r in body["rows"]] == ["601398", "601939"]
+        assert body["rows"][0]["amount"] == 2.3e8 and body["rows"][0]["cap"] == 1.5e12
 
     def test_board_code_whitelist(self, tmp_db, monkeypatch):
         self._mock_boards(monkeypatch)
-        body = client.get("/board/b:90 t:3").json()
-        assert body["ok"] is False and "格式无效" in body["error"]  # 注入串被白名单拦截
-        assert client.get("/board/BK12").json()["ok"] is False  # 位数不符
+        for code in ("b:90 t:3", "BK12", "BK１２３４"):
+            result = client.get("/research/leaders/" + code)
+            assert result.status_code == 400 and "无效板块代码" in result.json()["error"]
 
     def test_board_constituents_failure_degrades(self, tmp_db, monkeypatch):
         self._mock_boards(monkeypatch, cons_exc=RuntimeError("down"))
-        body = client.get("/board/BK0475").json()
-        assert body["ok"] is False and "行情源异常" in body["error"]
+        result = client.get("/research/leaders/BK0475")
+        assert result.status_code == 503 and "成分股" in result.json()["error"]
 
 
 class TestFormActionsCarryQuery:
@@ -530,8 +532,9 @@ class TestPremarketWindowAndNonTrading:
         assert b["premarket"] is False and b["non_trading"] is True
         assert b["cycle"]["state"] == "non_trading"
 
-    def test_run_state_survives_non_trading_check(self, tmp_db):
+    def test_run_state_survives_non_trading_check(self, tmp_db, monkeypatch):
         """今日已跑过的记录不被非交易日改写（数据在前，状态如实显示）。"""
+        monkeypatch.setattr(trading_days, "is_trade_date", lambda d: False)
         set_setting("daily_cycle_at", dumps({"date": today(), "time": "15:30", "analyzed": 1,
                                              "errors": 0, "symbols": 1, "evaluated": 0}))
         b = routes._today_brief(now_dt=datetime(2026, 9, 15, 16, 0))
@@ -610,20 +613,20 @@ class TestA5ResponsiveGuards:
     """DECISION-9 移动端适配：模板护栏（媒体查询 + 卡片化改造 + 懒加载先行）。"""
 
     def test_base_media_query_cardize(self):
-        css = (TPL_DIR / "base.html").read_text()
+        css = (TPL_DIR.parent / "static/app.css").read_text()
         assert "max-width: 767.98px" in css  # <768px 生效（>=1024px 桌面零影响）
         assert ".m-cardize tr { display: block;" in css  # 行变卡片
         assert ".m-cardize td[data-label]::before" in css  # 单元格标签
         assert ".m-cardize tr[hidden] { display: none;" in css  # 展开行可收起不被顶开
 
-    def test_dashboard_table_cardize_labels(self):
-        t = (TPL_DIR / "dashboard.html").read_text()
+    def test_monitor_table_cardize_labels(self):
+        t = (TPL_DIR / "monitor.html").read_text()
         assert 'id="wl-table"' in t and "m-cardize" in t
         assert 'data-label="最新决策"' in t and 'data-label="操作"' in t
         assert 'data-label="技术面"' in t  # 一句话结论五要素在卡片可见
 
     def test_bottom_cardize_and_lazyload(self):
-        t = (TPL_DIR / "bottom.html").read_text()
+        t = (TPL_DIR / "bottom.html").read_text() + (TPL_DIR.parent / "static/bottom.js").read_text()
         frag = (TPL_DIR / "_bottom_rows.html").read_text()
         assert "m-cardize" in t and 'data-label="近20日跌幅"' in frag  # 行片段承载 data-label
         assert "/bottom/group" in t and "data-exclude" in t  # 懒加载先行（移动端不渲染 600 行）
@@ -631,9 +634,10 @@ class TestA5ResponsiveGuards:
 
     def test_scan_cardize_and_board_view(self):
         t = (TPL_DIR / "scan.html").read_text()
-        assert "m-cardize" in t and 'data-label="代码"' in t
-        assert 'id="board-pick"' in t and "/board/" in t
-        assert 'data-label="主力净流入"' in t  # 板块成份股五要素
+        css = (TPL_DIR.parent / "static/scan.css").read_text()
+        assert "scan-board" in t and "/research?board=" in t
+        assert "grid-template-areas" in css and "grid-area:flow" in css
+        assert "主力净流入（万）" in t and "当日涨跌" in t
 
     def test_fragment_partial_has_no_table_skeleton(self):
         t = (TPL_DIR / "_bottom_rows.html").read_text()
@@ -641,22 +645,25 @@ class TestA5ResponsiveGuards:
 
     def test_group_fetch_checks_resp_ok(self):
         """L2B-7：懒加载 fetch 检查 resp.ok，500 错误页不得注入 tbody。"""
-        t = (TPL_DIR / "bottom.html").read_text()
+        t = (TPL_DIR / "bottom.html").read_text() + (TPL_DIR.parent / "static/bottom.js").read_text()
         assert "res.ok" in t and "if (!res.ok) throw" in t
 
-    def test_dashboard_th_rule_tooltips(self):
+    def test_monitor_th_rule_tooltips(self):
         """L4B-2 顺手：技术面一句话规则与今日异动定义在看板表头说清。"""
-        t = (TPL_DIR / "dashboard.html").read_text()
+        t = (TPL_DIR / "monitor.html").read_text()
         assert "均线多头且（MACD金叉或红柱）= 转强" in t
         assert "量比 ≥ 2 记为「今日异动」" in t
 
-    def test_scan_board_add_to_watchlist(self):
-        """L4B-3：板块成份股行内「加自选」按钮 + 已自选标注。"""
-        t = (TPL_DIR / "scan.html").read_text()
-        assert 'action="/watchlist/add"' in t and "WL_SET" in t and "已自选" in t
+    def test_scan_board_add_to_watchlist(self, tmp_db, monkeypatch):
+        TestScanSortAndFold._mock_scan(self, monkeypatch)
+        _insert_symbol("600001", "甲")
+        body = client.get("/scan").text
+        assert 'data-add="600001" disabled>已自选' in body and 'data-add="600002">+ 自选' in body
+        shared = (TPL_DIR.parent / "static/opportunities_shared.js").read_text()
+        assert "/watchlist/add" in shared and "application/json" in shared
 
     def test_premarket_and_non_trading_branches(self):
         """L4B-1/L4B-4 模板分支：盘前持仓明细块与非交易日文案存在。"""
-        t = (TPL_DIR / "dashboard.html").read_text()
-        assert "昨日决策均非您的持仓股" in t and "brief.yesterday.holdings" in t
-        assert "今日非交易日" in t and "可点行内「分析」" in t  # 非交易日不渲染邀请
+        t = (TPL_DIR / "_home.html").read_text()
+        assert "昨日决策摘要" in t and "brief.yesterday.holdings" in t
+        assert "今日非交易日" in t and "休市期间可查看" in t  # 非交易日不渲染邀请

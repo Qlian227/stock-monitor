@@ -68,7 +68,6 @@ class TestPePercentile:
     def test_rolling_ttm_changes_percentile(self):
         # 与提示词原算法的差异验证：净利上台阶后，同样的价格分位下降（估值变便宜）
         closes = [20.0] * 100
-        ladder = [("2024-01-01", 10.0)] * 1  # 占位，下一行替换
         # 前 60 日 TTM/股=10（PE=2），第 61 日起 TTM/股=20（PE=1）→ 当前 PE 处最低分位
         dates = self._dates(100)
         ps = [("2024-01-01", 10.0), (dates[60], 20.0)]
@@ -93,10 +92,10 @@ class TestFundamentalTool:
         assert "20240930" not in out
 
     def test_forecast_hit_and_miss(self, monkeypatch):
-        import akshare as ak
+        monkeypatch.setattr("stock_monitor.db.today", lambda: "2026-07-22")
         cache._cache.clear()
-        monkeypatch.setattr(ak, "stock_yjyg_em", lambda date: pd.DataFrame([
-            {"股票代码": "600519", "预告类型": "预增", "预测指标": "归母净利润",
+        monkeypatch.setattr(llmtools, "_quarter_data", lambda *args: pd.DataFrame([
+            {"股票代码": "600519", "预告类型": "预增", "报告期": "2026-06-30", "预测指标": "归母净利润",
              "业绩变动幅度": 30.5, "公告日期": "2026-07-20"},
         ]))
         out = llmtools.execute_tool("get_earnings_forecast", {}, {"stock": {"symbol": "600519"}})
@@ -110,7 +109,7 @@ class TestFundamentalTool:
         from stock_monitor.datasource import em, kline
         cache._cache.clear()
         monkeypatch.setattr(ak, "stock_financial_abstract", lambda symbol: fake_abstract_df())
-        monkeypatch.setattr(em, "stock_spot", lambda s: {"price": 20.0, "total_shares": 100.0})
+        monkeypatch.setattr(em, "stock_spot", lambda s: {"code":s, "price": 20.0, "total_shares": 100.0})
         rows = [{"date": str(d), "close": 20.0 + (i % 5), "volume": 100.0} for i, d in enumerate(
             pd.date_range("2026-01-01", periods=100).strftime("%Y-%m-%d"))]
         monkeypatch.setattr(kline, "fetch_kline", lambda tc, bars=750, fq="": pd.DataFrame(rows))

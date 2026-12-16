@@ -1,7 +1,11 @@
 {% extends "base.html" %}
-{% block title %}模型设置{% endblock %}
+{% block title %}系统设置{% endblock %}
 {% block body %}
-<div class="card" style="max-width:640px">
+<link rel="stylesheet" href="/static/settings.css">
+<div id="settings">
+  {% include "_sources.html" %}
+  <div class="settings-columns">
+<div class="card">
   <h2>模型设置
     {% if configured %}
       <span class="badge buy" style="font-size:12px">已配置（{{ masked_key }}）</span>
@@ -9,7 +13,7 @@
       <span class="badge hold" style="font-size:12px">未配置</span>
     {% endif %}
   </h2>
-  <p class="muted">配置保存到本地数据库，优先于 .env 文件。支持任何 OpenAI 兼容接口（GLM / DeepSeek / Kimi / OpenAI 等）。</p>
+  <p class="muted">配置保存到本地数据库，优先于 .env 文件。使用云端模型时，会将与分析相关的行情、新闻和已录入的该股持仓信息发给所选服务。</p>
   <form method="post" action="/settings/save">
     <div style="margin-bottom:12px">
       <label style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">API Base URL</label>
@@ -21,7 +25,7 @@
     </div>
     <div style="margin-bottom:12px">
       <label style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">
-        API Key {% if saved_key %}（已保存 {{ masked_key }}，留空表示不修改）{% endif %}
+        API Key {% if configured %}（已保存 {{ masked_key }}，留空表示不修改）{% endif %}
       </label>
       <input type="password" name="api_key" value="" style="width:100%" placeholder="sk-..." autocomplete="off">
     </div>
@@ -32,18 +36,32 @@
       <input type="text" name="llm_timeout" value="{{ timeout }}" style="width:130px">
     </div>
     <button class="btn btn-primary" type="submit">保存</button>
-    <button class="btn" type="submit" formaction="/settings/test" formmethod="post">测试连接</button>
-    <span class="muted" style="margin-left:8px">测试连接直接使用上方表单当前值（Key 留空则用已保存的），不会保存</span>
+    <button class="btn" type="submit" formaction="/settings/test" formmethod="post">测试并保存</button>
+    <span class="muted" style="margin-left:8px">测试会调用一次模型，成功后保存配置</span>
   </form>
 </div>
 
-<div class="card" style="max-width:640px">
+<div>
+<div class="card">
+  <section id="ai-output">
+    <div class="sources-title"><h2>结构化输出</h2><a href="/ai/quality">分析质量与草稿 →</a></div>
+    {% if output_saved %}<p role="status" class="alert-ok">输出方式已保存。没有调用模型。</p>{% endif %}
+    <p class="muted">官方 DeepSeek Flash 默认要求 JSON 对象。其他接口默认使用兼容模式，可按支持情况选择 JSON 对象或 JSON Schema。所有模式均执行相同的本地证据校验。接口拒绝时不会自动降级重试。</p>
+    <p class="muted">严格工具提交仅适用于官方 DeepSeek Flash。系统按当次证据目录限定字段和可选组合，使用 Beta 接口，每轮会增加输入用量和费用。历史回测不受影响。</p>
+    <form method="post" action="/ai/quality/mode">
+      <select name="mode" aria-label="结构化输出方式">
+        {% for key, label in [('off','兼容模式'),('json_object','JSON 对象'),('json_schema','JSON Schema'),('strict_tool','严格工具提交（Beta）')] %}
+        <option value="{{ key }}" {{ 'selected' if key==output_mode }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-primary" type="submit">保存输出方式</button>
+    </form>
+    <p class="muted">仅影响本账户的后续分析。保存不测试连接，不产生模型费用。</p>
+  </section>
+</div>
+<div class="card">
   <h2>默认策略版本 <span class="badge st-stabilizing" style="font-size:12px">{{ default_version }}</span></h2>
-  <p class="muted">
-    日循环与单股分析使用的策略模板。只有在这里<b>人工点击</b>才会切换——系统任何情况下（定时任务/迭代提案/回填）
-    都<b>不会自动切换</b>默认版本（安全红线）；每次切换都会记入服务日志，可审计。
-    新版本先在「迭代」页用隔离账户试跑、到「复盘」页对比确认后再切。
-  </p>
+  <p class="muted">日循环和单股分析使用此版本。新策略可先在<a href="/iterate">策略迭代</a>独立试跑，再到<a href="/review">决策复盘</a>对照。仅手动切换会改变默认版本。</p>
   <form method="post" action="/settings/default-version"
         onsubmit="return confirm('确认把默认策略版本切换为选中的版本？\n切换即刻生效（日循环/单股分析使用新版本），且不会自动切回。')">
     <select name="version">
@@ -55,16 +73,8 @@
   </form>
 </div>
 
-<div class="card" style="max-width:640px">
-  <h2 class="muted">常用模型参考</h2>
-  <div class="table-wrap">
-  <table>
-    <tr><th>提供商</th><th>Base URL</th><th>模型名示例</th></tr>
-    <tr><td>智谱 GLM</td><td class="muted">https://open.bigmodel.cn/api/paas/v4</td><td class="muted">glm-4-flash / glm-4-plus</td></tr>
-    <tr><td>DeepSeek</td><td class="muted">https://api.deepseek.com/v1</td><td class="muted">deepseek-chat</td></tr>
-    <tr><td>月之暗面 Kimi</td><td class="muted">https://api.moonshot.cn/v1</td><td class="muted">moonshot-v1-8k</td></tr>
-    <tr><td>OpenAI</td><td class="muted">https://api.openai.com/v1</td><td class="muted">gpt-4o-mini</td></tr>
-  </table>
+  </div>
   </div>
 </div>
+<script defer src="/static/settings.js"></script>
 {% endblock %}

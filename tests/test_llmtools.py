@@ -2,7 +2,6 @@
 import pandas as pd
 
 from stock_monitor import llmtools
-from stock_monitor.datasource import em
 
 
 def snap(news=None, industry="白酒Ⅱ"):
@@ -34,7 +33,7 @@ class TestRunToolLoop:
         messages = []
         text, trace = llmtools.run_tool_loop(snap(), lambda m, t: seq.pop(0), messages)
         assert text == "结论"
-        assert trace == [{"name": "get_news_detail", "args": {"index": 1}, "result": "工具结果文本"}]
+        assert trace == [{"name": "get_news_detail", "args": {"index": 1}, "result": "工具结果文本", "ok": True}]
         # 消息序列：助手 tool_calls 消息 + tool 结果消息
         assert messages[0]["tool_calls"][0]["id"] == "c1"
         assert messages[1] == {"role": "tool", "tool_call_id": "c1", "content": "工具结果文本"}
@@ -51,7 +50,7 @@ class TestRunToolLoop:
 
         text, trace = llmtools.run_tool_loop(snap(), post_fn, [])
         assert text == "被强制收尾"
-        assert len(trace) == 6  # 6 轮上限
+        assert len(trace) == 2 and calls["n"] == 2  # 整轮重复立即收尾
 
 
 class TestExecuteTool:
@@ -69,23 +68,29 @@ class TestExecuteTool:
     def test_board_fund_flow_default_industry(self, monkeypatch):
         from stock_monitor import cache
         cache._cache.clear()
-        monkeypatch.setattr(em, "all_boards", lambda: {"白酒Ⅱ": {"code": "BK1", "name": "白酒Ⅱ", "pct_change": 1.0}})
-        monkeypatch.setattr(em, "industry_fund_flow", lambda: [
-            {"code": "BK2", "name": "半导体", "pct_change": 2.0, "main_net": 5e8, "main_pct": 3.1, "leader": "甲"},
-            {"code": "BK1", "name": "白酒Ⅱ", "pct_change": 1.0, "main_net": 3e8, "main_pct": 2.5, "leader": "乙"},
-        ])
-        out = llmtools.execute_tool("get_board_fund_flow", {}, snap())
+        board = {"code":"BK1", "name":"白酒Ⅱ", "date":"2026-12-11", "level":"2",
+                 "pct_change":1.0, "main_net":3e8}
+        cache.store("boards", 120, {"白酒Ⅱ": board, "半导体":dict(board,code="BK2",name="半导体",main_net=5e8)})
+        data = snap()
+        data["stock"].update(board_today=board, evidence_day="2026-12-11")
+        out = llmtools.execute_tool("get_board_fund_flow", {}, data)
         assert "白酒Ⅱ" in out and "+3.00亿" in out and "2/2" in out
 
     def test_peer_comparison(self, monkeypatch):
         from stock_monitor import cache
         cache._cache.clear()
-        monkeypatch.setattr(em, "all_boards", lambda: {"白酒Ⅱ": {"code": "BK1", "name": "白酒Ⅱ", "pct_change": 1.0}})
-        monkeypatch.setattr(em, "board_constituents", lambda code, limit=8: [
-            {"symbol": "000858", "name": "五粮液", "price": 120.0, "pct_change": 3.2, "main_net": 2e8},
-            {"symbol": "600519", "name": "贵州茅台", "price": 1290.0, "pct_change": 1.1, "main_net": 1e8},
-        ])
-        out = llmtools.execute_tool("get_peer_comparison", {}, snap())
+        from datetime import datetime
+        from stock_monitor.datasource import local
+        stamp = int(datetime(2026,12,11,15,tzinfo=local.CN).timestamp())
+        common = dict(f100="白酒Ⅱ", f124=stamp)
+        rows = [dict(common, f12="600519",f14="贵州茅台",f3=1.1,f62=1e8),
+                dict(common, f12="000858",f14="五粮液",f3=3.2,f62=2e8)]
+        cache.store("listings:market", 120, {"date":"2026-12-11","rows":rows})
+        board = {"code":"BK1", "name":"白酒Ⅱ", "date":"2026-12-11", "pct_change":1.0}
+        data = snap()
+        data["stock"].update(board_today=board, evidence_day="2026-12-11")
+        out = llmtools.execute_tool("get_peer_comparison", {}, data)
+        cache.invalidate()
         assert "行业第 2/2 名" in out and "五粮液 +3.2%" in out
 
     def test_kline_detail(self, monkeypatch):
@@ -98,13 +103,12 @@ class TestExecuteTool:
         assert "近60日统计" in out and "区间涨幅" in out
 
     def test_lhb_info_filters_by_symbol(self, monkeypatch):
-        import akshare as ak
 
         from stock_monitor import cache, trading_days
         cache._cache.clear()
         monkeypatch.setattr(trading_days, "trade_dates", lambda: ("2026-09-08", "2026-09-09", "2026-09-10", "2026-09-11"))
         monkeypatch.setattr("stock_monitor.db.today", lambda: "2026-09-11")
-        monkeypatch.setattr(ak, "stock_lhb_detail_em", lambda start_date, end_date: pd.DataFrame([
+        monkeypatch.setattr(llmtools, "_report", lambda *args: pd.DataFrame([
             {"代码": "600519", "上榜日": "2026-09-09", "解读": "2家机构买入", "龙虎榜净买额": 1.5e8},
             {"代码": "000001", "上榜日": "2026-09-10", "解读": "知名游资席位", "龙虎榜净买额": -3e7},
         ]))
@@ -113,13 +117,12 @@ class TestExecuteTool:
         assert "知名游资" not in out  # 其他股票的记录被过滤
 
     def test_lhb_info_no_record(self, monkeypatch):
-        import akshare as ak
 
         from stock_monitor import cache, trading_days
         cache._cache.clear()
         monkeypatch.setattr(trading_days, "trade_dates", lambda: ("2026-09-10", "2026-09-11"))
         monkeypatch.setattr("stock_monitor.db.today", lambda: "2026-09-11")
-        monkeypatch.setattr(ak, "stock_lhb_detail_em", lambda start_date, end_date: pd.DataFrame([
+        monkeypatch.setattr(llmtools, "_report", lambda *args: pd.DataFrame([
             {"代码": "000001", "上榜日": "2026-09-10", "解读": "x", "龙虎榜净买额": 0.0},
         ]))
         assert "近10日未上榜" in llmtools.execute_tool("get_lhb_info", {}, snap())

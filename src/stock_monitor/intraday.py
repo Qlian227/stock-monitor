@@ -1,21 +1,22 @@
 """做T 盘中模块：当日计划（低吸/高抛/止损价位）→ 盘中规则盯价 → 事件触发（可选 LLM 确认）→ T+1 复盘。
 
 术语铁律：A 股个股 T+1，做T = 用已有底仓当日进出（低位买新、高位卖等量旧仓，或反向
-先卖后接）。本模块只产生建议与提醒，不接券商、不下真单；做T 是建议层，不进模拟盘成交。
+先卖后接）。本模块只产生建议与提醒，不接券商、不下真单。
 
 数据源探测结论（2026-09-12 实测）：
 - 腾讯 minute/query 分时接口可用：逐分钟「时间 价格 累计量(手) 累计额(元)」+ 数据日期，
   累计额/累计量即精确分时 VWAP；fqkline 的 minute/m5 param 返回 bad params，不可用。
-- em.stock_spot 盘中带 f47/f48 累计量额（盘后保留上一交易日值）。minute/query 不可用或
-  非当日时，降级用 amount/(volume*100) 当粗略均价。
+- 腾讯不可用时使用有日期的东财分时，禁止把前一交易日的收盘快照当成当日成交。
 """
 import json
 import logging
+import math
+from datetime import datetime
 
 import httpx
 
-from . import analyzer
-from .datasource import em
+from . import analyzer, monitor
+from .datasource import em, history
 from .datasource import stock as ds
 from .db import dumps, get_db, loads, now, today
 from .indicators import indicators_snapshot
@@ -71,7 +72,7 @@ def minute_summary(symbol: str, trade_date: str | None = None) -> dict | None:
     """
     tc = tc_symbol(symbol)
     try:
-        r = httpx.get(MINUTE_URL, params={"code": tc}, headers=HEADERS, timeout=15)
+        r = httpx.get(MINUTE_URL, params={"code": tc}, headers=HEADERS, timeout=4)
         r.raise_for_status()
         node = r.json()["data"][tc]["data"]
         rows, date = node["data"], node["date"]
@@ -98,23 +99,36 @@ def minute_summary(symbol: str, trade_date: str | None = None) -> dict | None:
 
 
 def day_context(symbol: str, trade_date: str | None = None) -> dict | None:
-    """当日分时上下文：优先腾讯分钟线精确 VWAP，降级 em 快照 amount/volume 粗略均价。"""
-    m = minute_summary(symbol, trade_date)
-    if m:
-        return m
+    """腾讯分时不可用时使用东财逐分钟成交。只采纳目标交易日的数据。"""
+    summary = minute_summary(symbol, trade_date)
+    if summary:
+        return summary
     try:
-        spot = em.stock_spot(symbol)
-    except Exception as e:
-        log.warning("分时降级快照也失败 %s: %s", symbol, e)
+        secid = em.secid_of(symbol)
+        data = em._get("/api/qt/stock/trends2/get", {
+            "secid": secid, "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58", "ndays": 1, "iscr": 0,
+        }, tries=1, timeout=4)["data"]
+        if f"{data['market']}.{data['code']}" != secid:
+            return None
+        bars = [line.split(",") for line in data["trends"]]
+        day = bars[-1][0][:10].replace("-", "")
+        if trade_date and day != trade_date.replace("-", ""):
+            return None
+        if any(r[0][:10].replace("-", "") != day for r in bars):
+            return None
+        # 东财分钟量额是增量，腾讯为累计值。均价用东财自己的均价字段，避免整手舍入误差。
+        volume = sum(float(r[5]) for r in bars)
+        vwap = float(bars[-1][7])
+        if volume <= 0 or vwap <= 0:
+            return None
+        return {"date": day, "vwap": round(vwap, 2), "last": float(bars[-1][2]),
+                "high": max(float(r[3]) for r in bars), "low": min(float(r[4]) for r in bars),
+                "cum_volume": volume, "cum_amount": sum(float(r[6]) for r in bars),
+                "source": "em_minute"}
+    except Exception as exc:
+        log.warning("东财分时失败 %s: %s", symbol, exc)
         return None
-    if not spot.get("volume"):
-        return None
-    return {
-        "vwap": round(spot["amount"] / (spot["volume"] * 100), 2),
-        "high": spot.get("high"), "low": spot.get("low"), "last": spot.get("price"),
-        "cum_volume": spot["volume"], "cum_amount": spot["amount"],
-        "source": "em_fallback",
-    }
 
 
 def _advice_text(p: dict) -> str:
@@ -172,6 +186,17 @@ def build_plan(symbol: str, cost: float, quantity: float, prev_close: float,
     return plan
 
 
+def _judgment(parsed, key):
+    flag, reason = parsed[key], parsed.get("reason")
+    if type(flag) is not bool or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("模型必须返回布尔结论和非空理由")
+    return flag, reason.strip()
+
+
+def _price(value):
+    return type(value) in (float, int) and math.isfinite(value) and value > 0
+
+
 def review_plan(plan: dict, hist=None) -> dict:
     """LLM 计划点评（每只持仓每天生成计划时至多 1 次）：判今日是否适合做T，可微调低吸/高抛价。
 
@@ -185,7 +210,9 @@ def review_plan(plan: dict, hist=None) -> dict:
             hist = ds.fetch_daily(plan["symbol"], bars=15)
         except Exception as e:
             log.warning("做T计划点评取K线失败 %s: %s", plan["symbol"], e)
-    kline_text = "缺失" if hist is None or hist.empty else "\n".join(
+    if hist is None or hist.empty:
+        return plan
+    kline_text = "\n".join(
         f"{r.date}: 收{r.close:g} 高{r.high:g} 低{r.low:g}" for r in hist.tail(10).itertuples())
     amp = f"{plan['prev_amplitude']:g}%" if plan.get("prev_amplitude") is not None else "缺失"
     user = (
@@ -200,14 +227,15 @@ def review_plan(plan: dict, hist=None) -> dict:
         with _jobs_slot():  # L2C-6：LLM 调用段入全局 llm 池
             reply = analyzer.chat_llm(REVIEW_SYSTEM, user, temperature=0.2)
         parsed = json.loads(reply.strip().removeprefix("```json").removesuffix("```").strip())
-        suitable = bool(parsed["suitable"])
-        reason = str(parsed.get("reason", "")).strip() or "（无点评）"
+        suitable, reason = _judgment(parsed, "suitable")
         low, high = parsed.get("low"), parsed.get("high")
-        if isinstance(low, (int, float)) and 0 < low < plan["anchor"] and low < plan["cost"] and low < plan["high"]:
+        if any(x is not None and not _price(x) for x in (low, high)):
+            raise ValueError("调价必须为有限正数")
+        if suitable and low is not None and 0 < round(low, 2) < min(plan["anchor"], plan["cost"], plan["high"]):
             plan["low"] = round(float(low), 2)
             atr_eff = min(plan["atr_pct"], ATR_CAP_PCT)
             plan["stop"] = round(plan["low"] * (1 - 0.5 * atr_eff / 100), 2)
-        if isinstance(high, (int, float)) and high > plan["cost"] and high > plan["anchor"] and high > plan["low"]:
+        if suitable and high is not None and round(high, 2) > max(plan["cost"], plan["anchor"], plan["low"]):
             plan["high"] = round(float(high), 2)
         plan["neutral"] = [plan["low"], plan["high"]]
         plan["llm_review"] = {"suitable": suitable, "comment": reason}
@@ -342,20 +370,22 @@ def confirm_event(event: dict, plan: dict, symbol: str) -> tuple[int | None, str
     if not analyzer.llm_config()["api_key"]:
         return None, rule_advice(event, plan)
     ctx = day_context(symbol, today())
+    if not ctx or not _price(ctx.get("vwap")) or not all(
+            _price(x) for x in (event["trigger_price"], event["actual_price"], plan["low"], plan["high"], plan["stop"])):
+        return None, rule_advice(event, plan)
     user = (
         f"股票 {symbol}，持仓成本 {plan['cost']:g}。做T计划：低吸 {plan['low']:g} / "
         f"高抛 {plan['high']:g} / 止损 {plan['stop']:g}。\n"
         f"事件：{EVENT_LABEL[event['event_type']]}，触发价 {event['trigger_price']:g}，"
         f"现价 {event['actual_price']:g}。\n"
-        f"当日分时摘要：{json.dumps(ctx, ensure_ascii=False) if ctx else '缺失（降级判断）'}\n"
+        f"当日分时摘要：{json.dumps(ctx, ensure_ascii=False)}\n"
         "请结合真假拉升/破位与量能判断此刻执行该做T动作是否合适。"
     )
     try:
         with _jobs_slot():  # L2C-6：LLM 调用段入全局 llm 池
             reply = analyzer.chat_llm(CONFIRM_SYSTEM, user, temperature=0.2)
         parsed = json.loads(reply.strip().removeprefix("```json").removesuffix("```").strip())
-        confirmed = bool(parsed["confirmed"])
-        reason = str(parsed.get("reason", "")).strip() or "（无理由）"
+        confirmed, reason = _judgment(parsed, "confirmed")
         return (1 if confirmed else 0), f"LLM{'确认' if confirmed else '证伪'}：{reason}"
     except Exception as e:
         log.warning("做T事件 LLM 确认失败，降级规则提醒: %s", e)
@@ -374,7 +404,7 @@ def record_event(plan_row: dict, event: dict, advice_text: str, llm_confirmed: i
         return cur.lastrowid
 
 
-def watch_cycle(spot_map: dict | None = None) -> list[dict]:
+def watch_cycle(spot_map: dict | None = None, *, now_cn: datetime | None = None) -> list[dict]:
     """盘中一轮盯价：全部 active plan 拉 batch_spot 逐个 watch_price，触发即落库并 LLM 确认。
 
     spot_map 供测试/手动注入假快照（{symbol: {price, ...}}）；不传则真实拉 batch_spot。
@@ -387,7 +417,7 @@ def watch_cycle(spot_map: dict | None = None) -> list[dict]:
     out = []
     for p in plans:
         q = spot_map.get(p["symbol"])
-        if not q or not q.get("price"):
+        if not q or not monitor.is_fresh(q, now_cn or datetime.now(monitor.CN)):
             continue
         event = watch_price(p["symbol"], p["plan"], q["price"], fired_event_types(p["id"]))
         if event is None:
@@ -428,8 +458,10 @@ def event_rows(limit: int = 50) -> list[dict]:
     """做T事件联计划（复盘页列表）。"""
     with get_db() as db:
         rows = db.execute(
-            """SELECT e.*, p.trade_date FROM intraday_events e
-               JOIN intraday_plans p ON p.id = e.plan_id
+            """SELECT e.id, e.plan_id, e.symbol, e.event_type, e.trigger_price, e.actual_price,
+                      e.llm_confirmed, e.advice_text, e.created_at, p.trade_date, o.day, o.direction_pct
+               FROM intraday_events e JOIN intraday_plans p ON p.id = e.plan_id
+               LEFT JOIN intraday_outcomes o ON o.event_id = e.id
                ORDER BY e.id DESC LIMIT ?""",
             (limit,),
         ).fetchall()
@@ -437,54 +469,55 @@ def event_rows(limit: int = 50) -> list[dict]:
 
 
 def evaluate_events_t1() -> int:
-    """T+1 复盘：用事件日 K 线高/低价算「按 trigger 执行可实现的价差收益 pct」写 t1_result。
-
-    dip_buy → (当日高 - trigger)/trigger；rally_sell / stop_exit → (trigger - 当日低)/trigger
-    （stop_exit 同 rally 口径：止损卖出后价格继续走低的部分即止损避免的亏损）。
-    """
+    """事件实际报价至下一交易日收盘，吸纳按正向，卖出与止损按反向。"""
     with get_db() as db:
         rows = db.execute(
-            """SELECT id, symbol, event_type, trigger_price, substr(created_at, 1, 10) AS event_date
-               FROM intraday_events WHERE t1_result IS NULL AND trigger_price IS NOT NULL"""
+            """SELECT e.id, e.symbol, e.event_type, e.actual_price, substr(e.created_at,1,10) AS day
+               FROM intraday_events e LEFT JOIN intraday_outcomes o ON e.id=o.event_id
+               WHERE o.event_id IS NULL AND e.actual_price>0"""
         ).fetchall()
-    hist_cache: dict[str, object] = {}
-    count = 0
-    for r in rows:
-        if r["event_date"] >= today():
-            continue  # 事件当日未收盘，等 T+1
-        sym = r["symbol"]
-        if sym not in hist_cache:
-            try:
-                hist_cache[sym] = ds.fetch_daily(sym, bars=60)
-            except Exception as e:
-                log.warning("做T复盘取K线失败 %s: %s", sym, e)
-                hist_cache[sym] = None
-        hist = hist_cache[sym]
-        if hist is None:
+    if not rows:
+        return 0
+    calendar = history.closed_days()
+    following = dict(zip(calendar, calendar[1:]))
+    if not any(r["day"] in following for r in rows):
+        return 0
+    try:
+        panel = history.panel()
+    except (history.HistoryUnavailable, OSError):
+        return 0
+    stocks = {s: i for i, s in enumerate(panel.symbols)}
+    positions = {d: j for j, d in enumerate(panel.dates)}
+    outcomes = []
+    for row in rows:
+        actual = row["actual_price"]
+        next_day = following.get(row["day"])
+        j = positions.get(row["day"])
+        i = stocks.get(row["symbol"])
+        sign = {"dip_buy": 1, "rally_sell": -1, "stop_exit": -1}.get(row["event_type"])
+        if i is None or j is None or positions.get(next_day) != j + 1 or not sign or not _price(actual):
             continue
-        day = hist[hist["date"] == r["event_date"]]
-        if day.empty:
-            continue  # K线尚未包含事件日（数据延迟），下轮再评
-        trig = float(r["trigger_price"])
-        if r["event_type"] == "dip_buy":
-            result = (float(day.iloc[0]["high"]) - trig) / trig * 100
-        else:
-            result = (trig - float(day.iloc[0]["low"])) / trig * 100
-        with get_db() as db:
-            db.execute("UPDATE intraday_events SET t1_result = ? WHERE id = ?",
-                       (round(result, 2), r["id"]))
-        count += 1
-    return count
+        start, reference, close = panel.close[i,j], panel.previous[i,j+1], panel.close[i,j+1]
+        if not all(_price(float(v)) for v in (start, reference, close, panel.volume[i,j], panel.volume[i,j+1])):
+            continue
+        value = sign * (float(start) / actual * float(close) / float(reference) - 1) * 100
+        if math.isfinite(value):
+            outcomes.append((row["id"], next_day, round(value, 6)))
+    with get_db() as db:
+        return db.executemany(
+            "INSERT INTO intraday_outcomes(event_id, day, direction_pct) VALUES (?,?,?) ON CONFLICT(event_id) DO NOTHING",
+            outcomes,
+        ).rowcount
 
 
 def t1_stats() -> dict:
-    """做T建议统计：价差 > 0.5% 记有效，命中率进复盘页。"""
+    """事件方向统计，至下一交易日收盘同向变动超过 0.5% 计有效。"""
     with get_db() as db:
         n_total = db.execute("SELECT COUNT(*) AS n FROM intraday_events").fetchone()["n"]
         rows = db.execute(
-            "SELECT t1_result FROM intraday_events WHERE t1_result IS NOT NULL"
+            "SELECT direction_pct FROM intraday_outcomes o JOIN intraday_events e ON e.id=o.event_id"
         ).fetchall()
-    hit = sum(1 for r in rows if (r["t1_result"] or 0) > 0.5)
+    hit = sum(1 for r in rows if (r["direction_pct"] or 0) > 0.5)
     return {
         "n_events": n_total,
         "n_evaluated": len(rows),

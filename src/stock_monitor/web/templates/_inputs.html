@@ -1,0 +1,11 @@
+{% if inputs.total %}
+<details class="card">
+  <summary><b>输入质量</b>　最近 {{ inputs.total }} 次分析 · 有模型与模板记录 {{ inputs.counts.model }} 次</summary>
+  <p>保留快照 {{ inputs.counts.readable }} 次　技术指标 {{ inputs.counts.indicators }} 次　行业行情 {{ inputs.counts.board_today }} 次　个股资金 {{ inputs.counts.fund_flow }} 次　个股新闻 {{ inputs.counts.news }} 次</p>
+  <p class="muted">按每次分析检查资料是否存在，包含同日重跑，不含测试记录。{% if source=='backfill' %}历史回填主动隔离新闻、资金与实时工具。{% endif %}旧工具调用中有 {{ inputs.counts.unknown }} 次缺少状态，单独列出。</p>
+  {% if inputs.tools %}<div class="table-wrap"><table class="dense">
+    <thead><tr><th>工具</th><th>已记录状态</th><th>未获取有效结果</th></tr></thead>
+    <tbody>{% for key,n in inputs.tools.items() %}<tr><td>{{ key }}</td><td>{{ n }}</td><td>{{ inputs.errors[key] }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% endif %}
+</details>
+{% endif %}

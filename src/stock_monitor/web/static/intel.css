@@ -1,0 +1,30 @@
+.intel{max-width:1180px;margin:auto;overflow-wrap:anywhere}
+.intel h1{font-size:24px;line-height:1.4;margin:0 0 5px}
+.intel h2{margin:0 0 8px}
+.intel small{font-weight:400;font-size:13px;color:var(--muted)}
+.intel p{margin:8px 0}
+.intel form,.it-line,.it-links,.it-grid,.it-stats{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.it-line{justify-content:space-between}
+.intel header{margin:8px 0 16px}
+.it-links{gap:10px 20px;margin-bottom:16px}
+.it-links a{text-decoration:none;padding:3px 0}
+.it-links a.it-active{font-weight:700;border-bottom:2px solid var(--blue)}
+.it-grid,.intel .it-form,.it-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:16px}
+.it-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0 8px}
+.it-stats div{background:#f4f7fc;border-radius:7px;padding:12px}
+.it-stats b{display:block;font-size:22px}
+.intel article,.it-fact{padding:12px 0;border-top:1px solid var(--line)}
+.intel article form,.intel details,.it-form{margin:12px 0 0}
+.intel summary{color:var(--blue)}
+.intel meter{width:100%;display:block;accent-color:var(--blue)}
+.it-warn,.it-tag{font-size:13px;border-radius:4px;display:inline-block;padding:2px 7px;margin-right:6px}
+.it-warn{background:#fff4e5;color:#8e4700}
+.it-tag{background:#edf3ff;color:#1847af}
+.intel input:not([type=checkbox]),.intel select{font-size:14px;max-width:100%;background:white;padding:7px;border-radius:6px;border:1px solid var(--line)}
+.intel .it-form input:not([type=checkbox]),.it-form select{width:100%;display:block;margin-top:4px}
+.intel .it-form{align-items:end;gap:12px}
+.it-form label{font-size:13px}
+.it-wide{grid-column:1/-1}
+@media(max-width:780px){.it-grid{grid-template-columns:minmax(0,1fr);gap:0}.intel .card{padding:14px}.intel .it-form{grid-template-columns:minmax(0,1fr)}.it-stats div{padding:8px}.it-stats small{font-size:11px}.intel h1{font-size:21px}}
+.it-reading{padding:10px 14px;background:#f0f5ff;border-left:3px solid var(--blue);margin-top:10px}
+#intel-update{position:sticky;top:8px;z-index:4;padding:9px 15px;border:0;border-radius:7px;background:#214bbe;color:white;margin-bottom:12px}

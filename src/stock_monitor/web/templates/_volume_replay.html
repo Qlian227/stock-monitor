@@ -1,0 +1,16 @@
+<section class="card">
+<div class="rd-line"><h2>历史验证 · T + {{ h }} 日</h2><span class="muted">{{ report.first }} 至 {{ report.last }}</span></div>
+<p>{{ report.message }}按触发日收盘至第 {{ h }} 个交易日收盘统计，超额相对同日起点可比池等权平均，最不利幅度取期间最低点相对起点的变化后求均值。</p>
+<p>同一股票可在不同日期重复触发，多类标签可重叠。未扣成本，不模拟可成交性。小样本与未到期结果不可据以预测。</p>
+<div class="table-wrap"><table class="m-cardize"><thead><tr><th>量能类型</th><th>已评估 / 触发</th><th>上涨占比</th><th>平均 / 中位</th><th>超额</th><th>最不利幅度</th><th>按环境看 T + 5 日</th></tr></thead>
+<tbody>{% for r in rows %}{% set m=r.metrics[h] %}<tr>
+<td><a href="{{ link(rule=r.label,day=selected) }}">{{ r.label }}</a><small>{{ m.days }} 个已评估交易日</small></td>
+<td data-label="已评估 / 触发">{{ m.n }} / {{ r.n }}<small>待到期 {{ m.pending }} · 断档 {{ m.missing }}</small></td>
+<td data-label="上涨占比">{{ num(m.win,'%') }}</td>
+<td data-label="平均 / 中位">{{ num(m.avg,'%',true) }} / {{ num(m.median,'%',true) }}</td>
+<td data-label="超额">{{ num(m.excess,' 点',true) }}</td><td data-label="最不利幅度">{{ num(m.adverse,'%') }}</td>
+<td><details><summary>T + 5 日分组</summary>{% for group in r.regimes %}
+<small>{{ group.regime }} · {{ group.n }} 次 · 上涨 {{ num(group.win,'%') }}<br>均值 {{ num(group.avg,'%',true) }} · 超额 {{ num(group.excess,' 点',true) }}</small>
+{% endfor %}</details></td>
+</tr>{% else %}<tr><td colspan="7">没有匹配的量能类型。</td></tr>{% endfor %}</tbody></table></div>
+</section>

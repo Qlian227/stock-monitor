@@ -9,67 +9,23 @@ from stock_monitor.datasource import board
 from stock_monitor.db import dumps, get_db
 
 
-class TestIndustryBoards:
-    def test_pagination_and_parse(self, monkeypatch):
-        pages = {
-            1: {"total": 201, "diff": [{"f12": f"BK{i:03d}", "f14": f"板块{i}", "f3": 1.5} for i in range(100)]},
-            2: {"total": 201, "diff": [{"f12": f"BK1{i:02d}", "f14": f"板块二{i}", "f3": -0.5} for i in range(100)]},
-            3: {"total": 201, "diff": [{"f12": "BK999", "f14": "末尾板块", "f3": None}]},
-        }
-        calls = []
-
-        def fake_get_json(url, params, tries=2):
-            calls.append(params["pn"])
-            return {"data": pages[params["pn"]]}
-
-        monkeypatch.setattr(board, "_get_json", fake_get_json)
-        out = board.industry_boards()
-        assert calls == [1, 2, 3]
-        assert len(out) == 201
-        assert out["板块0"] == {"code": "BK000", "pct_today": 1.5}
-        assert out["末尾板块"]["pct_today"] is None
-
-    def test_diff_dict_shape(self, monkeypatch):
-        """东财 np=1 偶发返回 dict 形态的 diff，同样要能解析。"""
-
-        def fake_get_json(url, params, tries=2):
-            return {"data": {"total": 1, "diff": {"0": {"f12": "BK001", "f14": "白酒", "f3": 2.0}}}}
-
-        monkeypatch.setattr(board, "_get_json", fake_get_json)
-        assert board.industry_boards() == {"白酒": {"code": "BK001", "pct_today": 2.0}}
-
-    def test_failure_raises(self, monkeypatch):
-        def boom(url, params, tries=2):
-            raise ValueError("接口失败")
-
-        monkeypatch.setattr(board, "_get_json", boom)
-        with pytest.raises(ValueError):
-            board.industry_boards()
+def test_industry_views_share_quotes_and_exclude_concepts(monkeypatch):
+    monkeypatch.setattr(board.listings, "board_quotes", lambda: [
+        {"level": "2", "f12": "BK1036", "f14": "半导体", "f3": 1.5},
+        {"level": "concept", "f12": "BK0891", "f14": "芯片概念", "f3": 2.1},
+    ])
+    assert board.industry_boards() == {"半导体": {"code": "BK1036", "pct_today": 1.5}}
 
 
-class TestBoardConstituents:
-    def test_parse_sorted_by_cap(self, monkeypatch):
-        def fake_get_json(url, params, tries=2):
-            assert params["fs"] == "b:BK1036" and params["fid"] == "f20"
-            return {"data": {"total": 300, "diff": [
-                {"f12": "688981", "f14": "中芯国际"},
-                {"f12": "002049", "f14": "紫光国微"},
-                {"f12": "300661", "f14": "圣邦股份"},
-            ]}}
-
-        monkeypatch.setattr(board, "_get_json", fake_get_json)
-        out = board.board_constituents("BK1036", n=3)
-        assert out == [{"code": "688981", "name": "中芯国际"},
-                       {"code": "002049", "name": "紫光国微"},
-                       {"code": "300661", "name": "圣邦股份"}]
-
-    def test_failure_raises(self, monkeypatch):
-        def boom(url, params, tries=2):
-            raise ValueError("接口失败")
-
-        monkeypatch.setattr(board, "_get_json", boom)
-        with pytest.raises(ValueError):
-            board.board_constituents("BK1036")
+def test_failure_propagates_to_caller(monkeypatch):
+    def fail(*args):
+        raise ValueError("数据缺失")
+    monkeypatch.setattr(board.listings, "board_quotes", fail)
+    monkeypatch.setattr(board.listings, "constituents", fail)
+    with pytest.raises(ValueError):
+        board.industry_boards()
+    with pytest.raises(ValueError):
+        board.board_constituents("BK1036")
 
 
 class TestCompositeTrend:

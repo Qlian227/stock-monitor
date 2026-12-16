@@ -1,0 +1,37 @@
+<div class="card">
+<div class="rd-line">
+<div class="rd-chips"><a href="{{ url(mode='close') }}" {{ 'aria-current=page' if mode=='close' }}>收盘成分</a><a href="{{ url(mode='live') }}" {{ 'aria-current=page' if mode=='live' }}>盘中累计</a></div>
+<form class="rd-flex"><input type="hidden" name="mode" value="{{ mode }}"><input type="search" aria-label="搜索行业" name="q" value="{{ q }}" placeholder="搜索行业">
+<select name="sort" aria-label="行业排序">{% for k,v in [('volume','扩散优先'),('share','份额变化'),('breadth','上涨面最大'),('weak','上涨面最小'),('hot','活跃占比')] %}<option value="{{ k }}" {{ 'selected' if k==sort }}>{{ v }}</option>{% endfor %}</select><button class="btn">筛选</button></form></div>
+{% if mode == 'live' %}<p><b class="rd-status {{ feed.state }}">{{ feed.message }}</b> · {{ feed.asof or '暂无采样' }}。盘中的活跃指累计成交额已达此前 20 日全天中位额 2 倍。仅比较份额，不推算全日成交额。{% if feed.industry_day != feed.day %}行业标签来自 {{ feed.industry_day or '未知日期' }}，仅展示与上一收盘逐股核对后的固定样本，暂停行业确认。{% endif %}</p>
+{% if common_n %}<div class="rd-note">两次行业相同的 {{ common_n }} 只 · 上次收盘上涨 {{ prior_up }} 只（{{ num(100*prior_up/common_n,'%',false,1) }}），本次上涨 {{ current_up }} 只（{{ num(100*current_up/common_n,'%',false,1) }}）。各自相对各自昨收。</div>{% endif %}
+{% else %}<p>活跃指首日放量。固定当日可比池和行业成分，比较当日成交额份额与此前 5 日平均份额，去掉当日成交额最大成分再算一次。{% if m.source %}目录来源 {{ m.source.source }} · 采集 {{ m.source.sampled_at or '时间未知' }} · {{ '归档 ' ~ archive_time if archive_time else '使用同日收盘快照' }}。{% endif %}</p>{% endif %}
+<small class="rd-scroll-hint">左右滑动表格可查看全部指标，点开行业可查看明细 →</small>
+<div class="table-wrap"><table>
+<thead><tr><th>行业 / 状态</th><th>上涨面</th><th>较全池</th><th>涨跌中位</th><th>活跃占比</th><th>成交份额</th><th>份额倍数</th><th>去头部后</th><th>头部占比</th></tr></thead>
+<tbody>{% for s in rows %}<tr>
+<td><b>{{ s.industry }}</b> <em class="{{ 'rd-risk' if s.risk }}">{{ s.state }}</em><small>{% if mode=='close' %}{{ s.change }} · 已观察 {{ s.streak }} 日{% else %}{% if s.common %}同池 {{ s.common }} 只 · 上涨 {{ s.previous_up }} → {{ s.current_up }}{% else %}当前 {{ s.n }} 只{% endif %}{% endif %}</small>{% if mode=='live' and s.timed %}<small>{{ s.timing }} · {{ s.timed }} 只 / {{ s.batches }} 批</small>{% endif %}</td>
+<td>{{ s.up }}/{{ s.n }} · {{ num(s.breadth,'%',false,1) }}{{ meter(s.breadth) }}</td>
+<td>{{ num(s.versus,' 点',true,1) }}</td><td>{{ num(s.median,'%',true) }}</td>
+<td>{{ s.hot }} 只 · {{ num(s.hot_pct,'%',false,1) }}</td><td>{{ num(s.share,'%') }}</td><td><b>{{ num(s.ratio,'×') }}</b></td><td>{{ num(s.ex_top,'×') }}</td><td><a href="/stock/{{ s.top }}">{{ s.top }}</a> · {{ num(s.concentration,'%',false,1) }}</td>
+</tr>
+<tr><td colspan="9" class="rd-detail">
+<details><summary>{{ s.industry }} · 查看成分强弱与份额变化</summary>
+<p>此前 5 日及当日份额　{% for share in s.daily_shares %}{{ num(share,'%') }}{{ ' → ' if not loop.last }}{% endfor %}</p>
+{% if mode=='close' %}
+<p>创 20 日新高 / 新低 {{ s.highs }} / {{ s.lows }} 只，首日缩量 {{ s.cold }} 只。站上 {% for n,v in s.trend.items() %}{{ n }} 日均线 {{ num(v,'%',false,1) }}　{% endfor %}昨日放量收强 {{ s.strong_n }} 只，今日等权涨跌 {{ num(s.strong,'%',true) }}。</p>
+<p>同状态自 {{ s.since }} 可追溯。{% for d,status,width,ratio in s.trail %}{{ d }} {{ status }} · 上涨 {{ num(width,'%',false,1) }} · 份额 {{ num(ratio,'×') }}　{% else %}缺连续历史成分，尚不能判定延续或退潮。{% endfor %}</p>
+<a href="/radar/close?industry={{ s.industry|urlencode }}&amp;all_rows=true&amp;sort=change">查看同业强弱排名 →</a>
+{% else %}
+{% if s.timed %}<p>首批观测 {{ s.first_seen[11:] }}　{% for r in s.first_batch %}{{ stock(r) }}　{% endfor %}</p>
+{% if s.last_batch %}<p>最近跟随 {{ s.last_seen[11:] }}　{% for r in s.last_batch %}{{ stock(r) }}　{% endfor %}首尾相隔 {{ s.elapsed }} 秒。</p>{% else %}<p>未观察到后续批次，不能判断带动关系。</p>{% endif %}
+{% else %}<p>{{ s.timing }}，无可靠的先后次序。</p>{% endif %}
+按当前涨跌显示前后各两只　{% for r in s.leaders %}{{ stock(r) }} {{ num(r.pct,'%',true) }}　{% endfor %}{% endif %}
+</details></td></tr>
+{% else %}<tr><td colspan="9">没有可比较的当日行业成分，请检查采样和日期，或清空筛选条件。</td></tr>{% endfor %}</tbody></table></div>
+{{ pager() }}
+<details><summary>如何判断行业扩散</summary>
+<p>盘中扩散还要求至少 3 只仍处于有效累计倍额轮次，首次观测分布在至少两个采样分钟。按同日、同源、同交易时段、当时行业一致的首采记录核对。首批并列展示，报价秒差不用于排名，先后观测不能证明带动关系。旧成分、过期、失效和回看记录不参与确认。</p>
+<p>少于 10 只仅展示明细。份额倍数 ≥ 1.2 且去头部后低于 1 计为头部集中。上涨面低于 35% 且中位下跌计为普遍走弱。其余行业至少 3 只活跃、上涨面强于全池、中位上涨、两种份额倍数均不低于 1 才计扩散。仅满足活跃数则计活跃分化。</p>
+<p>沿连续存档最多回看 5 日。前日扩散、今日不再扩散计退潮。前日未扩散、今日与此前窗口内均曾扩散计重新活跃。每个日期以当时可核验成分计算，当日口径可能变化。概念无历史成员时仅在市场研究展示当前成员。</p></details>
+</div>

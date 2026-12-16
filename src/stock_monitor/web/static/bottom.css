@@ -1,0 +1,21 @@
+
+  main { max-width: 1220px; }
+  /* 行展开（DECISION-7 列瘦身）：点行或 ▾ 展开次要列 */
+  .row-toggle { border: 1px solid var(--line); background: #fff; border-radius: 4px; cursor: pointer; font-size: 10px; padding: 1px 6px; color: var(--muted); margin-right: 6px; }
+  .row-toggle:hover { color: #2b5aed; border-color: #b9c8f0; }
+  tr.b-extra > td { background: #fafbfc; }
+  .b-extra-grid { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 12.5px; padding: 4px 6px; }
+  .b-extra-grid span::before { content: attr(data-label) "："; color: var(--muted); font-size: 12px; }
+  /* 状态分组折叠（真懒加载：默认页不渲染 600+ 行，展开才拉 /bottom/group） */
+  details.b-group { border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; padding: 8px 12px; }
+  details.b-group > summary { cursor: pointer; font-size: 14px; }
+  details.b-group > summary .muted { font-weight: 400; font-size: 12px; }
+.bottom-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bottom-summary h2{margin:0}
+.bottom-summary summary{cursor:pointer;font-size:13px;color:var(--blue)}
+.bottom-summary details[open]{width:100%}
+.bottom-summary details p{font-size:13px;line-height:1.8;margin-bottom:2px}
+.bottom-tools{display:flex;gap:10px 16px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.bottom-tools form{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#sector-modal .card{width:min(460px,calc(100% - 24px));max-height:82vh;overflow:auto;margin:0}
+#bottom-main a{white-space:normal}

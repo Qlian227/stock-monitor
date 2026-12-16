@@ -3,17 +3,34 @@
 {% block body %}
 <div class="card">
   <h2>决策记录</h2>
+  <p class="muted">草稿、失败与独立修复资料保存在<a href="/ai/quality">分析质量记录 →</a></p>
+  <form action="/analyses" method="get" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0">
+    <input type="search" name="q" value="{{ filters.q }}" maxlength="32" placeholder="名称或代码" aria-label="筛选股票" style="border:1px solid var(--line);border-radius:6px;padding:7px 10px">
+    <select name="source" aria-label="记录来源">
+      {% for key, text in [('','所有来源'), ('live','实时分析'), ('backfill','历史回填')] %}
+      <option value="{{ key }}" {% if filters.source == key %}selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+    <select name="version" aria-label="策略版本"><option value="">全部策略</option>
+      {% for v in versions %}<option {% if filters.version == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select>
+    <select name="decision" aria-label="判断方向"><option value="">全部判断</option>
+      {% for k,v in badge.items() %}<option value="{{ k }}" {% if filters.decision == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select>
+    <button class="btn btn-primary">查找</button><a class="btn" href="/analyses">清空</a>
+  </form>
+  <p class="muted">涨跌幅从决策日收盘起算，休市日以上一交易日为准。决策价保留当时记录，超额对比同期沪深 300。</p>
   <div class="table-wrap">
   <table>
     <tr><th>时间</th><th>代码</th><th>名称</th><th>决策</th><th>置信度</th><th>决策价</th><th>T+1</th><th>T+5</th><th>T+20</th><th>沪深300 T+5</th><th>超额 T+5</th><th>策略</th><th></th></tr>
     {% for r in rows %}
     <tr>
       <td class="muted">{{ r.created_at[:16] }}</td>
-      <td>{{ r.symbol }}</td>
-      <td>{{ r.name }}{% if r.strategy_version == 'mock' %} <span class="badge st-recovered" style="font-size:11px">测试</span>{% endif %}</td>
+      <td><a href="/stock/{{ r.symbol }}">{{ r.symbol }}</a></td>
+      <td>{{ r.name }}{% if r.source=="backfill" %} <small class="muted">回填</small>{% endif %}{% if r.strategy_version == 'mock' %} <span class="badge st-recovered" style="font-size:11px">测试</span>{% endif %}</td>
       <td><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span></td>
-      <td>{{ '%.0f'|format((r.confidence or 0) * 100) }}%</td>
-      <td>{{ r.base_close if r.base_close else '-' }}</td>
+      <td>{% if r.confidence is number %}{{ '%.0f'|format(r.confidence * 100) }}%{% else %}—{% endif %}</td>
+      <td>{{ r.price_at_decision if r.price_at_decision else '-' }}</td>
       <td class="{{ 'up' if r.t1_pct and r.t1_pct > 0 else 'down' if r.t1_pct and r.t1_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t1_pct) ~ '%' if r.t1_pct is not none else '-' }}</td>
       <td class="{{ 'up' if r.t5_pct and r.t5_pct > 0 else 'down' if r.t5_pct and r.t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t5_pct) ~ '%' if r.t5_pct is not none else '-' }}</td>
       <td class="{{ 'up' if r.t20_pct and r.t20_pct > 0 else 'down' if r.t20_pct and r.t20_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t20_pct) ~ '%' if r.t20_pct is not none else '-' }}</td>
@@ -23,9 +40,14 @@
       <td><a href="/analysis/{{ r.id }}">详情</a></td>
     </tr>
     {% else %}
-    <tr><td colspan="13" class="muted">暂无决策记录，去看板点「分析」</td></tr>
+    <tr><td colspan="13" class="muted">暂无匹配记录。可清空筛选，或到个股研究中发起分析。</td></tr>
     {% endfor %}
   </table>
+  </div>
+  <div style="display:flex;align-items:center;gap:12px;margin-top:14px">
+    {% if page > 1 %}<a class="btn" href="?{{ query }}&page={{ page-1 }}">上一页</a>{% endif %}
+    <span class="muted">第 {{ page }} 页</span>
+    {% if more %}<a class="btn" href="?{{ query }}&page={{ page+1 }}">下一页</a>{% endif %}
   </div>
 </div>
 {% endblock %}

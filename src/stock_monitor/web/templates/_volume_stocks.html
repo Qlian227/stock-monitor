@@ -1,0 +1,38 @@
+<section class="card">
+<div class="rd-line"><h2>{{ '首次越线档案' if mode=='live' and archive else modes[mode] }} · {{ total }} {{ '条' if mode=='live' and archive else '只' }}</h2>
+<span class="muted">量、额分别对照前 20 日中位数 · 同类标签保留最高档和当前筛选项</span></div>
+{% if rows %}
+<div class="table-wrap">
+<table class="m-cardize"><thead><tr><th>证券 / 行业</th>
+{% if mode=='tracking' %}<th>跟踪起点</th><th>至今涨跌</th><th>5 / 10 / 20 日涨跌</th><th>当前量倍数</th><th>演变与当日标签</th>
+{% else %}<th>价格 / 涨跌</th><th>成交量 / 倍数</th><th>较昨日</th><th>成交额 / 倍数</th><th>{{ '越线时间 / 标签' if mode=='live' else '量能标签' }}</th>{% endif %}
+</tr></thead><tbody>
+{% for r in rows %}
+<tr><td>{{ stock(r) }}<small>{{ r.sector or '行业未知' }}</small>
+{% if r.tier %}<small>{{ r.tier }}</small>{% endif %}</td>
+{% if mode=='tracking' %}
+<td class="v-labels" data-label="起点"><a href="{{ link(day=r.start,q=r.symbol) }}">{{ r.start }} · {{ num(r.initial_vr,'×') }}</a><small>{{ tags(compact(r.initial,rule)) }}</small>
+{% if r.later %}<details><summary>后续触发 {{ r.later|length }} 次</summary>{% for dt in r.later %}<a href="{{ link(q=r.symbol,day=dt) }}">{{ dt }}</a> {% endfor %}</details>{% endif %}</td>
+<td data-label="至今涨跌">{{ num(r.change,'%',true) }}<small>第 {{ r.age }} 日</small></td>
+<td data-label="5 / 10 / 20 日涨跌">{{ num(r.r5,'%',true) }} / {{ num(r.r10,'%',true) }} / {{ num(r.r20,'%',true) }}</td>
+<td data-label="当前量倍数">{{ num(r.vr,'×') }}<small>当日 {{ num(r.pct,'%',true) }}</small></td>
+<td class="v-labels" data-label="演变与标签"><b>{{ r.evolution }}</b><small>{{ tags(compact(r.labels,rule)) }}</small></td>
+{% else %}
+<td data-label="价格 / 涨跌">{{ num(r.close,' 元') }}<small>{{ num(r.pct,'%',true) }}</small></td>
+<td data-label="成交量 / 倍数">{{ lots(r.volume) }}<small><b>{{ num(r.vr,'×') }}</b></small></td>
+<td data-label="较昨日">{{ num(r.yday,'×') }}</td>
+<td data-label="成交额 / 倍数">{{ cash(r.amount) }}<small>{{ num(r.ar,'×') }}</small></td>
+<td class="v-labels" data-label="量能标签">
+{% if mode=='live' %}<small>首见 {{ r.first_seen[11:] if r.first_seen else '未知' }} · {{ r.source }} {{ r.asof[11:] }}</small>{% endif %}
+{{ tags([r.label] if r.label else compact(r.labels,rule)) }} {% if r.risk %}<em class="rd-risk">风险</em>{% endif %}
+{% if mode=='live' %}<small>{{ r.reason }} · <a href="{{ link(mode='live',day=selected,q=r.symbol,archive=true) }}">复核档案</a></small>{% endif %}
+</td>
+{% endif %}
+</tr>
+{% endfor %}
+</tbody></table>
+</div>
+{% elif diagnosis %}<p>未进入当前筛选列表，个股原始诊断已单独展示。<a href="{{ link(day=selected,q=symbol,pool='low' if diagnosis.row and diagnosis.row.tier=='低流动性' else 'main') }}">清除其它筛选</a></p>
+{% elif mode=='live' and archive %}<p>当日暂无匹配的首次越线记录。未采集时段不追填。<a href="{{ link(mode='daily',q=q,day=selected if selected in daily_dates else '') }}">查看收盘量能</a></p>
+{% else %}<p>没有匹配当前条件的记录。{% if symbol %}<a href="{{ link(q=symbol,day=selected if selected in daily_dates else '') }}">看个股诊断 →</a>{% else %}可调整日期或输入六位代码核对。{% endif %}</p>{% endif %}
+</section>

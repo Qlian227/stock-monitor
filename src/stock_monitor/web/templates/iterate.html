@@ -3,34 +3,26 @@
 {% block body %}
 
 <div class="card">
-  <h2>迭代门槛（硬性，防单例总结与过拟合）</h2>
+  <h2>策略迭代进度</h2>
   <p class="muted" style="margin-top:0">
-    规则：同策略版本<b>决策跨度 ≥{{ min_days }} 个交易日</b>，或<b>已跟踪满 T+5 的决策 ≥{{ min_tracked }} 条</b>（买/观/避都算，不限 buy），
-    满足其一即可生成提案。不达标时只展示统计，不产出提案。提案<b>必须人工审核</b>：通过仅写入新策略文件，<b>系统不会自动切换默认版本</b>（切换入口在「设置」页）。
+    只统计<b>当前模型和同一模板</b>通过核验的实时判断。每股每天同策略仅取首条。
+    至少覆盖 <b>{{ min_days }} 个有效交易日</b>，且已有 <b>{{ min_tracked }} 条 T+5 结果</b>，才检查有无足够证据生成提案。
+    提案必须人工审核，系统不会自动切换默认版本。
   </p>
   <div class="table-wrap">
   <table>
-    <tr><th>策略版本</th><th>路径① 跨度（交易日）</th><th>路径② 已跟踪 T+5 决策</th><th>进度</th><th>门槛</th><th>操作</th></tr>
+    <tr><th>策略版本</th><th>有效天数（交易日）</th><th>已跟踪 T+5 决策</th><th>进度</th><th>门槛</th><th>操作</th></tr>
     {% for t in thresholds %}
     <tr>
       <td>{{ t.version }}{% if t.version == default_version %} <span class="badge st-stabilizing" style="font-size:11px">默认</span>{% endif %}</td>
       <td>{{ t.days_span }} / {{ min_days }}</td>
-      <td>{{ t.tracked }} / {{ min_tracked }} <span class="muted" style="font-size:11px">（其中 buy {{ t.tracked_buys }}）</span></td>
+      <td>{{ t.tracked }} / {{ min_tracked }} <span class="muted" style="font-size:11px">（其中买入 {{ t.tracked_buys }}）</span></td>
       <td style="min-width:220px;white-space:normal">
         {% if t.ok %}
           <span class="badge buy">达标</span>
         {% else %}
-          {% if t.faster == 'span' %}
-            {# 跨度路径更近：差值确定，前提每个交易日有决策（日循环在场） #}
-            <div style="background:#f0f4ff;border-radius:6px;overflow:hidden;margin-bottom:2px"><div style="background:#2b5aed;height:8px;width:{{ (100 * t.days_span / min_days) | round(0) | int }}%"></div></div>
-            走跨度路径更快：还差 {{ t.span_eta }} 个交易日
-          {% elif t.faster == 'tracked' %}
-            <div style="background:#f0f4ff;border-radius:6px;overflow:hidden;margin-bottom:2px"><div style="background:#2b5aed;height:8px;width:{{ (100 * t.tracked / min_tracked) | round(0) | int }}%"></div></div>
-            走跟踪路径更快：还差 {{ min_tracked - t.tracked }} 条，预计 {{ t.tracked_eta if t.tracked_eta is not none else '—' }} 个交易日
-          {% else %}
-            <div style="background:#f0f4ff;border-radius:6px;overflow:hidden;margin-bottom:2px"><div style="background:#d08700;height:8px;width:0%"></div></div>
-            近两周无决策产出，暂无法预估（保持日循环在场即自动积累）
-          {% endif %}
+          还差 {{ t.span_eta }} 个有效交易日 · {{ [min_tracked - t.tracked, 0]|max }} 条
+          <br><small class="muted">{{ '预计还需 %s 个交易日'|format(t.eta_days) if t.eta_days is not none else '样本不足，暂无法估算' }}</small>
         {% endif %}
       </td>
       <td>{% if t.ok %}<span class="badge buy">达标</span>{% else %}<span class="badge avoid">未达标</span>{% endif %}</td>
@@ -47,16 +39,12 @@
 </div>
 
 <div class="card">
-  <h2>回填加速（真 LLM 逐日回填历史决策，加速门槛与归因样本）</h2>
+  <h2>历史回填研究</h2>
   <p class="muted" style="margin-top:0">
-    对全部自选股用过去 {{ backfill.days }} 个交易日的历史行情逐日补跑分析（<b>只落决策与 T+5 跟踪，不进模拟盘</b>），
-    补出的记录带 <b>backfill</b> 标注，与实时记录分得清；已分析过的日期自动跳过。
-    <b>回填的是约一个月前的交易日</b>（决策窗口往前留 21 根 K 线余量，保证每条回填决策的 T+20 可验证），
-    <b>不是最近 N 天</b>（L4D-6）。
+    对自选股逐日调用当前模型，使用当时已知的行情，跳过已分析的股票和日期。
+    <b>预留最近 20 个交易日</b>用来核对后续表现。回填从更早的交易日开始，停牌和缺失数据会减少可用样本。
+    <a href="/review?source=backfill">单独查看回填表现</a>。回填样本不计入迭代门槛，模型可能已从训练数据中了解后续事件。
   </p>
-  {% if not backfill_enabled %}
-  <p class="alert">回填加速未启用：与 B4（试跑/版本隔离账户）绑定验收，B4 未验收前不得启用。</p>
-  {% endif %}
   <form method="post" action="/iterate/backfill"
         onsubmit="return bfConfirm()">
     <label>策略版本
@@ -72,7 +60,7 @@
         <option value="20">20 个交易日</option>
       </select>
     </label>
-    <button class="btn btn-primary" type="submit" style="margin-left:12px" {% if not backfill_enabled %}disabled{% endif %}>确认回填</button>
+    <button class="btn btn-primary" type="submit" style="margin-left:12px">确认回填</button>
     <span class="muted" style="margin-left:8px" id="bf-est"
           data-symbols="{{ backfill.n_symbols }}" data-lo="{{ backfill.cost_unit_min }}" data-hi="{{ backfill.cost_unit_max}}">
       预估 {{ backfill.calls }} 次调用，约 {{ backfill.cost_min }}~{{ backfill.cost_max }} 元（估算）
@@ -83,8 +71,13 @@
   </p>
 </div>
 
-<div class="card">
-  <h2>归因切片样本进度（提案的数字依据；每组样本 ≥10 条才参与判定）</h2>
+<div class="card" id="slice-progress" {% if index_state == "loading" %}data-pending{% endif %}>
+  <h2>归因切片样本进度 · 每组至少 10 条，覆盖 5 个交易日和 3 只股票</h2>
+  {% if index_state == "loading" %}
+  <p class="muted">正在读取沪深300历史数据，完成后自动显示统计…</p>
+  {% elif index_state == "failed" %}
+  <p class="muted">沪深300数据暂不可用，大盘分组暂缺，其余归因照常显示。<a href="/iterate">重试</a></p>
+  {% endif %}
   {% if slice_notes %}
   <div class="table-wrap">
   <table>
@@ -119,7 +112,7 @@
     <span class="muted" style="font-weight:400;font-size:12px">{{ p.created_at[:16] }}</span>
   </h2>
   <p class="muted" style="margin-top:0">
-    触发依据：已跟踪 T+5 决策 {{ p.trigger_stats.tracked | default(p.trigger_stats.n_tracked_buys) }} 条（跨度 {{ p.trigger_stats.days_span }} 交易日）
+    触发依据：已跟踪 T+5 决策 {{ p.trigger_stats.tracked }} 条（覆盖 {{ p.trigger_stats.days_span }} 个有效交易日）
   </p>
   <div class="table-wrap">
   <table>
@@ -141,11 +134,10 @@
     <button class="btn" name="approve" value="0">否决</button>
   </form>
   {% elif p.status == 'approved' and p.proposed_version != default_version %}
-  {# DECISION-17/D5：用 vN 试跑——自选股批量以 vN 模板分析，交易走隔离账户 vN，不碰 default 账户 #}
   <form method="post" action="/iterate/trial" style="display:flex; gap:8px; align-items:center"
-        onsubmit="return confirm('用 {{ p.proposed_version }} 试跑全部自选（每个版本同时只跑一轮）？\n\n分析与模拟交易走隔离账户 {{ p.proposed_version }}，不影响 default 账户；需要消耗 LLM 调用。')">
+        onsubmit="return confirm('用 {{ p.proposed_version }} 试跑全部自选（每个版本同时只跑一轮）？\n\n将按版本单独跟踪结果，保持当前默认策略。需要消耗 LLM 调用。')">
     <input type="hidden" name="version" value="{{ p.proposed_version }}">
-    <button class="btn btn-primary">用 {{ p.proposed_version }} 试跑（自选股 × 隔离账户）</button>
+    <button class="btn btn-primary">用 {{ p.proposed_version }} 试跑自选股</button>
     <span class="muted">积累 T+5 后在「复盘」页对比 v1 / {{ p.proposed_version }}；确认优劣后再到设置页人工切换默认版本</span>
   </form>
   {% endif %}
@@ -168,7 +160,7 @@
     const v = document.getElementById("bf-version").value;
     const d = document.getElementById("bf-days").value;
     const est = document.getElementById("bf-est").textContent;
-    return confirm("回填加速确认\n\n" + v + " × " + d + " 个交易日，" + est + "。\n只落决策与 T+5 跟踪，不进模拟盘。\n\n确认开始？");
+    return confirm("历史回填确认\n\n" + v + " × " + d + " 个交易日，" + est + "。\n结果标记为历史回填，跟踪 T+1、T+5 和 T+20。\n\n确认开始？");
   }
   document.addEventListener("change", function (e) {
     if (e.target && e.target.id === "bf-days") bfEst();

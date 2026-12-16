@@ -1,19 +1,22 @@
-"""Web 路由：看板 / 扫描 / 决策 / 模拟盘 / 复盘 / 设置。"""
+"""Web 路由：首页、自选、选股、决策、复盘。"""
 import logging
-import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import Literal
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from .. import analyzer, cache, intraday, jobs
+from .. import alerts, analyzer, cache, instruments, intraday, jobs, monitor, quotes as watch_quotes, trading_days
+from ..backfill import MAX_DAYS as BACKFILL_MAX_DAYS
 from ..config import get_settings
-from ..datasource import em, market
-from ..db import get_db, get_setting, loads, set_setting, today
-from ..paper import engine
-from ..review import evaluator, stats
+from ..datasource import em, market, stock
+from ..db import get_db, get_setting, loads, today
+from ..review import diagnostics, evaluator, inputs, stats, triggers
+from . import live
 
 log = logging.getLogger(__name__)
 
@@ -31,15 +34,9 @@ def money(value, signed: bool = False) -> str:
 
 templates.env.filters["money"] = money
 
-DECISION_BADGE = {"buy": "买入", "hold": "观望", "avoid": "回避"}
+DECISION_BADGE = {"buy": "买入", "hold": "观望", "avoid": "回避", "pending": "待核实"}
 # 持仓应对动作 → (徽章样式类, 文案)；约束源是 Decision.holder_action 的 pattern
 HOLDER_BADGE = {"exit": ("avoid", "离场"), "reduce": ("hold", "减仓"), "hold": ("buy", "持有")}
-
-
-def _ctx(symbol: str) -> dict:
-    """个股上下文（行情+指标+板块+资金+新闻），带缓存。"""
-    ttl = get_settings().refresh_minutes * 60
-    return cache.cached(f"ctx:{symbol}", ttl, lambda: market.stock_context(symbol))
 
 
 # —— A2 自选股行序（DECISION-6）：有真实持仓 > 今日已有新决策 > 今日异动 > 其他。
@@ -101,22 +98,38 @@ def _tech_summary(ind: dict | None) -> tuple[str, str, str]:
     return " · ".join(parts), title, cls
 
 
-def _latest_analysis_map() -> dict[str, dict]:
-    """各 symbol 最新一条分析（看板「最新决策」列与 /quotes 轮询共用同一查询，
-    保证 data-fp 指纹一致，局部上屏不误判）。
-
-    strategy_version 供"今日已分析"判定剔除 mock（DECISION-1 口径；此前查询漏带该列，
-    mock 剔除判断形同虚设——本批 C1 默认勾选依赖该口径，一并修正）。
-    """
+def _watch_analyses(fields):
+    """只取最新正式决策。历史回填、试跑和测试记录不挤掉自选结论。"""
+    version = analyzer.default_version()
     with get_db() as db:
-        return {
-            r["symbol"]: dict(r) for r in db.execute(
-                """SELECT symbol, id, decision, confidence, holder_action, entry_trigger,
-                          created_at, strategy_version
-                   FROM analyses a
-                   WHERE id IN (SELECT MAX(id) FROM analyses GROUP BY symbol)"""
-            ).fetchall()
-        }
+        return db.execute(f"""
+            SELECT {fields} FROM watchlist w
+            JOIN analyses a ON a.id = (
+                SELECT id FROM analyses
+                WHERE symbol = w.symbol AND source = 'live' AND strategy_version = ?
+                ORDER BY created_at DESC, id DESC LIMIT 1
+            )""", (version,)).fetchall()
+
+
+def _latest_analysis_map() -> dict[str, dict]:
+    fields = """a.symbol, a.id, a.decision, a.confidence, a.holder_action, a.entry_trigger,
+                a.created_at, a.strategy_version"""
+    return {r["symbol"]: dict(r) for r in _watch_analyses(fields)}
+
+
+def _saved_indicators():
+    """历史技术面带日期，不参与现价、异动排序或分析。"""
+    rows = _watch_analyses("a.symbol, a.snapshot")
+    saved = {}
+    for row in rows:
+        try:
+            data = (loads(row["snapshot"]) or {}).get("stock") or {}
+            indicators = data.get("indicators") or {}
+            if indicators.get("date"):
+                saved[row["symbol"]] = (indicators["date"], *_tech_summary(indicators))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return saved
 
 
 def _watchlist_rows() -> tuple[list[dict], bool]:
@@ -126,19 +139,40 @@ def _watchlist_rows() -> tuple[list[dict], bool]:
     ACTIVE_PCT/ACTIVE_VOLUME_RATIO 注释）；组内保持添加时间倒序。
     冷启动（DECISION-10）：不阻塞等待行情——只取缓存中已就绪的上下文（cache.peek），
     未命中的行先出骨架（spot/indicators 为 None，页面显示「行情加载中…」），同时后台
-    线程预热，由 5 秒行情轮询与一次性局部表格刷新接上。单股上下文失败已由 stock_context
-    内部逐项降级，这里不再二次包装。
+    线程预热，由 5 秒行情轮询与退避式局部表格刷新接上。
     """
     with get_db() as db:
         watch = [dict(r) for r in db.execute("SELECT * FROM watchlist ORDER BY added_at DESC").fetchall()]
     latest_map = _latest_analysis_map()
     rows, cold = [], []
+    symbols = sorted(w["symbol"] for w in watch)
+    batch = cache.peek_stale(watch_quotes.key(symbols))
+    boards = cache.peek("boards") or {}
+    halted = cache.peek("page:halted") or set()
+    saved = None
     for w in watch:
-        ctx = cache.peek(f"ctx:{w['symbol']}")
-        if ctx is None:
-            cold.append(w["symbol"])
-        row = {**w, **(ctx or {}), "latest_analysis": latest_map.get(w["symbol"])}
+        sym = w["symbol"]
+        ctx = cache.peek(f"ctx:{sym}")
+        pending = ctx is None and not cache.peek(f"ctx_failed:{sym}")
+        if pending:
+            cold.append(sym)
+        row = {**w, **(ctx or {}), "latest_analysis": latest_map.get(sym), "pending": pending}
+        if batch and sym in batch["quotes"]:
+            row["spot"] = batch["quotes"][sym]
+        row["halted"] = sym in halted or row.get("halted", False)
+        if not row.get("industry"):
+            row["industry"] = cache.peek(f"industry:{sym}") or (cache.peek(f"profile:{sym}") or {}).get("industry")
+        board = market._match_board([row.get("industry")], boards)
+        if board and isinstance(board.get("pct_change"), (int, float)):
+            row["board_today"] = board
+        if not row.get("indicators"):
+            row["indicators"] = cache.peek(f"ind:{sym}")
         row["tech"], row["tech_title"], row["tech_cls"] = _tech_summary(row.get("indicators"))
+        if not row["indicators"]:
+            if saved is None:
+                saved = _saved_indicators()
+            if sym in saved:
+                row["saved_date"], row["tech"], row["tech_title"], _ = saved[sym]
         row["row_cls"] = ROW_CLS[_row_group(row)]
         # 批量分析默认勾选（DECISION-11）：今日未分析者优先 + 有真实持仓优先；
         # 规则随页面一句话说明，用户可自行增减。mock 分析不算"今日已分析"（口径同 DECISION-1）。
@@ -159,28 +193,28 @@ _warm_active = False
 
 
 def warm_dashboard_cache(symbols: list[str] | None = None) -> dict:
-    """逐只重建自选股上下文缓存（先失效再重建 =「过期前主动预热」），并顺带热市场概览。
-
-    单只失败计数降级不中断（容错）；返回成功/失败计数供测试与日志。
-    """
+    """只预热页面需要的字段。行情与指标并行，逐行发布，单股失败短暂退避。"""
+    full = symbols is None
     if symbols is None:
-        with get_db() as db:
-            symbols = [r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall()]
-    ok = fail = 0
-    for s in symbols:
+        symbols = sorted(_watchlist_names())
+
+    def warm_one(symbol):
         try:
-            cache.invalidate(f"ctx:{s}")
-            _ctx(s)
-            ok += 1
-        except Exception as e:
-            fail += 1
-            log.warning("预热 %s 失败: %s", s, e)
-    try:
-        market.market_overview()  # 指数条与 ctx 共享子缓存，一并焐热
-    except Exception as e:
-        log.warning("预热市场概览失败: %s", e)
-    log.info("自选股上下文预热完成：%d 成功 / %d 失败", ok, fail)
-    return {"ok": ok, "fail": fail, "total": len(symbols)}
+            ctx = market.dashboard_context(symbol)
+            if ctx.get("indicators") or ctx.get("spot"):
+                cache.store(f"ctx:{symbol}", get_settings().refresh_minutes * 60, ctx)
+                return True
+        except Exception as exc:
+            log.warning("预热 %s 失败: %s", symbol, exc)
+        cache.store(f"ctx_failed:{symbol}", 30, True)
+        return False
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        if full and symbols:
+            pool.submit(watch_quotes.snapshot, symbols)
+        ok = sum(pool.map(warm_one, symbols))
+    log.info("自选股指标预热完成：%d 成功 / %d 失败", ok, len(symbols) - ok)
+    return {"ok": ok, "fail": len(symbols) - ok, "total": len(symbols)}
 
 
 def _warm_async(symbols: list[str] | None = None) -> None:
@@ -198,6 +232,8 @@ def _warm_async(symbols: list[str] | None = None) -> None:
     def _run():
         global _warm_active
         try:
+            if symbols is None:
+                _overview()
             warm_dashboard_cache(symbols)
         finally:
             with _warm_lock:
@@ -206,14 +242,14 @@ def _warm_async(symbols: list[str] | None = None) -> None:
     threading.Thread(target=_run, daemon=True, name="ctx-warm").start()
 
 
-def _today_brief(now_dt=None) -> dict:
+def _today_brief(now_dt=None, *, calendar_state="sync", trade_date=None) -> dict:
     """A1 今日要点区聚合（DECISION-5）：看板顶部只放今日真事，旧时间戳不冒充今日。
 
     - 日循环状态三态读 settings 键 daily_cycle_at（scheduler.run_daily_cycle 完成时写入）：
       今日已跑 / 今日未跑（含 15:20 自动执行提示）/ 暂无执行记录（不显示误导性的"未知"）。
     - 盘前态（L4B-1：工作日 now<09:25 即按盘前渲染，不依赖日历当日确认——is_trade_date
       要等 09:15 集合竞价才有当日数据，8:50 打开不能落成"今日未跑"警报）：昨日决策摘要
-      （持仓股逐只列决策+结论）与做T计划 09:25 生成；不显示"今日新决策/结算"等盘前
+      （持仓股逐只列决策+结论）与做T计划 09:25 生成；不显示"今日新决策"等盘前
       不存在的内容（N-1 教训）。
     - 非交易日态（L4B-4）：日历确认非交易日且已出盘前窗口（周末全天/节假日 09:25 后）
       → cycle 显示"今日非交易日"，不出"未跑"警报、不渲染"可点分析"邀请。
@@ -221,24 +257,25 @@ def _today_brief(now_dt=None) -> dict:
     """
     from datetime import datetime, time as dtime
 
-    from .. import trading_days
-
     now_dt = now_dt or datetime.now()
     tday = today()
     brief: dict = {
         "today": tday, "premarket": False, "calendar_confirmed": False, "non_trading": False,
-        "cycle": None, "settle_text": None,
+        "cycle": None,
         "n_today": 0, "n_buy": 0, "buys": [], "threshold": None,
-        "empty_note": None, "yesterday": None, "tplan_note": "今日做T计划将于 09:25 自动生成（持仓股）",
+        "yesterday": None, "tplan_note": "今日做T计划将于 09:25 自动生成（持仓股）",
     }
-    confirmed = False
-    try:
-        confirmed = bool(trading_days.is_trade_date(tday))
-    except Exception as e:
-        log.warning("今日要点·交易日判定失败: %s", e)
+    if calendar_state == "sync":
+        try:
+            trade_date = trading_days.is_trade_date(tday)
+        except Exception as e:
+            log.warning("今日要点·交易日判定失败: %s", e)
+            calendar_state = "failed"
+    brief["calendar_state"] = calendar_state
+    confirmed = bool(trade_date)
     brief["calendar_confirmed"] = confirmed
     brief["premarket"] = now_dt.weekday() < 5 and now_dt.time() < dtime(9, 25)
-    brief["non_trading"] = not confirmed and not brief["premarket"]
+    brief["non_trading"] = trade_date is False and not brief["premarket"]
     if brief["premarket"]:
         if confirmed:
             brief["tplan_note"] = "今日做T计划将于 09:25 自动生成（持仓股）"
@@ -250,16 +287,16 @@ def _today_brief(now_dt=None) -> dict:
             with get_db() as db:
                 row = db.execute(
                     """SELECT MAX(substr(created_at, 1, 10)) AS d FROM analyses
-                       WHERE strategy_version != 'mock' AND substr(created_at, 1, 10) < ?""",
-                    (tday,)).fetchone()
+                       WHERE source = 'live' AND decision!='pending' AND strategy_version = ? AND created_at < ?""",
+                    (analyzer.default_version(), tday)).fetchone()
                 day_rows = []
                 holding_syms: set[str] = set()
                 if row and row["d"]:
                     day_rows = [dict(r) for r in db.execute(
                         """SELECT id, symbol, name, decision, confidence, summary, created_at
                            FROM analyses
-                           WHERE strategy_version != 'mock' AND substr(created_at, 1, 10) = ?
-                           ORDER BY id""", (row["d"],)).fetchall()]
+                           WHERE source = 'live' AND decision!='pending' AND strategy_version = ? AND substr(created_at, 1, 10) = ?
+                           ORDER BY created_at, id""", (analyzer.default_version(), row["d"])).fetchall()]
                     holding_syms = {r["symbol"] for r in db.execute(
                         """SELECT symbol FROM watchlist
                            WHERE cost_price IS NOT NULL AND quantity IS NOT NULL""").fetchall()}
@@ -289,14 +326,6 @@ def _today_brief(now_dt=None) -> dict:
         data = loads(raw) if raw else None
         if data and data.get("date") == tday:
             brief["cycle"] = {"state": "run", **data}
-            parts = []
-            if data.get("settle_filled"):
-                parts.append(f"成交待买 {data['settle_filled']}")
-            if data.get("settle_closed"):
-                parts.append(f"平仓 {data['settle_closed']}")
-            if data.get("settle_skipped"):
-                parts.append(f"顺延 {data['settle_skipped']}")
-            brief["settle_text"] = "今日结算：" + (" · ".join(parts) if parts else "无变化")
         elif data:
             brief["cycle"] = {"state": "not_run", "last_date": data.get("date"), "last_time": data.get("time")}
         else:
@@ -309,18 +338,13 @@ def _today_brief(now_dt=None) -> dict:
         brief["cycle"] = {"state": "non_trading"}
     if not brief["premarket"]:
         try:
-            # L2D-1：只显示当前默认版本的决策（看板统一「正式口径」：与 KPI/结算的
-            # default 账户、门槛行的 default_version 同一对齐）——试跑（vN 版本）决策
-            # 不混入「今日新决策」：试跑 buy 登记在试跑账户而非 default 账户，混入会让
-            # n_buy/空仓解释的「已登记待成交」承诺再次指向错误账户（L2B-2 复发路径）。
-            # 试跑结果在迭代页与 /analyses 决策记录仍可见。bottom（抄底评估）本就不进
-            # 正式决策流，此前混入还会触发"buy 均未进入模拟盘"误报，一并收口。
+            # 只计算当前正式策略的实时决策，试跑及历史回填单列。
             dv = analyzer.default_version()
             with get_db() as db:
                 today_rows = [dict(r) for r in db.execute(
                     """SELECT id, symbol, name, decision, confidence, holder_action, reasons, created_at
                        FROM analyses
-                       WHERE created_at >= ? AND strategy_version = ? ORDER BY id DESC""",
+                       WHERE created_at >= ? AND strategy_version = ? AND source = 'live' AND decision!='pending' ORDER BY id DESC""",
                     (tday, dv)).fetchall()]
             for r in today_rows:
                 try:
@@ -332,8 +356,7 @@ def _today_brief(now_dt=None) -> dict:
             brief["n_buy"] = len(brief["buys"])
         except Exception as e:
             log.warning("今日要点·今日决策查询失败: %s", e)
-        # 迭代门槛进度（DECISION-16 新口径：跨度 ≥20 交易日 OR 已跟踪 T+5 决策 ≥50 条，
-        # 不限买/观/避；版本取当前默认版本——L2B-4：不再硬编码 v1，人工切换后自动跟随）
+        # 仅统计同模型与模板、已满 T+5 的有效实时记录。
         try:
             from .. import iterate
 
@@ -342,39 +365,10 @@ def _today_brief(now_dt=None) -> dict:
                 "version": th["version"],
                 "span": th["days_span"], "days_total": iterate.MIN_TRADE_DAYS,
                 "tracked": th["tracked"], "tracked_total": iterate.MIN_TRACKED_DECISIONS,
-                "ok": th["ok"], "faster": th["faster"], "eta_days": th["eta_days"],
+                "ok": th["ok"], "eta_days": th["eta_days"],
             }
         except Exception as e:
             log.warning("今日要点·门槛进度读取失败: %s", e)
-        # 空仓解释（S3-7/L4-6）：今日有分析但模拟盘今日无新开仓时，主动说清为什么。
-        # L2D-1：只查 default 正式账户——试跑账户（vN）的 pending/open 不参与：看板
-        # 空仓解释讲的是正式账户（KPI 默认视图同款），试跑账户登记了待成交不代表
-        # 正式账户会成交，混查会错误承诺「已登记待成交」（L2B-2 复发）。
-        if brief["n_today"]:
-            try:
-                with get_db() as db:
-                    row = db.execute(
-                        """SELECT COUNT(*) AS opens,
-                                  COALESCE(SUM(status = 'pending_entry'), 0) AS pending
-                           FROM sim_trades
-                           WHERE created_at >= ? AND strategy_version != 'mock'
-                             AND account = 'default'
-                             AND status IN ('pending_entry', 'open')""",
-                        (tday,)).fetchone()
-                opens, pending = row["opens"], row["pending"]
-                if opens == 0:
-                    if brief["n_buy"] == 0:
-                        brief["empty_note"] = f"今日无新开仓：{brief['n_today']} 条决策中 0 条 buy"
-                    else:
-                        # buy 全部被模拟盘拒绝（handle_decision 返回空：已有持仓/组合约束/
-                        # 资金不足）——不得承诺"待成交"（L2B-2：永不兑现的承诺）
-                        brief["empty_note"] = (f"今日 {brief['n_buy']} 条 buy 均未进入模拟盘"
-                                               "（已有持仓/组合约束/资金不足等被拒），明细见「模拟盘」页")
-                elif pending:
-                    # 只有真实存在待成交登记单时才承诺成交（opens>0 且 pending=0 = 已成交开仓，无需解释）
-                    brief["empty_note"] = f"今日 {brief['n_buy']} 条 buy 已登记，待下一交易日开盘价成交"
-            except Exception as e:
-                log.warning("今日要点·开仓查询失败: %s", e)
     return brief
 
 
@@ -463,43 +457,41 @@ def _sort_th_links(sort_key: str | None, sort_dir: str | None, base: str, fields
     return links
 
 
-def _board_options(boards: dict) -> list[dict]:
-    """板块选择器选项：有当日涨幅的按涨幅降序排前，无数据的排后（同组按名称）。"""
-    rows = [dict(b, name=n) for n, b in boards.items()]
-    rows.sort(key=lambda b: (
-        -(b["pct_change"]) if isinstance(b.get("pct_change"), (int, float)) else 9999.0,
-        b["name"],
-    ))
-    return rows
+def _overview():
+    value, state = live.read("market_overview", market.market_overview)
+    if value is None:
+        # 批量快照先就绪时不等八条趋势线。保留 loading 标记，趋势到达后再局部补齐。
+        snapshot = [dict(r, pct_change_5d=None) for r in cache.peek("idx_spot:all") or []
+                    if isinstance(r.get("pct_change"), (int, float))]
+        value = {"china": [r for r in snapshot if r["name"] in market.CHINA_INDICES],
+                 "overseas": [r for r in snapshot if r["name"] in market.OVERSEAS_INDICES],
+                 "usdcny": None}
+    return value, state
 
 
-@router.get("/", response_class=HTMLResponse)
-def dashboard(request: Request, err: str | None = None, msg: str | None = None, mock: int = 0):
-    """看板。?mock=1 切换「含测试数据」视图（DECISION-1：KPI 默认只算真实交易）。
+def _boards():
+    return live.read("boards", lambda: cache.cached_fallback("boards", 120, em.all_boards, dict))
 
-    今日要点区（DECISION-5）为纯 DB 聚合，始终渲染；行情上下文未就绪时表格先出
-    骨架、后台预热补上（DECISION-10），页面不再阻塞等待行情源。
-    """
-    try:
-        overview = market.market_overview()
-    except Exception as e:
-        log.warning("市场概览失败: %s", e)
-        overview = {"china": [], "overseas": [], "usdcny": None}
-    from .. import alerts
 
+def _bottom_boards():
+    from .. import bottom as bottom_mod
+
+    return live.read("bottom:boards", bottom_mod.board_map)
+
+
+@router.get("/monitor", response_class=HTMLResponse)
+def monitor_page(request: Request, err: str | None = None, msg: str | None = None):
+    """自选管理与实时监控。外部行情不阻塞页面。"""
     rows, ctx_loading = _watchlist_rows()
     settings = get_settings()
     return templates.TemplateResponse(
-        request, "dashboard.html",
+        request, "monitor.html",
         {
-            "overview": overview, "rows": rows, "ctx_loading": ctx_loading,
-            "brief": _today_brief(),
-            "account": engine.account_summary(include_mock=bool(mock)), "err": err, "msg": msg,
-            "show_mock": bool(mock),
+            "rows": rows, "ctx_loading": ctx_loading,
+            "quote_snapshot": cache.peek_stale(watch_quotes.key(sorted(r["symbol"] for r in rows))),
+            "err": err, "msg": msg,
             "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE,
-            "t_events": intraday.today_events(), "t_event_label": intraday.EVENT_LABEL,
-            # 提醒中心（DECISION-15）：持仓警报/异常信号，与做T触发同进看板顶部提醒区
-            "alerts": alerts.today_alerts(), "alert_kind": alerts.KIND_LABEL,
+            "alerts": alerts.today_alerts(), "t_events": intraday.today_events(), "t_event_label": intraday.EVENT_LABEL,
             "llm_ok": bool(analyzer.llm_config()["api_key"]),
             # 批量分析成本估算常量（DECISION-11：「约 X~Y 元（估算）」，仅估算展示）
             "cost_min": settings.llm_cost_est_min, "cost_max": settings.llm_cost_est_max,
@@ -509,65 +501,94 @@ def dashboard(request: Request, err: str | None = None, msg: str | None = None, 
 
 @router.get("/jobs/status")
 def jobs_status():
-    return JSONResponse(jobs.summary())
+    return JSONResponse(jobs.summary(), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    accepted = jobs.cancel(job_id)
+    return JSONResponse({"accepted": accepted}, status_code=202 if accepted else 409)
 
 
 @router.post("/watchlist/add")
 def watchlist_add(request: Request, symbol: str = Form(...)):
     """添加自选（DECISION-3 无效代码拦截）：行情源必须真实返回名称，否则拒绝不入库。"""
     symbol = symbol.strip()
+    wants_json = "application/json" in request.headers.get("accept", "")
+
+    def reject(message, status=400):
+        if wants_json:
+            return JSONResponse({"error": message}, status_code=status)
+        return _redirect("/monitor", err=message)
+
     try:
         from ..datasource import stock as ds
 
-        ds.normalize_symbol(symbol)
-        name = ds.fetch_name(symbol)
+        symbol, _ = ds.normalize_symbol(symbol)
+        name = instruments.name(symbol)
+        if not name:
+            name = ds.fetch_name(symbol)
     except ValueError:
-        return _redirect("/", err=f"代码格式无效：{symbol}（应为 6 位数字，如 600519）")
+        return reject(f"代码格式无效：{symbol}（应为 6 位数字，如 600519）")
     except Exception as e:
         log.warning("添加自选拉取行情失败 %s: %s", symbol, e)
-        return _redirect("/", err=f"行情源暂时不可用，未能确认 {symbol}，请稍后重试")
+        return reject(f"行情源暂时不可用，未能确认 {symbol}，请稍后重试", 503)
     if not name.strip() or name.strip() == symbol:  # 名称缺失回退为代码本身 = 行情源查无此股
-        return _redirect("/", err=f"代码无效或行情源查无此股：{symbol}，未添加")
+        return reject(f"代码无效或行情源查无此股：{symbol}，未添加")
     with get_db() as db:
         db.execute(
             "INSERT INTO watchlist (symbol, name, added_at) VALUES (?, ?, datetime('now','localtime')) "
             "ON CONFLICT(symbol) DO UPDATE SET name = excluded.name",
             (symbol, name),
         )
-    return _redirect("/")
+    if wants_json:
+        return JSONResponse({"ok": True, "symbol": symbol, "name": name})
+    return _redirect("/monitor")
 
 
 @router.post("/watchlist/{symbol}/delete")
 def watchlist_delete(symbol: str):
     with get_db() as db:
+        monitor.remove(db, symbol)
         db.execute("DELETE FROM watchlist WHERE symbol = ?", (symbol,))
     cache.invalidate(f"ctx:{symbol}")
-    return _redirect("/")
+    return _redirect("/monitor")
 
 
 @router.post("/watchlist/{symbol}/holding")
 def watchlist_holding(symbol: str, cost_price: str = Form(""), quantity: str = Form(""),
                       entry_date: str = Form("")):
     """录入/清除真实持仓（成本/数量/买入日期）。空值存 NULL=无持仓；仅作决策输入，不接券商。"""
-    def _num(v: str) -> float | None:
-        try:
-            return float(v) if v.strip() else None
-        except ValueError:
-            return None
+    from datetime import date
+    from math import isfinite
 
-    cost, qty = _num(cost_price), _num(quantity)
-    if (cost is None) != (qty is None):  # 成本/数量必须成对（只填一个会导致渲染异常）
-        return _redirect("/", err="成本与股数需同时填写（都留空表示清除持仓）")
+    cost_price, quantity, entry_date = cost_price.strip(), quantity.strip(), entry_date.strip()
+    cost = qty = None
+    if cost_price or quantity or entry_date:
+        if not cost_price or not quantity:
+            return _redirect("/monitor", err="成本与股数需同时填写，清除持仓请将三项都留空")
+        try:
+            cost, qty = float(cost_price), float(quantity)
+            if not (isfinite(cost) and cost > 0 and qty.is_integer() and 0 < qty <= 1e12):
+                raise ValueError
+        except ValueError:
+            return _redirect("/monitor", err="成本须为正数，股数须为正整数")
+        if entry_date:
+            try:
+                if date.fromisoformat(entry_date).isoformat() != entry_date or entry_date > today():
+                    raise ValueError
+            except ValueError:
+                return _redirect("/monitor", err="买入日期须为有效的日期且不能晚于今天")
     with get_db() as db:
         row = db.execute("SELECT symbol FROM watchlist WHERE symbol = ?", (symbol,)).fetchone()
         if row is None:
-            return _redirect("/", err=f"自选股不存在: {symbol}")
+            return _redirect("/monitor", err=f"自选股不存在: {symbol}")
         db.execute(
             "UPDATE watchlist SET cost_price = ?, quantity = ?, entry_date = ? WHERE symbol = ?",
             (cost, qty, entry_date.strip() or None, symbol),
         )
     cache.invalidate(f"ctx:{symbol}")
-    return _redirect("/", msg=f"{symbol} 持仓已保存")
+    return _redirect("/monitor", msg=f"{symbol} 持仓已保存")
 
 
 @router.post("/watchlist/{symbol}/tplan")
@@ -579,10 +600,10 @@ def watchlist_tplan(symbol: str):
         plan = existing["plan"] if existing else intraday.generate_plan(symbol)
     except Exception as e:
         log.warning("做T计划生成失败 %s: %s", symbol, e)
-        return _redirect("/", err="做T计划生成失败（行情或模型暂时不可用），请稍后重试")
+        return _redirect("/monitor", err="做T计划生成失败（行情或模型暂时不可用），请稍后重试")
     if plan is None:
-        return _redirect("/", err=f"{symbol} 未录入持仓（成本+股数），不生成做T计划")
-    return _redirect("/", msg=plan["advice_text"])
+        return _redirect("/monitor", err=f"{symbol} 未录入持仓（成本+股数），不生成做T计划")
+    return _redirect("/monitor", msg=plan["advice_text"])
 
 
 @router.get("/intraday/events")
@@ -599,19 +620,9 @@ def intraday_events():
 
 
 def _run_batch(symbols: list[str], names: dict[str, str], version: str | None = None,
-               account: str = engine.DEFAULT_ACCOUNT, task_label: str = "批量分析") -> str:
-    """批量分析任务体（DECISION-11）：逐只复用单股分析逻辑（analyze + handle_decision
-    + trade_id 回写），buy 照常进模拟盘、avoid 照常平仓；单只失败记录人话原因不中断
-    整批；不夹带结算/复盘（与「跑一轮」全流程语义区分，评估由 15:20 日循环兜底）。
-
-    DECISION-17 试跑复用：version+account 传 vN 即「用 vN 试跑」——分析走 vN 模板、
-    交易走隔离账户 vN（资金/持仓/组合约束独立，不污染 default 账户）；缺省
-    version=None（当前默认版本）+ account='default' 与改造前行为一致。
-
-    进度经 jobs.report 上报（DECISION-12）；同股防双跑：逐只先抢 jobs 同股互斥登记，
-    被单股分析占用的股记为「跳过」并给出原因，不中断。
-    """
-    done = 0
+               task_label: str = "批量分析") -> str:
+    """逐只分析并记录进度，版本试跑和常规分析共用同股互斥。"""
+    done = partial = 0
     failures: list[dict] = []
     jobs.report(total=len(symbols), done=0, failed=0, current_label="", failures=failures)
     for sym in symbols:
@@ -621,27 +632,28 @@ def _run_batch(symbols: list[str], names: dict[str, str], version: str | None = 
             # L2C-3/L2C-5：跳过文案带实际占用者（可能是日循环/精选/单股），不再只说"单股分析"
             failures.append({"symbol": sym, "name": label,
                              "reason": f"该股正由「{jobs.symbol_owner(sym)}」分析，本轮跳过"})
-            jobs.report(done=done, failed=len(failures), failures=failures)
+            jobs.report(done=done, failed=len(failures), failures=failures, partial=partial)
             continue
         try:
             record = analyzer.analyze(sym, strategy_version=version) if version else analyzer.analyze(sym)
-            trade_id = engine.handle_decision(record, account=account)
-            if trade_id:
-                with get_db() as db:
-                    db.execute("UPDATE analyses SET trade_id = ? WHERE id = ?", (trade_id, record["id"]))
-            done += 1
+            if isinstance(record, dict) and record.get("decision") == "pending":
+                partial += 1
+            else:
+                done += 1
         except Exception as e:
             log.exception("批量分析失败 %s: %s", sym, e)
             failures.append({"symbol": sym, "name": label, "reason": jobs.classify_error(str(e))})
         finally:
             jobs.release_symbol(sym, task_label)
-        jobs.report(done=done, failed=len(failures), failures=failures)
+        jobs.report(done=done, failed=len(failures), failures=failures, partial=partial)
     text = f"{task_label}完成：成功 {done} · 失败 {len(failures)}"
+    if partial:
+        text += f" · 资金待核 {partial}"
     if failures:
         detail = "；".join(f"{f['name']}（{f['reason']}）" for f in failures[:5])
         text += "。失败：" + detail + ("…" if len(failures) > 5 else "")
     # L4C-8：防止误以为批量=闭环完成——完成汇报里明示本批边界与收盘全流程入口
-    text += "。本批不含结算复盘；收盘全流程用「跑一轮」或等 15:20 日循环"
+    text += "。本批只做分析，复盘可用「跑一轮」或等 15:20 日循环"
     return text
 
 
@@ -664,15 +676,15 @@ def analyze_batch(request: Request, symbols: list[str] = Form(...)):
             seen.add(s)
             syms.append(s)
     if not syms:
-        return _redirect("/", err="未勾选任何股票，已取消批量分析")
+        return _redirect("/monitor", err="未勾选任何股票，已取消批量分析")
     with get_db() as db:
         known = {r["symbol"]: (r["name"] or r["symbol"])
                  for r in db.execute("SELECT symbol, name FROM watchlist").fetchall()}
     unknown = [s for s in syms if s not in known]
     if unknown:
-        return _redirect("/", err=f"以下代码不在自选股中，已取消批量分析：{'、'.join(unknown)}")
+        return _redirect("/monitor", err=f"以下代码不在自选股中，已取消批量分析：{'、'.join(unknown)}")
     if not analyzer.llm_config()["api_key"]:
-        return _redirect("/", err="未配置 LLM API Key，请到「设置」页填写后再批量分析")
+        return _redirect("/monitor", err="未配置 LLM API Key，请到「设置」页填写后再批量分析")
     est = get_settings()
     cost = f"{len(syms) * est.llm_cost_est_min:.2f}~{len(syms) * est.llm_cost_est_max:.2f}"
 
@@ -680,10 +692,17 @@ def analyze_batch(request: Request, symbols: list[str] = Form(...)):
         return _run_batch(syms, known)
 
     if jobs.count_queued("批量分析"):  # L4C-5：已有同名排队→拒绝，防连点堆积串行长队
-        return _redirect("/", err="已有批量任务排队中，请等它开跑")
+        return _redirect("/monitor", err="已有批量任务排队中，请等它开跑")
     jobs.submit("批量分析", task, resources=("llm",), exclusive=False)
-    return _redirect("/", msg=f"已提交批量分析 {len(syms)} 只（预估约 {cost} 元，估算；进度见顶部任务条）"
-                              "。本批不含结算复盘；收盘全流程用「跑一轮」或等 15:20 日循环")
+    return _redirect("/monitor", msg=f"已提交批量分析 {len(syms)} 只（预估约 {cost} 元，估算；进度见顶部任务条）"
+                              "。本批只做分析，复盘可用「跑一轮」或等 15:20 日循环")
+
+
+def _analysis_message(record):
+    if record["decision"] == "pending":
+        jobs.mark_partial(record.get("id"))
+        return "资金表述待核实，其他研究资料已保存，未生成操作建议"
+    return f"{DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
 
 
 @router.post("/analyze/{symbol}")
@@ -694,33 +713,48 @@ def analyze(symbol: str, request: Request):
     日循环/精选/抄底评估共享 jobs 同股互斥登记（被占时拒绝提交，任务体内再登记一次
     兜住提交后窗口）。
     """
+    try:
+        symbol, _ = stock.normalize_symbol(symbol)
+    except ValueError:
+        return _redirect("/monitor", err="请输入有效股票代码")
+    back = f"/stock/{symbol}" if request.query_params.get("view") == "stock" else "/monitor"
     if jobs.find_running(f"analyze:{symbol}"):
-        return _redirect("/", err=f"{symbol} 已在分析中，请稍候")
-    symbol = symbol.strip()
+        return _redirect(back, err=f"{symbol} 已在分析中，请稍候")
     if jobs.symbol_owner(symbol):
-        return _redirect("/", err=f"{symbol} 正由「{jobs.symbol_owner(symbol)}」分析，请稍候")
+        return _redirect(back, err=f"{symbol} 正由「{jobs.symbol_owner(symbol)}」分析，请稍候")
+
+    with_depth = back.startswith("/stock/") and request.query_params.get("depth") == "1"
 
     def task():
         if not jobs.try_acquire_symbol(symbol, "单股分析"):
             raise RuntimeError(f"同股分析冲突：{symbol} 正由「{jobs.symbol_owner(symbol)}」分析")
         try:
             record = analyzer.analyze(symbol)
-            trade_id = engine.handle_decision(record)
-            if trade_id:
-                with get_db() as db:
-                    db.execute("UPDATE analyses SET trade_id = ? WHERE id = ?", (trade_id, record["id"]))
-            return f"{record['name']} {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
+            message = f"{record['name']} {_analysis_message(record)}"
+            if with_depth and record["decision"] != "pending":
+                # 正式判断已提交。独立任务等待当前任务归还模型资源，不阻塞正式结果。
+                from .. import deep_reports
+                try:
+                    queued = deep_reports.submit(record["id"])
+                except Exception as exc:
+                    log.warning("无法排队深度研判 %s", type(exc).__name__)
+                    queued = None
+                message += " · 深度研判已排队" if queued else " · 深度研判未发起，正式结果已保存"
+            return message
         finally:
             jobs.release_symbol(symbol, "单股分析")
 
-    if jobs.submit(f"analyze:{symbol}", task, resources=("llm",)) is None:
-        return _redirect("/", err=f"{symbol} 已在分析中，请稍候")
-    return _redirect("/", msg=f"已提交 {symbol} 分析，正在后台运行（完成后顶部通知）")
+    job_id = jobs.submit(f"analyze:{symbol}", task, resources=("llm",))
+    if job_id is None:
+        return _redirect(back, err=f"{symbol} 已在分析中，请稍候")
+    if back.startswith("/stock/"):
+        return _redirect(f"{back}?analysis_job={job_id}")
+    return _redirect(back, msg=f"已提交 {symbol} 分析，正在后台运行（完成后顶部通知）")
 
 
 @router.post("/run/daily")
 def run_daily(request: Request):
-    """后台跑一轮收盘流程：全自选分析 → 结算 → 复盘（全流程语义，与批量分析区分）。
+    """后台跑一轮收盘流程：全自选分析 → 复盘（全流程语义，与批量分析区分）。
 
     与 15:20 定时共用稳定名「收盘日循环」，同名互斥——定时与手动不再可能双跑
     （DECISION-13 堵缺口#6）；资源声明 llm+quote（日循环尾部的批量评估是 K 线大户）。
@@ -733,14 +767,36 @@ def run_daily(request: Request):
     if jobs.submit(DAILY_CYCLE_NAME, partial(run_daily_cycle, "manual"),
                    resources=DAILY_CYCLE_RESOURCES) is None:
         return _redirect("/", err="收盘日循环已在进行中（定时 15:20 或手动触发过）")
-    return _redirect("/", msg="已提交收盘日循环（分析→结算→复盘），正在后台运行（完成后顶部通知）")
+    return _redirect("/", msg="已提交收盘日循环（分析→复盘），正在后台运行（完成后顶部通知）")
 
 
 @router.get("/analyses", response_class=HTMLResponse)
-def analyses(request: Request):
+def analyses(request: Request, q: str = Query("", max_length=32),
+             source: Literal["", "live", "backfill"] = "",
+             version: str = Query("", max_length=64),
+             decision: Literal["", "buy", "hold", "avoid", "pending"] = "", page: int = Query(1, ge=1, le=100000),
+             err: str | None = None):
+    size = 40
+    filters = {"q": q.strip(), "source": source, "version": version, "decision": decision}
+    rows = evaluator.review_rows(size + 1, offset=(page - 1) * size, **filters)
+    with get_db() as db:
+        versions = [r[0] for r in db.execute("SELECT DISTINCT strategy_version FROM analyses ORDER BY 1")]
     return templates.TemplateResponse(
-        request, "analyses.html", {"rows": evaluator.review_rows(200), "badge": DECISION_BADGE}
+        request, "analyses.html",
+        {"rows": rows[:size], "badge": DECISION_BADGE, "filters": filters, "versions": versions,
+         "err": err, "page": page, "more": len(rows)>size, "query": urlencode(filters)}
     )
+
+
+@router.post("/analysis/{analysis_id}/depth")
+def request_depth(analysis_id: int, prior: str = Form("", max_length=32)):
+    from .. import deep_reports
+
+    record = analyzer.get_analysis(analysis_id)
+    if not record:
+        return _redirect("/analyses", err="记录不存在")
+    deep_reports.submit(analysis_id, prior)
+    return _redirect(f"/analysis/{analysis_id}#deep-research")
 
 
 @router.get("/analysis/{analysis_id}", response_class=HTMLResponse)
@@ -748,134 +804,69 @@ def analysis_detail(request: Request, analysis_id: int):
     record = analyzer.get_analysis(analysis_id)
     if record is None:
         return _redirect("/analyses", err="记录不存在")
-    # 策略历史战绩锚：这条建议出自的策略版本历史上有多准（复盘统计）
-    version_stats = next(
-        (s for s in stats.strategy_stats() if s["strategy_version"] == record["strategy_version"]), None
-    )
+    from .. import ai_quality, deep_reports
+    from .diagnostic import view
+    quality = ai_quality.for_analysis(analysis_id,record["symbol"])
+    snap = record.get("snapshot") or {}
+    audit = snap.get("audit") or {}
+    pool = stats.sample_set(source=record["source"], version=record["strategy_version"])
+    verified = [r for r in pool["rows"] if r["verified"]]
+    version_stats = None
+    if any(r["id"] == analysis_id for r in verified):
+        version_stats = stats.strategy_stats(samples={**pool, "rows": verified})[0]
+    tracker = triggers.summary(record["source"], analysis_id) if record["decision"] == "buy" else None
     return templates.TemplateResponse(
         request, "analysis_detail.html",
-        {"a": record, "context_text": analyzer.format_context(record["snapshot"]),
+        {"a": record, "quality":quality, "deep":deep_reports.panel(analysis_id), "diag":view(record,quality), "context_text": analyzer.format_context(snap) if (snap.get("stock") or {}).get("symbol") else "快照缺失",
+         "quant": snap.get("quant"), "triggers": tracker, "audit": audit,
          "badge": DECISION_BADGE, "hbadge": HOLDER_BADGE, "vstats": version_stats},
+        headers={"Cache-Control": "private, no-store"},
     )
-
-
-@router.get("/paper", response_class=HTMLResponse)
-def paper(request: Request, mock: int = 0, account: str = "default",
-          err: str | None = None, msg: str | None = None):
-    """模拟盘。?mock=1 切换「含测试数据」视图（DECISION-1：KPI 默认只算真实交易）。
-
-    ?account= 切换账户（DECISION-17/D5 版本隔离账户）：default=正式账户，vN=试跑账户
-    （与 default 资金/持仓/约束完全独立，试跑交易不计入 default 账户 KPI）；
-    账户名白名单校验，非法回退 default。
-    """
-    accounts = engine.list_accounts()
-    names = {a["name"] for a in accounts}
-    if account not in names:
-        account = engine.DEFAULT_ACCOUNT
-    return templates.TemplateResponse(
-        request, "paper.html",
-        {"account": engine.account_summary(include_mock=bool(mock), account=account),
-         "positions": engine.positions(include_mock=bool(mock), account=account),
-         "trades": engine.trades(100, include_mock=bool(mock), account=account),
-         "accounts": accounts, "current_account": account,
-         "badge": DECISION_BADGE, "show_mock": bool(mock), "err": err, "msg": msg},
-    )
-
-
-def _settle_text(summary: dict) -> str:
-    """结算摘要 dict → 人话文案（DECISION-2：不再暴露 Python dict 原文）。"""
-    parts = []
-    if summary.get("filled"):
-        parts.append(f"成交待买 {summary['filled']}")
-    if summary.get("closed"):
-        parts.append(f"平仓 {summary['closed']}")
-    if summary.get("skipped"):
-        parts.append(f"顺延 {summary['skipped']}")
-    return "结算完成：" + (" · ".join(parts) if parts else "无变化")
-
-
-@router.post("/paper/settle")
-def paper_settle(request: Request):
-    summary = engine.settle()
-    return _redirect("/paper", msg=_settle_text(summary))
 
 
 @router.get("/review", response_class=HTMLResponse)
-def review(request: Request, err: str | None = None, msg: str | None = None, mock: int = 0):
-    """复盘。?mock=1 切换「含测试数据」视图（DECISION-1：对比表默认剔除 mock）。
-
-    has_mock：库里已无 mock 数据时不再渲染「含测试数据」开关（批次一 L4-1① 挂账，
-    避免白点一次进去和默认视图一模一样）。
-    DECISION-17/18 新增：版本并排对比卡（全决策指标 + 提案溯源链接）、本周 vs 上周
-    对比行、本周错误决策清单（阈值与迭代切片同一组常量，CB-8）。
-    """
+def review(request: Request, err: str | None = None, msg: str | None = None,
+           source: Literal["", "live", "backfill"] = "", mock: int = 0):
+    source = source or "live"
+    scope = {"include_mock": bool(mock), "source": source}
+    pool = stats.sample_set(**scope)
+    proposal_links = {}
     with get_db() as db:
-        has_mock = db.execute(
-            """SELECT (SELECT COUNT(*) FROM analyses WHERE strategy_version = 'mock')
-                    + (SELECT COUNT(*) FROM sim_trades WHERE strategy_version = 'mock')"""
-        ).fetchone()[0] > 0
-    from ..review.stats import version_compare, weekly_compare, weekly_errors
-
-    # 版本对比卡：提案修订依据溯源（proposed_version → 提案 #id 锚点链接）
-    proposal_links: dict[str, dict] = {}
-    try:
-        from .. import iterate
-
-        for p in iterate.list_proposals():
-            proposal_links.setdefault(p["proposed_version"], p)
-    except Exception as e:
-        log.warning("复盘·提案溯源读取失败: %s", e)
-    try:
-        vrows = version_compare(include_mock=bool(mock))
-    except Exception as e:
-        log.warning("复盘·版本对比统计失败: %s", e)
-        vrows = []
-    try:
-        weeks = weekly_compare(include_mock=bool(mock))
-    except Exception as e:
-        log.warning("复盘·周对比统计失败: %s", e)
-        weeks = {"this": None, "prev": None}
-    try:
-        errors = weekly_errors(include_mock=bool(mock))
-    except Exception as e:
-        log.warning("复盘·错误清单统计失败: %s", e)
-        errors = []
+        has_mock = db.execute("SELECT 1 FROM analyses WHERE strategy_version='mock' LIMIT 1").fetchone()
+        for row in db.execute("SELECT id,base_version,proposed_version FROM iteration_proposals ORDER BY id DESC LIMIT 20"):
+            proposal_links.setdefault(row["proposed_version"], dict(row))
+    anchor = stats.last_observed_day(samples=pool)
+    summary = stats.strategy_stats(samples=pool)
+    versions = stats.version_compare(samples=pool) if len(summary) > 1 else []
     return templates.TemplateResponse(
         request, "review.html",
-        {"stats_rows": stats.strategy_stats(include_mock=bool(mock)), "rows": evaluator.review_rows(100),
-         "vrows": vrows, "proposal_links": proposal_links,
-         "weeks": weeks, "week_errors": errors,
-         "tstats": intraday.t1_stats(), "trows": intraday.event_rows(50),
+        {"diagnostics": diagnostics.summary(source, samples=pool), "inputs": inputs.summary(source),
+         "stats_rows": summary, "rows": evaluator.review_rows(15, **scope),
+         "vrows": versions, "proposal_links": proposal_links, "source": source, "anchor": anchor,
+         "weeks": stats.weekly_compare(anchor, samples=pool) if anchor else None,
+         "week_errors": stats.weekly_errors(anchor, samples=pool) if anchor else [],
+         "tstats": intraday.t1_stats() if source != "backfill" else None,
+         "trows": intraday.event_rows(15) if source != "backfill" else [],
          "t_event_label": intraday.EVENT_LABEL, "badge": DECISION_BADGE,
-         "err": err, "msg": msg, "show_mock": bool(mock), "has_mock": has_mock},
+         "err": err, "msg": msg, "show_mock": bool(mock), "has_mock": bool(has_mock)},
     )
 
 
+@router.get("/review/conditions", response_class=HTMLResponse)
+def condition_results(request: Request, source: Literal["live", "backfill"] = "live"):
+    return templates.TemplateResponse(request, "_triggers.html", {"triggers": triggers.summary(source)})
+
+
 @router.post("/review/evaluate")
-def review_evaluate(request: Request):
-    n = evaluator.evaluate_pending()
-    n_t = intraday.evaluate_events_t1()
-    # 异常信号检查（DECISION-15）：手动评估也是 evaluate_pending 完成处，与日循环同款
-    # 检查（冷却去重，重复评估不重复提醒）；逐项容错不影响评估本身。
-    try:
-        from .. import alerts
+def review_evaluate(request: Request, source: Literal["", "live", "backfill"] = Form("")):
+    from ..scheduler import submit_review
 
-        n_a = len(alerts.run_anomaly_checks())
-    except Exception as e:
-        log.warning("异常信号检查失败（不影响评估）: %s", e)
-        n_a = 0
-    text = f"已评估 {n} 条决策、{n_t} 条做T事件"
-    if n_a:
-        text += f"、发现 {n_a} 条异常信号（见看板提醒区）"
-    return _redirect("/review", msg=text)
+    dest = "/review" + (f"?source={source}" if source else "")
+    if not submit_review():
+        return _redirect(dest, err="复盘评估正在进行中")
+    return _redirect(dest, msg="已提交后台复盘评估，完成后刷新查看结果")
 
 
-# DECISION-16 绑定条款：回填加速入口与 B4 绑定交付（用户 §4.6 一：「B4 未验收，回填
-# 不得启用」）。本批 B3 与 B4 同批交付且均已实现（版本隔离账户 + 试跑链路），置 True
-# 启用回填入口；若后续评审把 B4 打回回滚，把此开关置 False 即整体禁用回填（路由给
-# 人话提示），无需删功能。安全红线不受此开关影响：回填只落决策，永不切换默认版本。
-BACKFILL_NEEDS_B4 = True
-BACKFILL_MAX_DAYS = 20   # 单次回填天数上限（成本护栏；回填窗口本身受 K 线 21 根余量约束）
 BACKFILL_DEFAULT_DAYS = 10  # 回填天数默认值（预估与表单一致）
 
 
@@ -885,7 +876,7 @@ def _watchlist_names() -> dict[str, str]:
                 for r in db.execute("SELECT symbol, name FROM watchlist").fetchall()}
 
 
-def _slice_notes(version: str) -> list[dict]:
+def _slice_notes(version: str, index_pct: dict, pool=None) -> list[dict]:
     """迭代页归因切片引导（DECISION-16）：三切片样本是否足够；不足时给
     「还差 N 条，预计 X 个交易日」（按近期日均决策量推算，数据不足为 None 显示"—"）。"""
     from .. import iterate
@@ -893,7 +884,7 @@ def _slice_notes(version: str) -> list[dict]:
 
     notes = []
     try:
-        slices = attribution_slices(version=version)
+        slices = attribution_slices(version=version, index_pct=index_pct, samples=pool)
     except Exception as e:
         log.warning("迭代页切片统计失败: %s", e)
         return notes
@@ -906,12 +897,12 @@ def _slice_notes(version: str) -> list[dict]:
         gap = iterate.slice_gap_note(s)
         if gap:
             note.update({"ready": False, "gap": gap["need"], "gap_group": gap["group"],
-                         "eta": iterate.estimate_days(gap["need"], version=None)})
+                         "eta": iterate.estimate_days(gap["need"], version=version, samples=pool)})
             notes.append(note)
             continue
         note["ready"] = True
         if s["kind"] == "mono":
-            note["verdict"] = "三桶单调递增 ✓" if s.get("monotonic") else "样本已足，但尚未单调（置信度失准）"
+            note["verdict"] = "三桶单调递增 ✓" if s.get("monotonic") else "各置信度分组收益未依次上升，需按决策方向分别核对"
         else:
             metric = "miss_rate" if s["kind"] == "avoid" else "jump_rate"
             sig = any(iterate.significant_gap(c["a"], c["b"], metric) is not None
@@ -940,13 +931,26 @@ def iterate_page(request: Request, msg: str | None = None, err: str | None = Non
         "cost_unit_min": settings.llm_cost_est_min, "cost_unit_max": settings.llm_cost_est_max,
         "max_days": BACKFILL_MAX_DAYS,
     }
+    from .. import report
+
+    def load_index():
+        daily = report._index_daily_pct()
+        if daily:
+            cache.store("page:index_pct", 300, daily)
+
+    pool = stats.sample_set()
+    thresholds = [iterate.threshold_status(v, samples=pool) for v in versions]
+    index_pct, index_state = None, "ready"
+    if any(t["version"] == cur_default and t["tracked"] for t in thresholds):
+        index_pct, index_state = live.read("page:index_pct", load_index)
     return templates.TemplateResponse(
         request, "iterate.html",
-        {"thresholds": [iterate.threshold_status(v) for v in versions],
+        {"thresholds": thresholds,
          "min_tracked": iterate.MIN_TRACKED_DECISIONS, "min_days": iterate.MIN_TRADE_DAYS,
          "default_version": cur_default, "versions": versions,
-         "slice_notes": _slice_notes(cur_default),
-         "backfill": estimate, "backfill_enabled": BACKFILL_NEEDS_B4,
+         "slice_notes": _slice_notes(cur_default, index_pct or {}, pool),
+         "index_state": index_state,
+         "backfill": estimate,
          "proposals": iterate.list_proposals(), "msg": msg, "err": err},
     )
 
@@ -979,13 +983,7 @@ def iterate_decide(request: Request, id: int = Form(...), approve: str = Form("0
 
 @router.post("/iterate/trial")
 def iterate_trial(request: Request, version: str = Form(...)):
-    """用 vN 试跑（DECISION-17/D5 版本隔离账户）：批量把自选股用 vN 模板 + 隔离账户 vN
-    跑一轮分析（复用批量基础设施，resources=("llm",)）。
-
-    - 账户隔离：交易全部进账户 vN（资金/持仓/组合约束独立），不碰 default 账户；
-    - 只允许试跑非默认版本（默认版本走正常链路，无「试跑」语义）；
-    - 系统任何路径不会因此切换默认版本（安全红线，切换仅在设置页人工操作）。
-    """
+    """试跑指定策略版本，单独统计样本，不改变默认版本。"""
     version = version.strip()
     if version not in analyzer.list_strategies() or not version.startswith("v"):
         return _redirect("/iterate", err=f"策略版本不存在: {version}")
@@ -995,14 +993,13 @@ def iterate_trial(request: Request, version: str = Form(...)):
         return _redirect("/iterate", err="未配置 LLM API Key，请到「设置」页填写后再试跑")
     names = _watchlist_names()
     if not names:
-        return _redirect("/iterate", err="自选股为空，先在看板添加自选再试跑")
+        return _redirect("/iterate", err="自选股为空，先在自选监控里添加股票再试跑")
     settings = get_settings()
     n = len(names)
     cost = f"{n * settings.llm_cost_est_min:.2f}~{n * settings.llm_cost_est_max:.2f}"
-    engine.ensure_account(version)  # 试跑账户懒创建（初始资金同 default，资金独立）
 
     def task():
-        return _run_batch(sorted(names), names, version=version, account=version,
+        return _run_batch(sorted(names), names, version=version,
                           task_label=f"试跑分析（{version}）")
 
     if jobs.find_running(f"试跑分析:{version}"):
@@ -1010,23 +1007,12 @@ def iterate_trial(request: Request, version: str = Form(...)):
     jobs.submit(f"试跑分析:{version}", task, resources=("llm",))
     return _redirect("/iterate",
                      msg=f"已提交 {version} 试跑 {n} 只（预估约 {cost} 元，估算；进度见顶部任务条）。"
-                         f"分析与模拟交易全部走隔离账户 {version}，不影响 default 账户；"
                          "积累 T+5 后到「复盘」页看新旧版本对比")
 
 
 @router.post("/iterate/backfill")
 def iterate_backfill(request: Request, version: str = Form("v1"), days: str = Form("10")):
-    """回填加速（DECISION-16/B3）：真 LLM 逐日回填历史决策，加速迭代门槛与归因样本积累。
-
-    - 入口语义 =「预估 → 确认 → 真跑」：页面展示 N 次调用约 X~Y 元（估算常量口径，
-      同批次三），confirm 弹窗二次确认后才提交任务（本路由不再二次收费校验之外加跑）；
-    - 走 jobs.submit（llm 池）后台执行（backfill.run_decisions）：只落决策与跟踪，
-      不进模拟盘；记录标注 analyses.source='backfill'（门槛精确匹配不受影响，CB-6③）；
-    - 与 B4 绑定交付（BACKFILL_NEEDS_B4）：B4 未验收回填不得启用——本批同批交付，
-      开关开启；B4 若被回滚，置 False 即禁用。
-    """
-    if not BACKFILL_NEEDS_B4:
-        return _redirect("/iterate", err="回填加速未启用：该入口与 B4（试跑/版本隔离账户）绑定验收，B4 未验收前不得启用")
+    """用指定版本逐日回填，保留来源并防止同日重复记录。"""
     version = version.strip()
     if version not in analyzer.list_strategies() or not version.startswith("v"):
         return _redirect("/iterate", err=f"策略版本不存在: {version}")
@@ -1050,123 +1036,99 @@ def iterate_backfill(request: Request, version: str = Form("v1"), days: str = Fo
         from ..backfill import run_decisions
 
         r = run_decisions(syms, n_days, version, progress=jobs.report)
+        count = evaluator.evaluate_pending()
         text = (f"回填加速完成（{version} × {n_days} 交易日）：新增决策 {r['decisions']} 条"
-                f"（跳过已有 {r['skipped']} · 失败 {r['errors']}），记录均已标注 backfill")
+                f"（跳过已有 {r['skipped']} · 失败 {r['errors']}），记录均已标注 backfill。复盘新增或补齐 {count} 条")
         if r["errors"]:
             text += "。失败明细见任务进度条"
         return text
 
     if jobs.count_queued("回填加速"):
         return _redirect("/iterate", err="已有回填任务排队中，请等它完成")
-    jobs.submit("回填加速", task, resources=("llm",), exclusive=False)
+    jobs.submit("回填加速", task, resources=("llm","quote"), exclusive=False)
     return _redirect("/iterate",
                      msg=f"已提交回填加速（{version} × {n_days} 天 ≈ {calls} 次调用，约 {cost} 元，估算；"
-                         "进度见顶部任务条）。回填只补决策与 T+5 跟踪，不进模拟盘、不改默认版本")
+                         "进度见顶部任务条）。回填只补决策与 T+5 跟踪，默认版本不变")
 
-
-
-def _mask_key(key: str | None) -> str:
-    if not key:
-        return ""
-    return f"••••••{key[-4:]}" if len(key) > 8 else "••••••"
 
 
 @router.get("/quotes")
 def quotes():
-    """自选股实时价格 + 各股最新决策摘要（轮询接口，行情 4 秒缓存，决策实时读库）。
-
-    decisions 供看板把分析完成后的新决策徽章局部上屏（DECISION-6 / 批次一 L4-7①
-    挂账）：任务完成 toast 说"完成了"的同时，5 秒轮询顺带把该行徽章换新，无需整页刷新。
-    """
-    from datetime import datetime
-
-    with get_db() as db:
-        symbols = [r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall()]
-    data = cache.cached("quotes", 4, lambda: em.batch_spot(symbols))
-    return JSONResponse(
-        {"quotes": data, "decisions": _latest_analysis_map(),
-         "time": datetime.now().strftime("%H:%M:%S")}
-    )
+    """报价时间为实际抓取时间；决策实时读库，不随价格缓存。"""
+    symbols = sorted(_watchlist_names())
+    snapshot = watch_quotes.snapshot(symbols)
+    data = dict(snapshot["quotes"]) if snapshot else {}
+    return JSONResponse({
+        "ok": snapshot is not None, "quotes": data, "decisions": _latest_analysis_map(),
+        "pending": bool(snapshot and snapshot.get("pending")),
+        "time": snapshot["time"] if snapshot else None,
+        "source": snapshot["source"] if snapshot else None,
+        "missing": [s for s in symbols if s not in data],
+    })
 
 
 @router.post("/quotes/refresh")
 def quotes_refresh():
-    """手动强制刷新：清缓存后立即重新拉取行情。"""
-    from datetime import datetime
-
-    cache.invalidate("quotes")
+    """强制刷新和轮询共用同一个快照，避免下一轮退回旧价格。"""
+    cache.invalidate("quotes:")
     cache.invalidate("spot:")
-    with get_db() as db:
-        symbols = [r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall()]
-    data = em.batch_spot(symbols)
-    return JSONResponse(
-        {"quotes": data, "decisions": _latest_analysis_map(),
-         "time": datetime.now().strftime("%H:%M:%S")}
-    )
+    return quotes()
 
 
 @router.get("/scan", response_class=HTMLResponse)
 def scan(request: Request, err: str | None = None, msg: str | None = None,
-         sort: str | None = None, direction: str | None = Query(None, alias="dir")):
-    from ..scanner import market_scan
+         sort: str | None = None, direction: str | None = Query(None, alias="dir"),
+         style: Literal["", "momentum", "trend", "reversal"] = "",
+         q: str = Query("", max_length=32), page: int = Query(1, ge=1, le=1000)):
+    from ..datasource import listings
+    from ..scanner import candidate_pages, market_scan
 
-    overview = market.market_overview()
-    boards = cache.cached("boards", 120, em.all_boards)
-    top_boards = sorted(
-        (b for b in boards.values() if isinstance(b.get("pct_change"), (int, float))),
-        key=lambda b: -b["pct_change"],
-    )[:8]
-    scan_data = cache.cached("scan_candidates", 300, market_scan)
-    # 候选表排序（DECISION-8）：与抄底页同一套服务端参数/白名单（A3 复用）；
-    # 不排序时保持 scanner 原序（按各风格命中强度），浅拷贝不写回共享缓存
+    snapshot, scan_state = live.read("listings:market", listings.market_snapshot)
+    boards, board_state = _boards() if scan_state != "failed" else ({}, "failed")
     sk = parse_sort(sort, direction, SCAN_SORT_FIELDS)
-    if sk:
-        scan_data = {**scan_data, "styles": [
-            {**st, "candidates": sort_rows(st["candidates"], sk[0], sk[1], SCAN_SORT_FIELDS)}
-            for st in scan_data["styles"]
-        ]}
-    # 今日已精选的分析结果（含理由，供扫描页展示证据链）
-    from ..db import loads
-
-    with get_db() as db:
-        today_rows = []
-        for r in db.execute(
-            """SELECT id, symbol, name, decision, confidence, reasons, summary, created_at
-               FROM analyses WHERE created_at >= date('now','localtime') ORDER BY id DESC LIMIT 20"""
-        ).fetchall():
-            row = dict(r)
-            row["reasons"] = (loads(row["reasons"]) or [])[:2]
-            today_rows.append(row)
-    # 策略历史表现锚点（可靠性参考）
-    stats_rows = stats.strategy_stats()
-    # 已自选集合（L4B-3）：板块成份股行内「加自选」按钮对已自选股显示"已自选"标注
-    with get_db() as db:
-        watch_symbols = sorted(r["symbol"] for r in db.execute("SELECT symbol FROM watchlist").fetchall())
+    query = q.strip()
+    data = None
+    if snapshot:
+        # 只在内存中筛选。行情换代时立即重算，板块加载速度不影响候选。
+        key = f"scan:{snapshot['date']}:{snapshot['fetched']}:{id(snapshot)}"
+        data = cache.cached(key, 120, lambda: market_scan(snapshot))
+        if sk:
+            data = {**data, "styles": [
+                {**st, "candidates": sort_rows(st["candidates"], *sk, SCAN_SORT_FIELDS)}
+                for st in data["styles"]
+            ]}
+        data = candidate_pages(data, style, query, page)
+    elif scan_state == "ready":
+        scan_state = "failed"
+    sort_key, sort_dir = sk or ("", "")
+    params = {"sort": sort_key, "dir": sort_dir} if sk else {}
+    if query:
+        params["q"] = query
     return templates.TemplateResponse(
         request, "scan.html",
         {
-            "overview": overview, "top_boards": top_boards,
-            "scan": scan_data, "today_results": today_rows,
-            "stats_rows": stats_rows,
-            "badge": DECISION_BADGE, "err": err, "msg": msg,
-            "sort_key": sk[0] if sk else "", "sort_dir": sk[1] if sk else "",
-            "dir_labels": SORT_DIR_LABELS[sk[0]] if sk else ("涨幅最高优先", "跌幅最深优先"),
-            "th_links": _sort_th_links(sk[0] if sk else None, sk[1] if sk else None, "/scan", SCAN_SORT_FIELDS),
-            "board_options": _board_options(boards),
-            "watch_symbols": watch_symbols,
-            # 表单 action 透传当前排序（L2B-1 同根因横向：精选 POST 后回 /scan 不丢排序）
-            "scan_qs": f"sort={sk[0]}&dir={sk[1]}" if sk else "",
+            "boards": boards or {}, "board_state": board_state, "scan_state": scan_state,
+            "scan": data, "err": err, "msg": msg, "query": query,
+            "llm_ok": bool(analyzer.llm_config()["api_key"]),
+            "sort_key": sort_key, "sort_dir": sort_dir,
+            "th_links": _sort_th_links(sort_key, sort_dir, "/scan", SCAN_SORT_FIELDS),
+            "watch_symbols": sorted(_watchlist_names()),
+            "scan_qs": urlencode(params), "filter_qs": urlencode({"q": query}) if query else "",
         },
     )
 
 
 @router.post("/scan/analyze")
-def scan_analyze(request: Request, n: int = Form(5)):
+def scan_analyze(request: Request, n: int = Form(5, ge=1, le=10)):
     from ..scanner import analyze_top
+
+    if not analyzer.llm_config()["api_key"]:
+        return _redirect(_page_back(request,"/scan"),err="请在系统设置中配置模型后再开始分析")
 
     def task():
         r = analyze_top(n)
-        return f"精选完成：成功 {r['analyzed']} · 失败 {r['errors']}"
+        pending = f" · 资金待核 {r['partial']}" if r.get("partial") else ""
+        return f"精选完成：成功 {r['analyzed']} · 失败 {r['errors']}{pending}"
 
     # 稳定任务名（DECISION-13 堵缺口#4：原名内嵌 n，不同 n 即不同名可并发抢 LLM 配额）；
     # 资源声明 llm 池
@@ -1175,121 +1137,32 @@ def scan_analyze(request: Request, n: int = Form(5)):
     return _redirect(_page_back(request, "/scan"), msg=f"已提交精选前 {n} 只，后台运行中（完成后顶部通知）")
 
 
-# 板块代码形态（东财行业/概念板块统一 BK+数字）；用于 /board/{code} 白名单校验防注入
-_BOARD_CODE_RE = re.compile(r"^BK\d{4,6}$")
+def _bottom_refresh():
+    """先展示库中的观察记录，后台用已核验的本地日线复核。"""
+    from .. import bottom
 
-
-@router.get("/boards")
-def boards_list():
-    """全部板块清单（行业+概念），板块选择器数据接口（DECISION-8）。
-
-    与 /scan 页共用同一 TTL 缓存（cache key=boards，120 秒）；行情源故障降级为
-    ok=False + 人话错误，不抛 500。
-    """
-    try:
-        boards = cache.cached("boards", 120, em.all_boards)
-    except Exception as e:
-        log.warning("板块清单拉取失败: %s", e)
-        return JSONResponse({"ok": False, "error": "板块清单拉取失败（行情源异常），请稍后再试", "boards": []})
-    return JSONResponse({"ok": True, "boards": _board_options(boards)})
-
-
-@router.get("/board/{code}")
-def board_constituents_view(code: str):
-    """板块成份股行情表现（DECISION-8 全量板块选择器）：任意板块可查，不限当日强势。
-
-    数据源 em.board_constituents（按当日涨跌幅降序，pz=100 单页上限一次拉全），
-    TTL 缓存 120 秒；code 白名单（BK+数字）防注入；行情源故障返回人话错误不抛 500。
-    """
-    code = code.strip().upper()
-    if not _BOARD_CODE_RE.fullmatch(code):
-        return JSONResponse({"ok": False, "error": "板块代码格式无效"})
-    try:
-        rows = cache.cached(f"board:cons:{code}", 120, lambda: em.board_constituents(code, limit=100))
-    except Exception as e:
-        log.warning("板块成份股拉取失败 %s: %s", code, e)
-        return JSONResponse({"ok": False, "error": "板块成份股拉取失败（行情源异常），请稍后再试"})
-    return JSONResponse({"ok": True, "code": code, "rows": rows})
-
-
-# —— L4B-10：/bottom 心跳后台化（看板 A6 stale-while-revalidate 等价应用）。
-# 冷启动/缓存过期时 refresh_members 对在池成员逐只拉K（600+ 只实测 12~19s），原先
-# 同步阻塞首请求。改为：cache.peek 未命中 → 后台单飞线程刷新（完成后自然写回 TTL 缓存），
-# 页面立即用 DB 里上次扫描结果渲染（watch_rows 纯 DB 读，不拉网），前端提示条+轮询换新。
-_bh_lock = threading.Lock()
-_bh_active = False
-
-
-def _in_pytest() -> bool:
-    """R-1 守卫：是否处于 pytest 进程内。
-
-    pytest 运行时自动设置 PYTEST_CURRENT_TEST 且整个进程存续期常驻（不随单个测试
-    结束清除），对「daemon 心跳线程在 monkeypatch 恢复后/测试收尾时才真正执行
-    refresh_members（真拉K + UPDATE 共享 bottom_watchlist 全表）」的延迟场景天然
-    覆盖，业务侧零配置；选它而非自定义 env（如 STOCK_MONITOR_NO_HEARTBEAT）是因
-    为后者需要每个测试入口配合设置，漏配即失效。模块级函数便于测试覆写。
-    """
-    return "PYTEST_CURRENT_TEST" in os.environ
-
-
-def _bottom_heartbeat_async() -> None:
-    """后台单飞刷新抄底名单心跳（同一时刻仅一个线程，防重复拉K）。
-
-    R-1 守卫：pytest 进程内不起后台线程——心跳会绕过 tmp_db 隔离写真实共享库
-    （回归实测：574 测试运行窗口内 bottom_watchlist 631 行 updated_at 被批量刷新、
-    库文件 sha256 变化）。页面语义不受影响：peek miss 仍渲染 stale 行 +
-    refreshing=True 提示条，依赖线程真实触发的测试显式覆写 _in_pytest。
-    """
-    if _in_pytest():
-        return
-    global _bh_active
-    with _bh_lock:
-        if _bh_active:
-            return
-        _bh_active = True
-
-    def _run():
-        global _bh_active
+    def refresh():
         try:
-            from .. import bottom as bottom_mod
+            counts = bottom.refresh_members()
+        except Exception:
+            log.exception("无法刷新观察名单")
+            counts = {"unavailable": True}
+        incomplete = counts.get("unavailable") or counts.get("failed") and not counts.get("refreshed")
+        cache.store("bottom:watch", 60 if incomplete else bottom.cache_ttl(), counts)
+        return counts
 
-            cache.cached("bottom:watch", bottom_mod.cache_ttl(), bottom_mod.refresh_members)
-            log.info("抄底名单后台心跳完成")
-        except Exception as e:
-            log.warning("抄底名单后台心跳失败: %s", e)
-        finally:
-            with _bh_lock:
-                _bh_active = False
-
-    threading.Thread(target=_run, daemon=True, name="bottom-heartbeat").start()
+    return live.read("bottom:watch", refresh)
 
 
 @router.get("/bottom", response_class=HTMLResponse)
 def bottom(request: Request, err: str | None = None, msg: str | None = None,
            sort: str | None = None, direction: str | None = Query(None, alias="dir")):
-    """抄底观察名单：粘性状态机（阴跌中→已现止跌→收复MA20→出池），进池后不因转涨丢失。
-
-    视图（DECISION-7）：默认 = 全场按近20日跌幅（最深在前）的「重点前 20」，修复 A-06
-    组内榜一误导（全场最深必在第 1 行）；其余按状态分组折叠、真懒加载（默认页不渲染
-    600+ 行，展开才拉 /bottom/group）。带合法 sort 参数 = 全场数据平铺排序（状态分组
-    不生效——TA-8：排序语义必须全场一致）。query 参数是排序状态唯一事实源（TA-9）。
-
-    L4B-10 冷启动：心跳缓存命中（TTL 内）照旧同步拿刷新计数；未命中（服务刚启动/
-    数据过期）不再阻塞 12~19s——后台单飞刷新，页面先用上次扫描结果渲染（stale），
-    顶部提示条 + 前端轮询自动换新（local 换新不整页导航，T4 同款保护）。
-    """
+    """重点前 20 只优先，剩余按状态懒加载；指定排序时按全场排序后分页。"""
     from .. import bottom as bottom_mod
-    from ..db import get_setting
 
-    refresh = cache.peek("bottom:watch")
-    refreshing = refresh is None
-    if refreshing:
-        _bottom_heartbeat_async()
+    refresh, state = _bottom_refresh()
+    refreshing = state == "loading"
     rows = bottom_mod.watch_rows()
-    latest = bottom_mod.latest_analyses([r["symbol"] for r in rows])
-    # 渲染前浅拷贝：不把展示字段写进共享缓存对象
-    rows = [{**r, "analysis": latest.get(r["symbol"])} for r in rows]
-    boards = bottom_mod.board_map() if rows else {}  # 空名单不发板块清单请求
     sk = parse_sort(sort, direction, BOTTOM_SORT_FIELDS)
     flat = sk is not None
     group_counts = None
@@ -1308,13 +1181,17 @@ def bottom(request: Request, err: str | None = None, msg: str | None = None,
         group_counts = {st: sum(1 for r in rest if r["status"] == st)
                         for st in ("falling", "stabilizing", "recovered")}
         rows = rows[:20]
+    # 排序和分页后只查本页分析。板块是详情附加项，慢源不阻塞主表或懒加载。
+    latest = bottom_mod.latest_analyses([r["symbol"] for r in rows])
+    rows = [{**r, "analysis": latest.get(r["symbol"])} for r in rows]
+    boards, board_state = _bottom_boards() if rows else ({}, "ready")
     return templates.TemplateResponse(
         request, "bottom.html",
-        {"rows": rows, "refresh": refresh, "refreshing": refreshing,
+        {"rows": rows, "refresh": refresh, "refreshing": refreshing, "scheduler": get_settings().scheduler_enabled,
          "exited_n": bottom_mod.exited_count(),
          "full_scan_at": get_setting(bottom_mod.FULL_SCAN_KEY),
          "status_label": bottom_mod.STATUS_LABEL, "today_rows": bottom_mod.today_records(),
-         "boards": boards,
+         "boards": boards or {}, "board_state": board_state,
          "badge": DECISION_BADGE, "llm_ok": bool(analyzer.llm_config()["api_key"]),
          "err": err, "msg": msg,
          "flat": flat, "sort_key": sk[0] if sk else "", "sort_dir": sk[1] if sk else "",
@@ -1378,7 +1255,7 @@ def bottom_group(request: Request, status: str = "", sort: str | None = None,
         return HTMLResponse('<tr><td colspan="7" class="muted">没有更多了</td></tr>')
     latest = bottom_mod.latest_analyses([r["symbol"] for r in page])
     page = [{**r, "analysis": latest.get(r["symbol"])} for r in page]
-    boards = bottom_mod.board_map() if page else {}
+    boards, _ = _bottom_boards()
     remaining = total - offset - len(page)
     more = None
     if remaining > 0:
@@ -1386,7 +1263,7 @@ def bottom_group(request: Request, status: str = "", sort: str | None = None,
                 "offset": offset + len(page), "remaining": remaining}
     return templates.TemplateResponse(
         request, "_bottom_rows.html",
-        {"rows": page, "boards": boards, "status_label": bottom_mod.STATUS_LABEL,
+        {"rows": page, "boards": boards or {}, "status_label": bottom_mod.STATUS_LABEL,
          "badge": DECISION_BADGE, "llm_ok": bool(analyzer.llm_config()["api_key"]),
          "qs": qs, "more": more},
     )
@@ -1439,22 +1316,19 @@ def bottom_watch_add(request: Request, symbol: str = Form(...)):
 
 @router.post("/bottom/scan/full")
 def bottom_full_scan(request: Request):
-    """后台跑全市场完美扫描：全清单逐只日K → 进池/流转/出池（约 3~6 分钟，零预筛盲区）。"""
-    from .. import bottom as bottom_mod
+    """同步缺失日线并批量更新抄底观察名单。"""
+    from ..scheduler import sync_market
 
-    def task():
-        r = bottom_mod.full_scan()
-        return (f"全市场扫描完成：清单 {r['universe']} 只、K线成功 {r['kline_ok']}（失败 {r['kline_failed']}），"
-                f"新入池 {r['entered']}、状态流转 {r['transitions']}、出池 {r['exited']}")
-
-    if jobs.submit("抄底全市场扫描", task, resources=("quote",)) is None:
-        return _redirect(_bottom_back(request), err="全市场扫描已在进行中")
-    return _redirect(_bottom_back(request), msg="已提交全市场扫描（约3-5分钟），完成后顶部通知")
+    if jobs.find_running("日线同步") or jobs.submit(
+        "抄底全市场扫描", lambda: sync_market(scan=True), resources=("quote",)
+    ) is None:
+        return _redirect(_bottom_back(request), err="日线同步或全市场扫描已在进行中")
+    return _redirect(_bottom_back(request), msg="已提交全市场扫描，正在检查本地日线并同步缺失交易日，完成后顶部通知")
 
 
 @router.post("/bottom/analyze/{symbol}")
 def bottom_analyze(symbol: str, request: Request):
-    """提交单股抄底评估：只出分析与建议，不进模拟盘（复盘页自动跟踪 T+5 验证）。
+    """提交单股抄底评估：只出分析与建议（复盘页自动跟踪 T+5 验证）。
 
     同股防双跑（L2C-1）：除同名任务互斥外，与批量/日循环/精选/单股共享同股互斥登记。
     """
@@ -1484,98 +1358,10 @@ def bottom_analyze(symbol: str, request: Request):
             # 用最新 K 线重算证据：页面缓存最长 1 小时，旧值会与实时【技术指标】段矛盾
             ev = bottom_mod.analyze_evidence(symbol)
             record = analyzer.analyze(symbol, strategy_version="bottom", extra_evidence=ev)
-            return f"{record['name']} 抄底评估: {DECISION_BADGE[record['decision']]} ({record['confidence']:.0%})"
+            return f"{record['name']} 抄底评估: {_analysis_message(record)}"
         finally:
             jobs.release_symbol(symbol, "抄底评估")
 
     if jobs.submit(f"bottom-analyze:{symbol}", task, resources=("llm",)) is None:
         return _redirect(_bottom_back(request), err=f"{symbol} 已在分析中，请稍候")
     return _redirect(_bottom_back(request), msg=f"已提交 {symbol} 抄底评估，正在后台运行（完成后顶部通知）")
-
-
-@router.get("/settings", response_class=HTMLResponse)
-def settings_page(request: Request, err: str | None = None, msg: str | None = None):
-    from ..db import get_setting
-
-    cfg = analyzer.llm_config()
-    return templates.TemplateResponse(
-        request, "settings.html",
-        {
-            "base_url": get_setting("llm_base_url") or cfg["base_url"],
-            "model": get_setting("llm_model") or cfg["model"],
-            "timeout": cfg["timeout"],
-            "saved_key": get_setting("llm_api_key"),
-            "masked_key": _mask_key(cfg["api_key"]),
-            "configured": bool(cfg["api_key"]),
-            "env_key_exists": bool(get_settings().llm_api_key),
-            # 默认策略版本（DECISION-17 人工切换入口）：当前值 + 全部可选模板
-            "versions": analyzer.list_strategies(),
-            "default_version": analyzer.default_version(),
-            "err": err, "msg": msg,
-        },
-    )
-
-
-@router.post("/settings/default-version")
-def settings_default_version(request: Request, version: str = Form(...)):
-    """默认策略版本人工切换（DECISION-17）：系统里唯一的切换写入入口。
-
-    安全红线（任务书 B.7）：系统任何情况下不自动切换默认版本——定时任务/迭代提案/
-    分析链路均无写该键的路径（可全仓 grep default_strategy_version 验证，仅
-    analyzer.set_default_version 写入且只被本路由调用）；切换动作在服务日志显式记录。
-    """
-    version = version.strip()
-    if version not in analyzer.list_strategies():
-        return _redirect("/settings", err=f"策略模板不存在，切换被拒绝: {version}")
-    prev = analyzer.default_version()
-    if version == prev:
-        return _redirect("/settings", msg=f"默认策略版本已是 {version}，无需切换")
-    analyzer.set_default_version(version)
-    return _redirect("/settings",
-                     msg=f"默认策略版本已切换：{prev} → {version}（人工操作，已记入服务日志；"
-                         "系统不会自动切换/切回，日循环与单股分析即刻使用新默认版本）")
-
-
-@router.post("/settings/save")
-def settings_save(request: Request, base_url: str = Form(""), model: str = Form(""),
-                  api_key: str = Form(""), llm_timeout: str = Form("")):
-    base_url, model, api_key = base_url.strip(), model.strip(), api_key.strip()
-    if not base_url.startswith(("http://", "https://")):
-        return _redirect("/settings", err="Base URL 必须以 http:// 或 https:// 开头")
-    set_setting("llm_base_url", analyzer.normalize_base_url(base_url))
-    set_setting("llm_model", model)
-    if llm_timeout.strip():
-        try:
-            timeout = int(llm_timeout)
-            if not (5 <= timeout <= 600):
-                raise ValueError
-            set_setting("llm_timeout", str(timeout))
-        except ValueError:
-            return _redirect("/settings", err="超时秒数须为 5~600 的整数")
-    if api_key:  # 留空表示不修改已保存的 key
-        set_setting("llm_api_key", api_key)
-    return _redirect("/settings", msg="已保存")
-
-
-@router.post("/settings/test")
-def settings_test(request: Request, base_url: str = Form(""), model: str = Form(""),
-                  api_key: str = Form("")):
-    """用表单当前值测试（留空的字段回退到已保存配置），不落库。"""
-    saved = analyzer.llm_config()
-    cfg = {
-        "base_url": base_url.strip() or saved["base_url"],
-        "model": model.strip() or saved["model"],
-        "api_key": api_key.strip() or saved["api_key"],
-        "timeout": saved["timeout"],
-    }
-    try:
-        reply = analyzer.chat_llm("你是连通性测试助手。", '请只回复 JSON: {"ok": true}', cfg=cfg)
-        import json as _json
-
-        parsed = _json.loads(reply.strip().removeprefix("```json").removesuffix("```").strip())
-        if not isinstance(parsed, dict) or "ok" not in parsed:
-            raise ValueError(f"返回内容异常: {reply[:100]}")
-        return _redirect("/settings", msg=f"连接成功，模型 {cfg['model']} 返回正常")
-    except Exception as e:
-        log.warning("LLM 连接测试失败: %s", e)
-        return _redirect("/settings", err="连接失败：请检查 Base URL、模型名与 API Key 是否正确（详见服务日志）")

@@ -1,0 +1,21 @@
+<section class="card">
+<div class="rd-line"><h2>{{ '盘中' if intraday else '收盘' }}行业扩散 · {{ total }} 个行业</h2><span class="muted">{{ report.source or '' }} {{ report.asof }}</span></div>
+{% if report.market %}<p>可比覆盖 {{ report.coverage }} / {{ report.pool }} 只 · 全市场 2 倍量占比 {{ num(report.market.hot_pct,'%') }} · 量倍数中位 {{ num(report.market.median_vr,'×') }}。{{ report.message }}</p>{% endif %}
+<p>按 2 倍量占比排序，行业少于 10 只仅列明细。{% if intraday %}先后按首次观测分钟，盘中不比较全天份额。{% else %}先后按最近最多 3 个可比日首次放量时间，同日不分先后。份额以同一组可比股票成交额计算，剔头后移除当日最大股。{% endif %}</p>
+{% for s in rows %}
+<article class="vol-sector">
+<div class="rd-line"><h2><a href="{{ link(mode='live' if intraday else 'daily',industry=s.industry,day=selected) }}">{{ s.industry }} →</a> <em class="{{ 'rd-risk' if s.weak }}">{{ s.state }}</em></h2><span>{{ s.hot }} / {{ s.n }} 只达 2 倍 · {{ num(s.hot_pct,'%') }} · 较市场 {{ num(s.relative,' 点',true) }}</span></div>
+<div class="rd-meter"><i style="width:{{ s.hot_pct }}%"></i></div>
+<div class="vol-two">
+<div><p>首倍 {{ s.first }} · 3 倍 {{ s.triple }} · 5 倍 {{ s.five }} · 放量未涨 {{ s.quiet }}{% if not intraday %} · 3 日新增 {{ s.new3 if s.new3 is number else '—' }}{% endif %}</p>
+<p>量倍数中位 {{ num(s.median_vr,'×') }} · 涨跌中位 {{ num(s.median_pct,'%',true) }} · 成交额份额 {{ num(s.share,'%') }}</p>
+{% if not intraday %}
+<p>份额 / 剔头后 · 较昨日 {{ num(s.prev_ratio,'×') }} / {{ num(s.prev_ex_top,'×') }}（{{ s.prev_n }} 只）<br>较前 5 日均值 {{ num(s.ratio,'×') }} / {{ num(s.ex_top,'×') }}（{{ s.share_n }} 只） · 最大股 {{ s.top }}</p>
+{% endif %}</div>
+<div>{% for label,group in [('首批',s.first_batch),('随后',s.followers)] %}<p>{{ label }}　{% for a in group %}
+<a href="{{ link(mode='live' if intraday else 'daily',q=a.symbol,day=a.day,archive=intraday) }}">{{ a.name or a.symbol }} {{ a.asof[11:16] if intraday else a.day[5:] }} {{ num(a.vr,'×') }}</a>　
+{% else %}暂无可核实记录{% endfor %}</p>{% endfor %}</div>
+</div>
+</article>
+{% else %}<p>暂无匹配行业，历史成分缺失时不套用最新名单。</p>{% endfor %}
+</section>

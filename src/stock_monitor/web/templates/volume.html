@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}{{ q ~ ' · ' if q }}全市场量能 · {{ modes[mode] }}{% endblock %}
+{% macro num(v, unit='', signed=false, n=2) -%}
+{% if v is number %}<span class="{{ 'up' if signed and v>0 else 'down' if signed and v<0 else '' }}">{{ (('%+' if signed else '%') ~ '.' ~ n ~ 'f')|format(v) }}{{ unit }}</span>{% else %}—{% endif %}
+{%- endmacro %}
+{% macro lots(v) -%}{{ num(v/10000,' 万手') if v is number and v>=10000 else num(v,' 手',false,0) }}{%- endmacro %}
+{% macro cash(v) -%}{{ num(v*10000,' 万') if v is number and v<1 else num(v,' 亿') }}{%- endmacro %}
+{% macro tags(labels) -%}
+{% for label in labels %}<em class="{{ 'rd-risk' if label in ['高位巨量','高位回落','放量大跌','放量破位','放量下跌'] }}" title="{{ rules.get(label,'') }}">{{ label }}</em> {% else %}<span class="muted">无标签</span>{% endfor %}
+{%- endmacro %}
+{% macro stock(r) -%}
+<a class="rd-stock" href="{{ link(q=r.symbol,day=selected if selected in daily_dates else '') }}">{{ r.name or r.symbol }}</a>
+{% if r.name %}<span class="rd-code">{{ r.symbol }}</span>{% endif %}{% if r.symbol in watch %} <em>{{ '持仓' if watch[r.symbol].held else '自选' }}</em>{% endif %}
+{%- endmacro %}
+{% block body %}
+<link rel="stylesheet" href="/static/radar.css">
+<link rel="stylesheet" href="/static/volume.css">
+<section class="rd vol" id="radar-board" {% if pending %}data-pending{% endif %}>
+<header class="rd-header">
+<div><h1>全市场量能</h1><span class="muted">沪深 A 股 · {{ selected or '等待日线' }} · 上海时间</span></div>
+<div class="rd-flex">
+{% if selected %}<a href="{{ url(day=selected,page=page) }}">固定本日链接</a>{% endif %}
+<a class="btn" href="/radar/close?all_rows=true&amp;q={{ symbol }}">最新 14 类收盘形态 →</a>
+</div>
+</header>
+<nav class="rd-chips vol-tabs" aria-label="量能视图">
+{% for k,v in modes.items() %}<a href="{{ link(mode=k,q=(symbol or q) if k in ['daily','tracking','live'] and mode in ['daily','tracking','live'] else '',day=day if day in daily_dates else '') }}" {{ 'aria-current=page' if mode==k }}>{{ v }}</a>{% endfor %}
+</nav>
+{% if pending %}<div class="rd-note" role="status">正在核对本地日线与量能基线，完成后自动更新…</div>
+{% elif failed %}<div class="alert">本地计算失败，30 秒后可<a href="{{ url() }}">重试</a>。<a href="/settings">查看同步状态</a></div>
+{% elif error %}<div class="alert">{{ error }} <a href="{{ link(mode=mode,q=q) }}">返回最新日期</a> · <a href="/settings">检查同步</a></div>
+{% else %}
+{% if report.state in ['stale','error','empty'] and mode!='live' %}<div class="alert">{{ report.message }} <a href="/settings">检查同步</a></div>{% endif %}
+{% set list_mode = mode in ['daily','tracking','live'] %}
+{% if mode=='daily' and not symbol %}
+<section class="rd-summary" aria-label="全市场概况">
+<div><span>主池 · {{ report.regime }}</span><strong>{{ report.pool }}</strong><small>上涨 {{ num(report.breadth,'%',false,1) }}</small></div>
+{% for k in ['首日放量','持续高量','5倍量','首日缩量','较昨日减半'] %}
+<a href="{{ link(day=selected,rule=k) }}"><span>{{ k }}</span><strong>{{ report.counts.get(k,0) }}</strong><small>{{ rules[k] }}</small></a>
+{% endfor %}
+</section>
+{% endif %}
+{% if mode=='live' %}
+<div class="rd-feed">
+<div class="rd-line"><b class="rd-status {{ report.state }}">{{ '首次越线档案' if archive else '盘中累计量' }}</b><span>{{ report.source or '' }} {{ report.asof or selected }}</span></div>
+<p>{{ report.message or '回看首次采到的记录' }}。与前 20 日全天中位量及昨日全天比较，盘中不推算全天缩量。</p>
+<div class="rd-stats"><span>{{ '越线记录' if archive else '命中证券' }}<b>{{ observations }}</b></span><span>其中历史低流动性<b>{{ low }}</b></span>{% if active %}<span>当前可比<b>{{ report.pool }}</b></span>{% endif %}</div>
+<div class="rd-flex">{% if archive %}<a class="btn" href="{{ link(mode='live',q=q) }}">检查最新采样</a>{% else %}<a class="btn" href="{{ url(archive=true,sort='recent') }}">今日首次越线档案</a>{% endif %}<a class="btn" href="{{ link(mode='sectors',intraday=true) }}">盘中行业扩散 →</a></div>
+</div>
+{% endif %}
+<section class="card vol-filter">
+<form class="rd-flex">
+<input type="hidden" name="mode" value="{{ mode }}">
+{% if mode=='live' and archive %}<input type="hidden" name="archive" value="true">{% endif %}
+{% if mode=='sectors' and intraday %}<input type="hidden" name="intraday" value="true">{% endif %}
+<select name="day" aria-label="观察日"><option value="">最新可用</option>{% for d in dates|reverse %}<option value="{{ d }}" {{ 'selected' if day==d }}>{{ d }}{{ ' · 短样本' if mode=='daily' and d not in daily_dates }}</option>{% endfor %}</select>
+<input type="search" name="q" maxlength="50" value="{{ symbol or q }}" placeholder="{{ '六位代码查诊断 / 名称' if list_mode else '搜索行业' if mode=='sectors' else '搜索量能类型' }}" aria-label="搜索">
+{% if list_mode %}
+{% if mode!='tracking' %}<select name="pool" aria-label="流动性分组">
+{% if mode=='live' %}<option value="all" {{ 'selected' if pool=='all' }}>全部可比</option>{% endif %}
+<option value="main" {{ 'selected' if pool=='main' }}>{{ '历史达线' if mode=='live' else '主池' }}</option>
+<option value="low" {{ 'selected' if pool=='low' }}>低流动性 {{ low if mode=='live' else report.low_rows|length }}</option></select>{% endif %}
+<select name="rule" aria-label="量能类型"><option value="">{{ '全部起点' if mode=='tracking' else '全部类型' }}</option>
+{% for tag in rules %}<option value="{{ tag }}" {{ 'selected' if tag==rule }}>{{ tag }} · {{ counts[tag] }}</option>{% endfor %}
+{% if rule and rule not in rules %}<option selected>{{ rule }}</option>{% endif %}</select>
+<select name="risk" aria-label="风险"><option value="all">全部风险</option><option value="risk" {{ 'selected' if risk=='risk' }}>风险标记</option><option value="normal" {{ 'selected' if risk=='normal' }}>无风险标记</option></select>
+<select name="industry" aria-label="行业"><option value="">全部行业</option>{% for name in industries %}<option {{ 'selected' if name==industry }}>{{ name }}</option>{% endfor %}</select>
+<select name="sort" aria-label="排序">{% for k,v in sorts.items() %}<option value="{{ k }}" {{ 'selected' if sort==k }}>{{ v }}</option>{% endfor %}</select>
+<label><input type="checkbox" name="watching" value="true" {{ 'checked' if watching }}> 只看自选</label>
+{% elif mode=='replay' %}<select name="h" aria-label="验证周期">{% for n in ['1','5','10','20'] %}<option value="{{ n }}" {{ 'selected' if h==n }}>T + {{ n }} 日</option>{% endfor %}</select>
+{% endif %}
+<button class="btn btn-primary">查询</button><a href="{{ link(mode=mode) }}">重置</a>
+</form>
+{% if mode=='daily' %}
+{% if not symbol %}
+<nav class="rd-chips" aria-label="常用筛选">{% for tag in ['首日放量','低位温和放量','较昨日翻倍','3倍量','5倍量','10倍量','连续加速','缩后再放','首日缩量','0.3倍量','20日天量','20日地量'] %}
+<a href="{{ url(rule='' if rule==tag else tag) }}" {{ 'aria-current=page' if rule==tag }}>{{ tag }} {{ counts[tag] }}</a>{% endfor %}</nav>
+{% endif %}
+{% if pool=='low' %}<p class="alert">低流动性观察 · 前 20 日中位额和当日成交额均未达 5,000 万元。极小基数易放大倍数，单列观察，未并入主池或回测。</p>
+{% elif not symbol %}<p>主池含无标签股票，前 20 日中位额或当日成交额达到 5,000 万元。<a href="{{ url(pool='low') }}">低流动性观察 {{ report.low_rows|length }} 只 →</a></p>{% endif %}
+{% if not report.source %}<p class="rd-note">缺少可靠的同日目录，保留代码和量价。名称、ST 或退市标记及行业未知。</p>{% endif %}
+{% elif mode=='tracking' %}<p>取截至所选日最近 21 个交易日内的最早触发，起点为首日放量、较昨日翻倍、3倍量、缩后再放、首日缩量或0.3倍量。跟踪期内重复命中不重置。按起点标签筛选，风险含当日风险标记与负反馈。未到期或路径中断显示 —。</p>
+{% elif mode=='live' %}<p>历史低流动性指前 20 日中位额不足 5,000 万元、当日累计额已达线。此组、累计量与档案均独立于原提醒和自动研究。</p>
+{% elif mode=='sectors' %}<p><a href="{{ link(mode='sectors',intraday=not intraday) }}">切换到{{ '收盘行业' if intraday else '当前盘中行业' }} →</a></p>{% endif %}
+{% if rule and rules.get(rule) %}<p>{{ rule }} · {{ rules[rule] }}</p>{% endif %}
+</section>
+{% if diagnosis %}{% include '_volume_diagnosis.html' %}{% endif %}
+{% if mode=='live' and symbol and not archive %}
+<div class="rd-note">{{ symbol }} ｜ {% if quote %}累计 {{ lots(quote.volume) }}，较前 20 日中位 {{ num(quote.daily_volume_ratio,'×') }}，较昨 {{ num(quote.vs_yesterday,'×') }} · {{ quote.liquidity }}{% else %}{{ issue or '本轮没有可核实的实时量能' }}{% endif %} · <a href="{{ url(archive=true,sort='recent') }}">查看本日首次记录</a></div>
+{% endif %}
+{% if mode=='sectors' %}{% include '_volume_sectors.html' %}
+{% elif mode=='replay' %}{% include '_volume_replay.html' %}
+{% elif not diagnosis or (not total and diagnosis.eligible) %}
+{% include '_volume_stocks.html' %}
+{% endif %}
+{% if pages>1 %}<nav class="rd-pages" aria-label="分页">
+{% if page>1 %}<a href="{{ url(page=page-1) }}">← 上一页</a>{% endif %}
+第 {{ page }} / {{ pages }} 页 · {{ total }} 条
+{% if page<pages %}<a href="{{ url(page=page+1) }}">下一页 →</a>{% endif %}
+</nav>{% endif %}
+{% if mode in ['daily','tracking'] %}<details class="card"><summary>规则与资料口径 · {{ rules|length }} 类可重叠</summary>
+<p>量倍数、额倍数分别使用此前 20 日中位数。要求 22 日连续有效、当日有价格区间、参考昨收衔接偏差小于 5%，同日目录可用时核验 ST、退市标记与收盘价。风险标记包括高位巨量、高位回落、放量大跌和放量破位。没有标记仍有风险。</p>
+{% for k,v in rules.items() %}<p><a href="{{ link(mode='daily',day=selected,rule=k) }}">{{ k }}</a> · {{ v }}</p>{% endfor %}</details>{% endif %}
+{% endif %}
+</section>
+{% if mode=='live' or (mode=='sectors' and intraday) %}<script defer src="/static/radar.js"></script>{% endif %}
+{% endblock %}

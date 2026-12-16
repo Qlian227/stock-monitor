@@ -1,0 +1,101 @@
+#scan { --sub:#52637b; }
+#scan [hidden] { display:none }
+#scan a { text-decoration:none }
+#scan a:hover { text-decoration:underline }
+.scan-head, .scan-head div, .scan-meta, .scan-tabs, .scan-tools, #scan form, .scan-pages, .scan-rule {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px;
+}
+.scan-head, .scan-meta, .scan-tools { justify-content:space-between }
+.scan-head h1 { margin:0; font-size:26px; line-height:1.2; }
+.scan-head div { gap:6px 20px }
+.scan-meta { margin:6px 0 16px; color:var(--sub); }
+.scan-meta strong { color:var(--ink) }
+.scan-main { padding:0; overflow:hidden }
+.scan-tools { padding:0 16px; gap:8px }
+.scan-tabs { gap:8px }
+.scan-tabs a { padding:16px 9px; color:var(--sub); font-weight:550; }
+.scan-tabs b { margin-left:5px; font:600 13px Menlo,Consolas,monospace }
+.scan-tabs a[aria-current], .scan-tabs a:hover { color:var(--blue); box-shadow:inset 0 -3px var(--blue) }
+#scan .scan-tabs a:hover { text-decoration:none }
+#scan #scan-filter { gap:6px; margin:8px 0 }
+#scan-filter input, #scan-filter select, #scan-filter button { height:34px; font-size:13px; }
+#scan-filter input[type=search] { border:1px solid #cfd7e4; border-radius:6px; background:white; padding:0 10px; width:156px; }
+#scan-filter .btn, .scan-board button:not(:disabled) { color:var(--blue); }
+.scan-rule { font-size:13px; line-height:1.7; color:var(--sub); padding:10px 18px; border-block:1px solid var(--line); background:#f6f8fc; }
+.scan-rule span:first-child, .scan-pages span:first-child { margin-right:auto }
+.scan-note { font-size:12.5px; color:var(--sub); padding:0 18px 14px }
+.scan-pages { padding:14px 18px; font-size:13px; color:var(--sub) }
+.scan-wait { text-align:center; color:var(--sub); padding:52px 14px; margin-top:12px }
+.scan-board th, .scan-board td { text-align:right; padding:10px; font-size:13px; }
+.scan-board th { color:var(--sub); }
+.scan-board th:first-child, .scan-board td:first-child { padding-left:18px }
+.scan-board th:last-child, .scan-board td:last-child { padding-right:18px }
+.scan-board :is(th,td):nth-child(-n+2), .scan-board.risk :is(th,td):nth-child(5) { text-align:left; white-space:normal }
+.scan-board td:first-child a { color:var(--ink); font-size:14px; font-weight:600 }
+.scan-board small { display:block; color:var(--muted); font:12px Menlo,Consolas,monospace; margin-top:2px; }
+.scan-board td:nth-child(4), .momentum td:nth-child(5), .trend td:nth-child(6), .reversal td:nth-child(6) { font-weight:650 }
+.scan-board button { padding:5px 9px; font-size:12px; }
+.scan-board button:disabled { color:var(--muted); background:#f7f9fb; border-color:transparent }
+.scan-extra { padding:14px 18px; }
+.scan-extra summary { color:var(--ink); font-size:15px; font-weight:600 }
+.scan-extra summary b { margin-left:4px; font:600 14px Menlo,monospace }
+.scan-extra summary span { margin-left:12px; font-weight:400 }
+.scan-extra p, #scan-model form { color:var(--sub); font-size:13px; }
+.scan-extra tr:last-child td { border-bottom:none }
+#scan-model input { vertical-align:middle; accent-color:var(--blue) }
+@media(max-width:880px){
+  .scan-tools { display:block; padding:0; }
+  .scan-tabs { justify-content:space-evenly; gap:0; border-bottom:1px solid var(--line); }
+  .scan-tabs a { text-align:center; padding:13px 2px; flex:1 }
+  #scan-filter { margin:10px 12px }
+  #scan-filter input[type=search] { flex:1 0 110px; min-width:0 }
+  .scan-rule { padding:10px 12px; gap:4px 12px }
+  .scan-extra { padding:12px }
+  .scan-board, .scan-board tbody { display:block }
+  .scan-board thead { display:none }
+  .scan-board tr {
+    display:grid; align-items:center; grid-template-columns:1.15fr 1fr 1fr 1.2fr;
+    grid-template-areas:"name name industry action" "price change ratio flow" "six six seven seven";
+    row-gap:8px; padding:12px; border-bottom:1px solid var(--line);
+  }
+  .scan-board.risk tr { grid-template-areas:"name name industry action" "price change why why" }
+  .scan-board.observe tr { grid-template-areas:"name name industry action" "price change ratio flow" }
+  .scan-board td, .scan-board td:nth-child(n) { padding:0; border:none; font-size:13px; text-align:left; overflow-wrap:anywhere; white-space:normal }
+  .scan-board td::before { display:block; color:var(--sub); font-weight:400; font-size:11px; margin-bottom:2px }
+  .scan-board td:nth-child(1) { grid-area:name }
+  .scan-board td:nth-child(2) { grid-area:industry }
+  .scan-board td:nth-child(3) { grid-area:price }
+  .scan-board td:nth-child(3)::before { content:"现价" }
+  .scan-board td:nth-child(4) { grid-area:change }
+  .scan-board td:nth-child(4)::before { content:"当日涨跌" }
+  .scan-board td:nth-child(5) { grid-area:ratio }
+  .scan-board td:nth-child(5)::before { content:"量比" }
+  .scan-board.risk td:nth-child(5) { grid-area:why; font-size:12px; }
+  .scan-board.risk td:nth-child(5)::before { content:none }
+  .scan-board td:nth-child(6), .scan-board td:nth-child(7) { grid-area:six; }
+  .scan-board td:nth-child(7) { grid-area:seven }
+  .momentum td:nth-child(6)::before { content:"换手率" }
+  .trend td:nth-child(6)::before { content:"60 日涨跌" }
+  .trend td:nth-child(7)::before { content:"市盈率" }
+  .reversal td:nth-child(6)::before, .momentum td:nth-child(7)::before { content:"5 日涨跌" }
+  .reversal td:nth-child(7)::before { content:"波动提示" }
+  .scan-main td:nth-child(8), .scan-board.observe td:nth-child(6) { grid-area:flow }
+  .scan-main td:nth-child(8)::before, .scan-board.observe td:nth-child(6)::before { content:"主力净入(万)" }
+  .scan-board td:last-child { grid-area:action; text-align:right }
+  .scan-board button { min-height:34px; }
+  .scan-pages, .scan-note { padding-left:12px; padding-right:12px }
+}
+@media(max-width:650px){
+  .scan-head { gap:8px 12px }
+  .scan-head h1 { font-size:22px }
+  .scan-head div { font-size:13px; gap:12px; }
+  .scan-meta { font-size:12px; gap:2px; margin:8px 0 10px; }
+  #scan-filter:has([name=dir]) { display:grid; grid-template-columns:1fr 1fr auto }
+  #scan-filter:has([name=dir]) input[type=search] { grid-column:span 2; width:100% }
+  #scan-filter:has([name=dir]) [name=dir] { grid-column:span 2 }
+  .scan-tabs,.scan-tabs b { font-size:13px; }
+  .scan-tabs b { margin:0 }
+  .scan-rule, .scan-extra span.muted { font-size:12px; }
+  .scan-pages { gap:6px; font-size:12px; }
+  .scan-pages a { padding:6px 8px }
+}

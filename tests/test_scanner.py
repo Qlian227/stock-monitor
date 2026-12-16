@@ -1,8 +1,8 @@
-"""市场扫描分风格粗筛与三档分类测试：合成盘中数据，不触网。"""
+"""全市场风格条件、风险提示及模型取样。合成数据，不访问外网。"""
 import pytest
 
-from stock_monitor import cache
-from stock_monitor.datasource import em
+from stock_monitor import cache, scanner
+from stock_monitor.datasource import listings
 from stock_monitor.scanner import market_scan
 
 
@@ -14,19 +14,14 @@ def row(symbol, name, price=10.0, pct=5.0, turnover=10.0, vr=3.0, main=5e7,
 
 @pytest.fixture
 def feed(monkeypatch):
-    """注入合成行情：第1页有数据、第2页空；板块表含「电子」。"""
-    boards = {"电子": {"name": "电子", "pct_change": 2.1, "up_count": 30, "down_count": 10}}
+    """所有风格使用同一份已校验行情。"""
 
     def _feed(rows):
         cache._cache.clear()
-        monkeypatch.setattr(em, "all_boards", lambda: boards)
 
-        def fake_get(path, params):
-            if params.get("pn", 1) > 1:
-                return {"data": {"total": 5558, "diff": []}}
-            return {"data": {"total": 5558, "diff": rows}}
-
-        monkeypatch.setattr(em, "_get", fake_get)
+        monkeypatch.setattr(listings, "market_snapshot", lambda: {
+            "rows": rows, "date": "2026-12-11", "requested": len(rows), "fetched": "15:10"
+        })
 
     return _feed
 
@@ -36,7 +31,7 @@ def styles_by_key(scan):
 
 
 class TestStylePools:
-    def test_momentum_filters_and_reasons(self, feed):
+    def test_momentum_filters_and_evidence(self, feed):
         feed([
             row("300001", "强势放量A", pct=5.0, vr=3.0, turnover=10.0, main=5e7),
             row("300002", "缩量B", pct=5.0, vr=1.0, turnover=10.0, main=5e7),      # 量比不足
@@ -47,10 +42,8 @@ class TestStylePools:
         cands = styles_by_key(scan)["momentum"]["candidates"]
         assert [c["symbol"] for c in cands] == ["300001"]
         c = cands[0]
-        assert c["reasons"][0] == "今日 +5.00%"
-        assert c["reasons"][1] == "量比 3.00 放量"
-        assert "主力净流入 +0.50亿" in c["reasons"][2]
-        assert "板块「电子」今日 +2.10%（30涨/10跌）" in c["reasons"][3]
+        assert c["pct_change"] == 5 and c["volume_ratio"] == 3
+        assert c["main_net"] == 5e7 and c["turnover"] == 10 and c["industry"] == "电子"
 
     def test_trend_filters(self, feed):
         feed([
@@ -62,7 +55,7 @@ class TestStylePools:
         scan = market_scan()
         cands = styles_by_key(scan)["trend"]["candidates"]
         assert [c["symbol"] for c in cands] == ["600001"]
-        assert "60日 +25.0% 趋势向上" in cands[0]["reasons"][0]
+        assert cands[0]["pct_60d"] == 25 and cands[0]["pe"] == 30
 
     def test_reversal_filters(self, feed):
         feed([
@@ -73,7 +66,7 @@ class TestStylePools:
         scan = market_scan()
         cands = styles_by_key(scan)["reversal"]["candidates"]
         assert [c["symbol"] for c in cands] == ["000001"]
-        assert "5日 -15.0% 深跌后今日 +1.00% 止跌" in cands[0]["reasons"][0]
+        assert cands[0]["pct_5d"] == -15 and cands[0]["pct_change"] == 1
 
     def test_st_and_low_price_excluded(self, feed):
         feed([
@@ -85,8 +78,8 @@ class TestStylePools:
         assert styles_by_key(scan)["momentum"]["candidates"] == []
 
 
-class TestThreeTierClassification:
-    def test_avoid_pool_signals(self, feed):
+class TestObservations:
+    def test_risk_pool_reports_observable_facts(self, feed):
         feed([
             row("400001", "ST风险", pct=4.9, vr=2.0, turnover=10.0, main=5e7),
             row("400002", "涨停封死", pct=10.0, vr=3.0, turnover=10.0, main=5e7),
@@ -94,30 +87,29 @@ class TestThreeTierClassification:
             row("400004", "深跌续跌", pct=-4.0, vr=3.0, turnover=10.0, main=5e7, pct5=-15.0),
         ])
         scan = market_scan()
-        avoid = {c["symbol"]: c["reasons"] for c in scan["avoid_pool"]}
-        assert set(avoid) == {"400001", "400002", "400003", "400004"}
-        assert avoid["400001"][0] == "ST/退市风险股"
-        assert "涨停封死" in avoid["400002"][0]
-        assert "放量出货嫌疑" in avoid["400003"][0]
-        assert "未见止跌信号" in avoid["400004"][0]
+        risk = {c["symbol"]: c["risk"] for c in scan["risk_pool"]}
+        assert set(risk) == {"400001", "400002", "400003", "400004"}
+        assert "ST" in risk["400001"]
+        assert "涨幅" in risk["400002"] and "涨停" not in risk["400002"]
+        assert "净流出 0.60 亿" in risk["400003"] and "出货" not in risk["400003"]
+        assert "5 日 -15.00%" in risk["400004"]
 
     def test_watch_pool_active_but_no_style(self, feed):
         feed([row("500001", "活跃观望", pct=5.0, vr=1.5, turnover=10.0, main=3e7, pct60=5.0, pct5=-6.0, pe=30.0)])
         scan = market_scan()
         assert [c["symbol"] for c in scan["watch_pool"]] == ["500001"]
-        assert any("未达任何风格门槛" in r for r in scan["watch_pool"][0]["reasons"])
+        assert scan["watch_count"] == 1 and scan["matched"] == 0
 
-    def test_buy_candidates_not_in_watch(self, feed):
+    def test_candidates_not_in_watch(self, feed):
         feed([row("300001", "强势放量A", pct=5.0, vr=3.0, turnover=10.0, main=5e7)])
         scan = market_scan()
-        assert scan["buy_pool"][0]["symbol"] == "300001"
+        assert scan["matched"] == 1
         assert scan["watch_pool"] == []
 
 
 class TestAnalyzeTop:
     def test_style_uses_own_strategy(self, feed, tmp_db, monkeypatch):
         from stock_monitor import analyzer
-        from stock_monitor.paper import engine
 
         feed([
             row("300001", "动量股", pct=5.0, vr=3.0, turnover=10.0, main=5e7),
@@ -132,7 +124,6 @@ class TestAnalyzeTop:
                     "decision": "hold", "confidence": 0.5, "strategy_version": strategy_version}
 
         monkeypatch.setattr(analyzer, "analyze", fake_analyze)
-        monkeypatch.setattr(engine, "handle_decision", lambda rec, **kw: None)
         from stock_monitor.scanner import analyze_top
         result = analyze_top(3)
         assert result["analyzed"] == 3
@@ -140,3 +131,92 @@ class TestAnalyzeTop:
         assert versions["300001"] == "momentum"
         assert versions["600001"] == "trend"
         assert versions["000001"] == "reversal"
+
+    def test_multiple_styles_call_model_once_per_stock(self, feed, tmp_db, monkeypatch):
+        from stock_monitor import analyzer
+
+        feed([
+            row("000001", "多风格", pct=4, vr=3, pct60=30, pct5=-12, pe=18),
+            row("000002", "动量", pct=6, vr=2),
+            row("000003", "趋势", pct=1, vr=1, pct60=19, pe=18),
+            row("000004", "止跌", pct=0, vr=1.5, pct5=-12),
+        ])
+        scan = market_scan()
+        assert scan["matched"] == 4 and sum(len(s["candidates"]) for s in scan["styles"]) == 6
+        calls = []
+
+        def fake(symbol, strategy_version):
+            calls.append((symbol, strategy_version))
+            return {"id": len(calls), "name": symbol, "decision": "hold", "confidence": .5}
+
+        monkeypatch.setattr(analyzer, "analyze", fake)
+        result = scanner.analyze_top(4)
+        assert result["analyzed"] == 4 and result["errors"] == 0
+        assert calls == [("000001", "momentum"), ("000002", "momentum"),
+                         ("000003", "trend"), ("000004", "reversal")]
+
+
+def test_full_universe_before_ranking_and_risk_sampling(feed):
+    # 旧版先取涨幅榜前 200，只会看到不能命中的大涨股，也会漏掉连续下跌样本。
+    feed([row(str(600000 + i), "样本", pct=10, vr=1) for i in range(230)] + [
+        row("300002", "命中", pct=4, vr=2),
+        row("300003", "活跃", pct=2, vr=1.1),
+        row("300004", "深跌续跌", pct=-4, pct5=-13),
+        row("300005", "多日急跌", pct=0, pct5=-12, vr=1.2),
+    ])
+    result = market_scan()
+    assert result["pool_size"] == 234
+    assert [c["symbol"] for c in styles_by_key(result)["momentum"]["candidates"]] == ["300002"]
+    assert [c["symbol"] for c in styles_by_key(result)["reversal"]["candidates"]] == ["300005"]
+    assert [c["symbol"] for c in result["watch_pool"]] == ["300003"]
+    assert len(result["risk_pool"]) == 12 and result["risk_count"] == 231
+    assert any(c["symbol"] == "300004" for c in result["risk_pool"])
+
+
+def test_missing_fields_and_non_finite_quotes(feed):
+    feed([
+        row("600001", "缺换手", turnover=None),
+        row("600002", "缺量比", vr="-"),
+        row("600003", "空价格", price=None),
+        row("600004", "坏价格", price=float("nan")),
+        row("600005", "主力", main=float("inf")),
+        row("600006", "缺必要项", vr=1, pct60=32, pe=float("nan")),
+        row("600007", "空涨幅", pct=None),
+        row("600008", "无报价", price=0),
+        row("600009", "合格", turnover=3, pct=3, vr=2, price=3),
+        row("无效代码", "无效"),
+    ])
+    result = market_scan()
+    assert result["pool_size"] == 5 and result["matched"] == 1
+    assert [c["symbol"] for c in styles_by_key(result)["momentum"]["candidates"]] == ["600009"]
+    assert not styles_by_key(result)["trend"]["candidates"]
+
+
+def test_pages_scope_and_search_are_read_only(feed):
+    feed([row(str(600000 + i), f"公司{i}", vr=2 + i / 100, industry="汽车" if i == 17 else "电子")
+          for i in range(45)])
+    scan = market_scan()
+    values = styles_by_key(scan)["momentum"]["candidates"]
+    assert len(values) == 45
+    second = scanner.candidate_pages(scan, "momentum", "", 2)
+    assert styles_by_key(second)["momentum"]["candidates"] == values[15:30]
+    for q in ("公司17", "汽车", "600017"):
+        page = scanner.candidate_pages(scan, "", q, 999)
+        hits = styles_by_key(page)["momentum"]
+        assert hits["page"] == 1 and hits["count"] == 1 and hits["pages"] == 1
+        assert [c["symbol"] for c in hits["candidates"]] == ["600017"]
+    assert len(styles_by_key(scan)["momentum"]["candidates"]) == 45
+
+
+def test_paid_action_requires_configuration_and_bounded_count(tmp_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from stock_monitor.main import app
+    from stock_monitor.web import routes
+
+    client = TestClient(app)
+    monkeypatch.setattr(routes.analyzer, "llm_config", lambda: {"api_key": ""})
+    monkeypatch.setattr(routes.jobs, "submit", lambda *a, **kw: pytest.fail("不得发起分析"))
+    response = client.post("/scan/analyze", data={"n": 5}, follow_redirects=False)
+    assert response.status_code == 303 and "err=" in response.headers["location"]
+    for n in (0, 11, -1):
+        assert client.post("/scan/analyze", data={"n": n}).status_code == 422

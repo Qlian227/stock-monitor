@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}条件选股 · 机会发现{% endblock %}
+{% block body %}
+<link rel="modulepreload" href="/static/opportunities_shared.js">
+<link rel="stylesheet" href="/static/research.css">
+<section id="research" data-watch='{{ watching | tojson }}' data-labels='{{ labels | tojson }}'>
+  <header class="r-head">
+    <div><h1>条件选股</h1><span class="r-label" id="asof">沪深 A 股 · 收盘日线</span></div>
+    <div class="r-controls">
+      <a class="r-link" href="/radar/close">收盘异动 →</a>
+      <a class="r-link" href="/research" id="boardLink">查看强势方向 →</a>
+      <a class="r-link" href="/review/signals" id="studyLink" title="按默认条件统计历史首次触发后的收益">验证默认形态 →</a>
+    </div>
+  </header>
+  <div id="watchError" role="alert" class="alert" hidden></div>
+  <section class="r-panel r-screen">
+    <div class="r-tabs" id="modes" aria-label="按形态筛选">
+      {% for mode, label in labels.items() %}
+      <button data-mode="{{ mode }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ label }} <b>—</b></button>
+      {% endfor %}
+    </div>
+    <div class="r-criteria">
+      <p id="modeInfo" class="r-label"></p>
+      <form class="r-controls" id="rules">
+        <label>先涨至少 <input type="number" id="rise" min="5" max="100" value="20" required> %</label>
+        <label>再跌至少 <input type="number" id="drop" min="5" max="80" value="10" required> %</label>
+        <div class="r-buttons">
+          <button class="btn btn-primary" type="submit">筛选</button>
+          <button class="btn" type="button" id="resetRules">重置</button>
+        </div>
+        <label><input type="checkbox" id="still"> 当前仍达回撤阈值</label>
+      </form>
+    </div>
+    <div class="r-options">
+      <select id="scope" aria-label="股票范围"><option value="">全部沪深 A 股</option></select>
+      <select id="swingSort" aria-label="排序"></select>
+      <label><input type="checkbox" id="onlyWatch"> 仅看自选</label>
+      <input type="search" id="stockSearch" maxlength="64" placeholder="股票、代码或行业" aria-label="股票、代码或行业">
+    </div>
+    <div class="r-subhead"><h2 id="screenTitle">近一个月冲高回撤</h2><span id="coverage" class="r-label"></span></div>
+    <div id="opResults" aria-live="polite"></div>
+  </section>
+  <details class="r-info"><summary>形态、量能与统计口径</summary>
+    <p>最近 20 个交易日用 21 个收盘点。冲高回撤按时间先后找出起涨低点、峰值、回撤低点。多段达标时选择回撤最大的一段，回撤相同则取前期涨幅更大的一段。图中红点是峰值，绿点是回撤低点。</p>
+    <p>距峰值和低点反弹用末日收盘分别与峰值、回撤低点比较。当前仍达回撤阈值表示末日收盘相对峰值的跌幅仍达到门槛。</p>
+    <p>缩量回调与初步企稳在符合冲高回撤的股票中筛选，前者比较近 3 日与此前 5 日均量，后者比较近 3 日收盘与回撤低点。放量突破独立筛选，比较末日与前 20 日最高收盘价、前 5 日均量。各形态允许重叠。</p>
+    <p>成交量按手统计。日线使用 Money Tree 的收盘与当日昨收折算连续收益并锚定末日收盘价。交易日 16 点前使用上一收盘日。样本限沪深 A 股，剔除 ST、退市标记、数据缺失和同日收盘价不符的股票。板块归属使用当前成员名单。历史验证按默认阈值统计，不应用此页的自定义范围和门槛。</p>
+  </details>
+</section>
+{% if first %}<script type="application/json" id="firstScreen">{{ first | tojson }}</script>{% endif %}
+<script type="module" src="/static/opportunities.js"></script>
+{% endblock %}

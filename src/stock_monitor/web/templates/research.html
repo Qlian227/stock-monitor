@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}市场研究{% endblock %}
+{% block body %}
+<link rel="modulepreload" href="/static/opportunities_shared.js">
+<link rel="stylesheet" href="/static/research.css">
+<section id="research" data-watch='{{ watching | tojson }}'>
+  <header class="r-head">
+    <div><h1>市场研究</h1><span class="r-label" id="asof">沪深 A 股 · 延时行情</span></div>
+    <div class="r-controls">
+      <a class="r-link" href="/radar/rotation">行业轮动 →</a>
+      <div class="r-switch" id="kind" aria-label="板块类型">
+        <button data-kind="industry" aria-pressed="true">行业</button>
+        <button data-kind="concept" aria-pressed="false">概念</button>
+      </div>
+      <div class="r-switch" id="period" aria-label="涨幅周期">
+        <button data-period="d1" aria-pressed="false">当日</button>
+        <button data-period="d5" aria-pressed="true">近 5 日</button>
+        <button data-period="d20" aria-pressed="false">近 20 日</button>
+      </div>
+    </div>
+  </header>
+  <div id="watchError" role="alert" class="alert" hidden></div>
+  <div class="r-radar r-panel">
+    <h2>热点雷达</h2>
+    <div class="r-tabs" id="status" aria-label="按板块状态筛选">
+      {% for label in ["全部", "启动", "近周走强", "持续走强", "分化", "强势回调"] %}
+      <button data-status="{{ label }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ label }} <b>—</b></button>
+      {% endfor %}
+    </div>
+    <input type="search" id="boardSearch" placeholder="搜索板块名或代码" aria-label="搜索板块名或代码">
+  </div>
+  <div class="r-columns">
+    <section class="r-panel r-map">
+      <div class="r-subhead"><h2>板块涨幅榜</h2><span id="boardCount" class="r-label"></span></div>
+      <div class="r-heat r-titles"><span>板块</span><span>当日</span><span>5 日</span><span>20 日</span></div>
+      <div id="boards" class="r-scroll" aria-label="板块涨幅排名"></div>
+    </section>
+    <section class="r-panel r-detail" id="detail" aria-live="polite">
+      <div class="r-empty">正在读取板块行情…</div>
+    </section>
+  </div>
+  <details class="r-info" id="formula">
+    <summary>热点雷达与板块龙头如何计算？</summary>
+    <p>热点标签按下列顺序匹配，优先显示第一条命中规则。把最近 20 日拆成前 15 日与最近 5 日，再把最近 5 日拆成前 4 日和当日。各段用复合收益相除计算，切换排名周期不会改变标签。</p>
+    <ul>
+      <li>启动要求当日上涨至少 2%、此前 4 日累计涨幅不超过 2%、当日上涨占比至少 60%。</li>
+      <li>分化指板块当日上涨，上涨占比却在 40% 或以下。上涨占比按涨家数除以涨跌家数合计计算，合计不足 5 只时不判启动或分化。</li>
+      <li>持续走强要求近 5 日与此前 15 日分别上涨至少 3%。其余近 5 日上涨至少 5% 的板块标为近周走强。</li>
+      <li>强势回调要求此前 15 日上涨至少 5%、近 5 日下跌至少 2%。常态表示未命中以上规则，缺少必要字段时跳过对应判断。</li>
+    </ul>
+    <p>行业采用东财二级行业。标注成分股等权时，按有有效报价的股票计算平均涨幅，不代表官方指数，缺失资金流不估算。概念排除“昨日涨停”等每日变动的组合，使用查询时的成员目录，行情日期变化后重新核对。涨跌家数、主力净流入均为当日板块快照，红涨绿跌，颜色深浅表示涨跌幅大小。</p>
+    <p>龙头范围为有有效报价的沪深 A 股，剔除 ST 和退市标记股。按所选指标降序排列，相同时先比较成交额，再按代码升序。搜索和筛选保留板块内的原排名。相对板块表现为个股涨幅减去板块同期涨幅，单位是百分点。跑赢家数仅统计有相同周期涨幅的可比成分股。</p>
+  </details>
+</section>
+<script type="module" src="/static/research.js"></script>
+{% endblock %}

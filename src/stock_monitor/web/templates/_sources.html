@@ -1,0 +1,41 @@
+<section class="card" id="source-status" data-sync="{{ 'yes' if sources.syncing else 'no' }}">
+  <div class="sources-title">
+    <h2>数据与监控</h2>
+    <span class="muted">{{ '多人版 · 后台每 15 秒检查站内提醒' if sources.shared else '定时调度已开启 · 盘中每 15 秒检查站内提醒' if sources.scheduler else '定时调度已关闭 · 持续盯盘需打开自选监控页' }}</span>
+  </div>
+  <div class="sources-grid">
+    <div>
+      <span>沪深行情 · {{ sources.market_source }}</span>
+      <b>{{ (sources.markets|money) ~ ' 只' if sources.markets else '未就绪' }}</b>
+      <div>行情日 {{ sources.market_day or '—' }}{% if sources.market_time %} · 获取于 {{ sources.market_time }}{% endif %}</div>
+    </div>
+    <div>
+      <span>板块 · {{ sources.board_source }}</span>
+      <b>{{ (sources.boards|money) ~ ' 个板块' if sources.boards else '未就绪' }}</b>
+      <div>行情日 {{ sources.board_day or '—' }}</div>
+    </div>
+    <div>
+      <span>证券目录 · 巨潮资讯</span>
+      <b>{{ (sources.directory|money) ~ ' 条记录' if sources.directory else '待获取' }}</b>
+      <div>代码、股票简称与首字母</div>
+    </div>
+    <div>
+      <span>自选报价 · 东财 / 腾讯</span>
+      <b>{{ sources.priced }} / {{ sources.watch }} 只</b>
+      <div>{{ sources.quote_source or '尚无报价' }} {{ sources.quoted or '' }}{% if sources.old %} · {{ sources.old }} 只旧报价{% endif %}</div>
+    </div>
+  </div>
+  {% for name, item in sources.feeds.items() %}<p class="muted">全市场 · {{ name }} · {{ item.state }} · 最近成功 {{ item.success or '暂无' }} · 最近请求 {{ item.at or '暂无' }}</p>{% endfor %}
+  {% if sources.saved %}<p class="muted">最近成功保存 · 指数 {{ sources.saved.get('indices','—') }}　沪深 {{ sources.saved.get('market','—') }}　板块 {{ sources.saved.get('boards','—') }}</p>{% endif %}
+  {% set daily=sources.history %}
+  <div class="sources-title">
+    <h2>沪深日线 · Money Tree</h2>
+    <form action="/settings/history" method="post"><button class="btn" {% if sources.syncing %}disabled{% endif %}>{{ '正在同步…' if sources.syncing else '校验并补齐日线' }}</button></form>
+  </div>
+  <progress value="{{ daily.done }}" max="{{ daily.total }}" aria-label="本地交易日覆盖"></progress>
+  <div class="sources-title"><b>{{ daily.done }} / {{ daily.total }} 个交易日</b>
+    {% if daily.last_day %}<span class="muted">文件日期 {{ daily.first_day }} 至 {{ daily.last_day }}</span>{% else %}<span class="muted">尚未下载日线</span>{% endif %}
+  </div>
+  <p class="muted">按交易日增量同步，遇到限流会保留已完成的文件。筛选近一个月形态需连续 21 日，验证新触发至少需 22 日，完整的 120 日窗口需 121 个收盘点。文件计数仅反映本地覆盖，使用时会复核日期、价格与完整性。</p>
+  <p class="muted">上方为最近读取的快照，行情可能延迟。个股日线不足时可从新浪、东财或腾讯按需补充。{% if sources.scheduler %}交易日 15:20 更新自选决策，17:00 同步日线并扫描市场，17:05 再检查已到期的决策表现。{% endif %}</p>
+</section>

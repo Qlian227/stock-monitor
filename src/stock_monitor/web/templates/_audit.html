@@ -1,0 +1,26 @@
+{% if audit and audit.quality in ('verified','partial') %}
+<section class="card">
+  <h2>{{ '其他核验资料' if audit.quality=='partial' else '判断依据与变化' }}</h2>
+  {% if audit.counterevidence %}<p><b>反向证据</b>　{{ audit.counterevidence }}</p>{% endif %}
+  {% if audit.previous and audit.quality == 'verified' %}
+    <p><a href="/analysis/{{audit.previous.id}}">上次同策略 · {{audit.previous.created_at[:16]}}</a>
+      {{ badge[audit.previous.decision] }} → {{ badge[a.decision] }}
+      {% if audit.previous.price_at_decision %}　参考价 {{ audit.previous.price_at_decision }} → {{ a.price_at_decision }}{% endif %}
+      {% if audit.change_reason %}<br>{{ audit.change_reason }}{% endif %}</p>
+  {% endif %}
+  <div class="review-metrics">
+    {% for n,direction in (audit.outlook or {}).items() if audit.quality=='verified' %}
+    <div><span>后续 {{ n }} 日方向</span><b>{{ {'up':'看涨','down':'看跌','unclear':'不明确'}[direction] }}</b></div>
+    {% endfor %}
+    <div><span>数值核对</span><b>{{ audit.anchors|length }} 项</b></div>
+  </div>
+  <p>{% for k,v in (audit.anchors or {}).items() %}{{ {'price':'报价','board_pct':'行业涨跌幅 (%)','main_net_yuan':'主力净额 (元)','pct_change_1d':'1 日涨跌幅 (%)','pct_change_5d':'5 日涨跌幅 (%)','volume_ratio':'量比','high_20d':'20 日高','low_20d':'20 日低'}.get(k,k|upper) }} <b>{{ v }}</b>　{% endfor %}</p>
+  <p class="muted">报价 {{ audit.quote_time }}　日线 {{ audit.indicators_day or '缺失' }}　模型 {{ audit.model }}　模板指纹 <code>{{ audit.prompt_hash }}</code></p>
+  {% if audit.missing %}<p>缺少资料　{{ audit.missing|join('、') }}</p>{% endif %}
+  {% if a.snapshot.stock.data_issues %}<p class="muted">{{ a.snapshot.stock.data_issues|join(' · ') }}</p>{% endif %}
+  {% if audit.tool_errors %}<p>未获取有效结果的工具　{{ audit.tool_errors|join('、') }}</p>{% endif %}
+  <p class="muted">数值核对只检查列出的引用和条件格式。对原因、反证和未来方向的解释仍需独立判断。</p>
+</section>
+{% else %}
+<p class="card muted">旧记录或规则样本，缺少新版核验信息。仅供回看，不展示未经确认的仓位和期限。</p>
+{% endif %}

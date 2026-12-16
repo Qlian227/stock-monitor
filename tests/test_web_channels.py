@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from stock_monitor.db import get_db
+from stock_monitor.db import get_db, get_setting
 from stock_monitor.main import app
 from stock_monitor.web import routes
 
@@ -42,20 +42,14 @@ def mock_fetch_name(monkeypatch, value):
 class TestChannelSemantics:
     """T2：全站横扫后关键端点的通道语义与人话文案。"""
 
-    def test_settle_success_uses_msg_channel(self, tmp_db):
-        loc = redirect_of(post("/paper/settle"))
-        assert "msg=" in loc and "err=" not in loc
-        assert "结算完成" in loc
 
-    def test_settle_text_human_readable(self, tmp_db):
-        assert routes._settle_text({"filled": 0, "closed": 0, "skipped": 0}) == "结算完成：无变化"
-        assert routes._settle_text({"filled": 2, "closed": 1, "skipped": 3}) == \
-            "结算完成：成交待买 2 · 平仓 1 · 顺延 3"
-
-    def test_evaluate_success_uses_msg_channel(self, tmp_db):
+    def test_evaluate_success_uses_msg_channel(self, tmp_db, monkeypatch):
+        tasks = []
+        monkeypatch.setattr(routes.jobs, "submit", lambda name, fn, **kw: tasks.append(fn) or "job")
         loc = redirect_of(post("/review/evaluate"))
         assert "msg=" in loc and "err=" not in loc
-        assert "已评估" in loc
+        assert "已提交后台复盘评估" in loc and len(tasks) == 1
+        assert "新增或补齐" in tasks[0]()
 
     def test_settings_save_success_uses_msg_channel(self, tmp_db):
         loc = redirect_of(post("/settings/save", data={"base_url": "https://x.example.com/v4",
@@ -66,6 +60,16 @@ class TestChannelSemantics:
         monkeypatch.setattr(routes.analyzer, "chat_llm", lambda *a, **k: '{"ok": true}')
         loc = redirect_of(post("/settings/test", data={"base_url": "", "model": "", "api_key": ""}))
         assert "msg=" in loc and "连接成功" in loc
+
+    def test_settings_test_success_persists_and_tolerates_non_json(self, tmp_db, monkeypatch):
+        # 加载慢治理后测试成功自动落库；模型回复非纯 JSON（DeepSeek 附带文字）不再误判失败
+        monkeypatch.setattr(routes.analyzer, "chat_llm", lambda *a, **k: "您好，我是 DeepSeek，已就绪")
+        loc = redirect_of(post("/settings/test", data={
+            "base_url": "https://api.deepseek.com", "model": "deepseek-flash", "api_key": "sk-ds-test"}))
+        assert "msg=" in loc and "连接成功" in loc
+        assert get_setting("llm_model") == "deepseek-flash"
+        assert get_setting("llm_base_url") == "https://api.deepseek.com"
+        assert get_setting("llm_api_key") == "sk-ds-test"
 
     def test_settings_test_failure_no_raw_exception(self, tmp_db, monkeypatch):
         def boom(*a, **k):
@@ -99,17 +103,9 @@ class TestChannelSemantics:
 class TestMessageRendering:
     """L2-1/L2-2/L3-17 复验：303 Location 之外，GET 页面必须真渲染出消息条。"""
 
-    def test_settle_message_renders_on_paper_page(self, tmp_db):
-        """结算全链路：POST 303 → GET /paper 页面 HTML 含绿条「结算完成」。"""
-        loc = redirect_of(post("/paper/settle"))
-        assert "msg=" in loc
-        r = client.get(loc)
-        assert r.status_code == 200
-        assert "结算完成" in r.text
-        assert 'class="alert-ok"' in r.text  # 绿条通道
 
-    def test_paper_page_renders_err_banner(self, tmp_db):
-        r = client.get("/paper", params={"err": "测试错误"})
+    def test_monitor_page_renders_err_banner(self, tmp_db):
+        r = client.get("/monitor", params={"err": "测试错误"})
         assert r.status_code == 200 and 'class="alert"' in r.text and "测试错误" in r.text
 
     def test_iterate_page_renders_err_banner(self, tmp_db):
@@ -131,7 +127,8 @@ class TestMessageRendering:
         # scan 页会拉行情/扫描数据：mock 掉重网络调用，保持离线
         monkeypatch.setattr(routes.market, "market_overview",
                             lambda: {"china": [], "overseas": [], "usdcny": None})
-        monkeypatch.setattr(routes.cache, "cached", lambda key, ttl, fn: ({} if key != "boards" else {}))
+        monkeypatch.setattr(routes.em, "all_boards", dict)
+        monkeypatch.setattr(routes.cache, "cached", lambda key, ttl, fn: {})
         r = client.get("/scan", params={"msg": "已提交精选前 5 只"})
         assert r.status_code == 200 and "已提交精选前 5 只" in r.text
 
@@ -214,18 +211,17 @@ class TestTemplateRefreshGuard:
     """T4 回归护栏：轮询不得整页 reload/导航；局部更新与 dirty 保护代码必须存在。"""
 
     def test_dashboard_no_full_reload(self):
-        assert "location.reload" not in (TPL_DIR / "dashboard.html").read_text()
+        assert "location.reload" not in (TPL_DIR.parent / "static/monitor.js").read_text()
 
     def test_base_no_fullpage_navigation(self):
-        text = (TPL_DIR / "base.html").read_text()
+        text = (TPL_DIR / "base.html").read_text() + (TPL_DIR.parent / "static/app.js").read_text()
         assert "location.href" not in text
         assert "showToast" in text and 'id="toasts"' in text  # toast 通道存在
 
     def test_dirty_form_guard_in_both_pollers(self):
-        base = (TPL_DIR / "base.html").read_text()
+        base = (TPL_DIR / "base.html").read_text() + (TPL_DIR.parent / "static/app.js").read_text()
         assert "formDirty" in base and "whenIdle" in base
-        assert "whenIdle" in (TPL_DIR / "dashboard.html").read_text()
+        assert ".hold-edit[open]" in (TPL_DIR.parent / "static/monitor.js").read_text()
 
-    def test_paper_review_mock_switch_links(self):
-        assert "?mock=1" in (TPL_DIR / "paper.html").read_text()
+    def test_review_mock_switch_links(self):
         assert "?mock=1" in (TPL_DIR / "review.html").read_text()

@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}信号验证 · 决策复盘{% endblock %}
+{% macro pct(v, unit='%') -%}
+  {% if v is number %}<span class="{{ 'up' if v > 0 else 'down' if v < 0 }}">{{ '%+.2f'|format(v) }}{{ unit }}</span>{% else %}—{% endif %}
+{%- endmacro %}
+{% block body %}
+<link rel="stylesheet" href="/static/signals.css">
+<div id="signal-result" {% if state == "loading" %}data-pending{% endif %}>
+  <header class="sg-head">
+    <div>
+      <h1>信号出现后，股价怎么走？</h1>
+      <div class="muted">{% if data %}{{ data.start }} 至 {{ data.end }} · {{ data.bars }} 个交易日 · 历史覆盖 {{ data.symbols|money }} 只股票{% else %}基于本地收盘日线复核默认选股规则{% endif %}</div>
+    </div>
+    {% if data %}
+    <div class="sg-switch" aria-label="观察期限">{% for n in data.horizons %}
+      <a href="?mode={{ mode }}&h={{ n }}" {% if n|string == h %}aria-current="true"{% endif %}>T+{{ n }}</a>
+    {% endfor %}</div>
+    {% endif %}
+  </header>
+  {% if not data or not data.first_signal_day %}
+  <div class="card" role="status">
+    {% if state == "loading" %}正在用本地日线计算首次触发和后续涨跌…{% else %}
+      {{ '有效日线不足，至少需要连续 22 个交易日。' if state != "failed" else '历史日线尚不完整或未通过校验。' }}
+      <a href="/settings">查看数据状态</a>
+    {% endif %}
+  </div>
+  {% else %}
+  <section class="card">
+    <h2>四种形态 · T+{{ h }} 收盘表现</h2>
+    <div class="table-wrap"><table class="sg-summary">
+      <thead><tr><th>形态</th><th>新触发</th><th>有效样本</th><th>上涨占比</th><th>平均涨跌</th><th>中位数</th><th title="相对同日有效市场样本等权均值">平均超额（百分点）</th><th title="样本中较弱 10% 的分界值">第 10 百分位</th></tr></thead>
+      <tbody>{% for key, rule in data.modes.items() %}
+        {% set m = rule.metrics[h] %}
+        <tr {% if key == mode %}class="selected"{% endif %}>
+          <td><a href="?mode={{ key }}&h={{ h }}" {% if key == mode %}aria-current="true"{% endif %}>{{ rule.label }}</a></td>
+          <td>{{ rule.events|money }}</td><td>{{ m.n|money }}</td>
+          <td>{{ '%.1f%%'|format(m.win_rate) if m.win_rate is number else '—' }}</td>
+          <td>{{ pct(m.mean) }}</td><td>{{ pct(m.median) }}</td><td>{{ pct(m.excess, '') }}</td><td>{{ pct(m.p10) }}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <p class="muted">点击形态查看逐日表现。剔除未到期或中间缺少报价的记录；同一交易日的股票可能同涨同跌，样本数不能当作独立观察次数。</p>
+  </section>
+  <section class="card">
+    <div class="sg-head">
+      <h2>{{ selected.label }} · 逐日触发后的平均涨跌</h2>
+      <a href="/opportunities?mode={{ mode }}">查看当前筛选 →</a>
+    </div>
+    <div class="sg-caption">
+      <div>有效触发日 <b>{{ result.days }}</b></div>
+      <div>日均结果为正 <b class="up">{{ result.win_days }} 天</b></div>
+      <div>为负 <b class="down">{{ result.loss_days }} 天</b></div>
+      <div>持平 <b>{{ result.flat_days }} 天</b></div>
+      <div>未到期 <b>{{ result.pending }} 次</b></div>
+      <div>报价缺失 <b>{{ result.missing }} 次</b></div>
+    </div>
+    {% if samples %}
+      <div class="sg-plot" aria-label="每个竖条为当日新触发样本的平均涨跌幅">
+      {% for item in samples %}
+        {% set stat=item.metrics[h] %}{% set value=stat.mean %}
+        <button title="{{ item.day }} · {{ stat.n }} 次 · {{ '%+.2f%%'|format(value) }}"
+                data-stat="{{ item.day }}　有效 {{ stat.n }} 次　平均涨跌 {{ '%+.2f%%'|format(value) }}　平均超额 {{ '%+.2f'|format(stat.excess) }} 个百分点"
+                aria-label="{{ item.day }} 平均涨跌 {{ '%+.2f%%'|format(value) }}">
+          <i class="{{ 'rise' if value >= 0 else 'fall' }}" style="height:{{ '%.3f'|format(45*(value|abs)/scale) }}%"></i>
+        </button>
+      {% endfor %}
+      </div>
+      <div class="sg-axis muted"><span>{{ samples[0].day }}</span><span>中心线 0% · 上下限 ±{{ '%.1f'|format(scale / 0.9) }}%</span><span>{{ samples[-1].day }}</span></div>
+      <p id="sg-readout" aria-live="polite">指向或点按柱形，查看该触发日 T+{{ h }} 的平均涨跌和超额。</p>
+    {% else %}<p class="muted">还没有可计算 T+{{ h }} 结果的样本。</p>{% endif %}
+    <details>
+      <summary>逐日明细 · {{ selected.active_days }} 个触发日</summary>
+      <div class="table-wrap"><table>
+        <thead><tr><th>信号日</th><th>触发</th><th>有效</th><th>未到期</th><th>缺失</th><th>上涨占比</th><th>平均涨跌</th><th>同日基准</th><th>平均超额（百分点）</th></tr></thead>
+        <tbody>{% for d in days %}{% set m=d.metrics[h] %}
+        <tr><td>{{ d.day }}</td><td>{{ d.events }}</td><td>{{ m.n }}</td><td>{{ m.pending }}</td><td>{{ m.missing }}</td>
+          <td>{{ '%.1f%%'|format(m.win_rate) if m.win_rate is number else '—' }}</td>
+          <td>{{ pct(m.mean) }}</td><td>{{ pct(m.benchmark) }}</td><td>{{ pct(m.excess, '') }}</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+    </details>
+  </section>
+  <div class="sg-columns">
+    <section class="card">
+      <h2>最近触发案例</h2>
+      <div class="muted">按日期和代码取样，每日最多 2 只。名称以当前目录为准。</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>信号日</th><th>股票</th><th>T+1</th><th>T+5</th><th>T+20</th></tr></thead>
+        <tbody>{% for row in examples %}
+          <tr><td>{{ row.day[5:] }}</td><td><a href="/stock/{{ row.symbol }}">{{ row.name or row.symbol }}</a></td>
+          {% for n in ['1','5','20'] %}
+            <td>{% if row.status[n] == "ok" %}{{ pct(row.returns[n]) }}{% else %}<span class="muted">{{ "未到期" if row.status[n]=="pending" else "缺失" }}</span>{% endif %}</td>
+          {% endfor %}</tr>
+        {% else %}<tr><td colspan="5">没有符合条件的首次触发</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+    <section class="card sg-explain">
+      <h2>怎样解读</h2>
+      <h3>什么时候算一次新触发</h3>
+      <p>按默认条件，每天只看当日及之前共 21 根收盘日线。昨日未命中、今日命中才计一次。连续命中不会重复计数。首个有效窗口只建立状态，本次最早可验证日期为 {{ data.first_signal_day }}。</p>
+      <h3>涨跌和基准如何计算</h3>
+      <p>从信号日收盘到第 {{ h }} 个交易日收盘，逐日用收盘价与当日参考昨收衔接。同日基准为起点和期间都有有效行情的全部样本股票等权平均。总体均值按有效事件加权。第 10 百分位表示约一成结果在该值或更低。</p>
+      <h3>哪些情况会影响结果</h3>
+      <p>使用历史沪深股票并集，未用今日上市名单倒推。缺少历史风险警示标记，历史样本可能包含当时的 ST 股票。缺失期间无结果，持有窗口也可能重叠。</p>
+      <p>这是收盘后的价格统计，不含交易成本、成交限制和滑点。样本只覆盖所示区间，无法推断未来收益。</p>
+    </section>
+  </div>
+  {% endif %}
+</div>
+<script defer src="/static/signals.js"></script>
+{% endblock %}

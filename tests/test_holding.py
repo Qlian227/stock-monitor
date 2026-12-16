@@ -74,16 +74,22 @@ class TestStrategyTemplates:
         assert "持仓与空仓操作框架" in tpl
         assert "entry_trigger" in tpl and "holder_action" in tpl
 
-    @pytest.mark.parametrize("name", ["v1", "momentum", "trend", "reversal"])
-    def test_output_format_json_lines_well_formed(self, name):
-        """输出格式 JSON 示例：每个键值行之后若还有键，必须以逗号结尾（防 flash 模型模仿缺逗号）。"""
+    @pytest.mark.parametrize("name", ["v1", "momentum", "trend", "reversal", "bottom"])
+    def test_single_output_contract(self, name):
         from stock_monitor.analyzer import load_strategy
+        from stock_monitor.decision import contract
 
         tpl = load_strategy(name)
-        block = tpl.split("## 输出格式", 1)[1].split("{", 1)[1].split("}", 1)[0]
-        lines = [l.strip() for l in block.splitlines() if l.strip().startswith('"')]
-        for a, b in zip(lines, lines[1:]):
-            assert a.endswith(","), f"{name}: {a!r} 之后还有键 {b.split(':')[0]} 但缺逗号"
+        assert tpl.count("## 输出格式") == 1 and tpl.count("{context}") == 1
+        from stock_monitor import ai_submission
+
+        assert "系统指定的提交格式" in tpl and "返回 insufficient" not in tpl
+        assert "JSON" not in tpl.split("## 输出格式", 1)[1]
+        assert "最终只输出一个 JSON" in contract(name)
+        assert ai_submission.SUBMIT in ai_submission.instructions()
+        assert ai_submission.DECLINE in ai_submission.instructions()
+        assert "最终只输出一个 JSON" not in ai_submission.contract(name)
+        assert all(field in contract(name) for field in ("outlook", "anchors", "invalid_if", "entry", "insufficient"))
 
     @pytest.mark.parametrize("name", ["momentum", "reversal"])
     def test_sentiment_cycle_rules_present(self, name):

@@ -1,6 +1,6 @@
 """批次四第一段·DECISION-14 测试（B1 错过补跑：启动补跑三态 / 行级幂等 / 补跑可见性）。
 
-全离线 mock：交易日历、分析器、结算/评估全 monkeypatch，不触发任何真 LLM/网络。
+全离线 mock：交易日历、分析器、评估全 monkeypatch，不触发任何真 LLM/网络。
 """
 from datetime import datetime, timedelta
 
@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from stock_monitor import analyzer, intraday, jobs, scheduler, trading_days
 from stock_monitor.db import dumps, get_db, get_setting, loads, set_setting, today
 from stock_monitor.main import app
-from stock_monitor.paper import engine as engine_mod
 from stock_monitor.review import evaluator as evaluator_mod
 from stock_monitor.web import routes
 
@@ -66,14 +65,12 @@ def _now(hh: int, mm: int) -> datetime:
 
 
 def _mock_cycle_deps(monkeypatch, calls=None):
-    """日循环依赖 mock：analyze 记录调用、结算/评估零副作用。"""
+    """日循环依赖 mock：analyze 记录调用、评估零副作用。"""
     def fake_analyze(symbol, strategy_version="v1", extra_evidence=None):
         if calls is not None:
             calls.append(symbol)
         return {"id": 1, "symbol": symbol, "decision": "hold", "confidence": 0.5, "name": symbol}
     monkeypatch.setattr(analyzer, "analyze", fake_analyze)
-    monkeypatch.setattr(engine_mod, "handle_decision", lambda record: None)
-    monkeypatch.setattr(engine_mod, "settle", lambda: {"filled": 0, "closed": 0, "skipped": 0})
     monkeypatch.setattr(evaluator_mod, "evaluate_pending", lambda: 0)
     monkeypatch.setattr(intraday, "evaluate_events_t1", lambda: 0)
 
@@ -152,7 +149,7 @@ class TestCatchupSubmit:
 # ---------------- 行级幂等（DECISION-14/CB-4④） ----------------
 
 class TestRowLevelIdempotency:
-    """当日同版本已分析则跳过（手动分析算）；结算/评估仍全跑。"""
+    """当日同版本已分析则跳过（手动分析算）；评估仍全跑。"""
 
     def test_skips_analyzed_today(self, tmp_db, jobs_clean, monkeypatch):
         _insert_symbol("600519", "贵州茅台")
@@ -180,20 +177,18 @@ class TestRowLevelIdempotency:
         assert sorted(calls) == ["000858", "600519"]
         assert results["skipped_today"] == 0
 
-    def test_settle_and_evaluate_still_run_when_all_skipped(self, tmp_db, jobs_clean, monkeypatch):
-        """全跳过时结算/评估必须全跑（CB-4④：无论跳过几只，settle/evaluate 不受影响）。"""
+    def test_evaluate_still_run_when_all_skipped(self, tmp_db, jobs_clean, monkeypatch):
+        """全跳过时评估必须全跑（CB-4④：无论跳过几只，evaluate 不受影响）。"""
         _insert_symbol("600519", "贵州茅台")
         _insert_analysis("600519", created=f"{today()} 13:27:00")
         calls = []
         _mock_cycle_deps(monkeypatch, calls)
-        marks = {"settle": 0, "evaluate": 0}
-        monkeypatch.setattr(engine_mod, "settle", lambda: marks.update(settle=marks["settle"] + 1)
-                            or {"filled": 0, "closed": 0, "skipped": 0})
+        marks = {"evaluate": 0}
         monkeypatch.setattr(evaluator_mod, "evaluate_pending",
                             lambda: marks.update(evaluate=marks["evaluate"] + 1) or 0)
         results = scheduler.run_daily_cycle()
         assert results["analyzed"] == 0 and results["skipped_today"] == 1
-        assert marks == {"settle": 1, "evaluate": 1}
+        assert marks == {"evaluate": 1}
 
     def test_daily_cycle_at_carries_trigger_and_skipped(self, tmp_db, jobs_clean, monkeypatch):
         _insert_symbol("600519", "贵州茅台")
@@ -241,10 +236,9 @@ class TestBriefCatchupDisplay:
         tpl = __import__("stock_monitor.web.routes", fromlist=["templates"]).templates
         return tpl.env.get_template("dashboard.html").render(
             llm_ok=True, overview={"china": [], "overseas": [], "usdcny": None},
-            account={"equity": 0, "cash": 0, "market_value": 0, "total_pnl": 0, "total_pnl_pct": 0},
             rows=[], badge={"buy": "买入", "hold": "观望", "avoid": "回避"},
             hbadge={"exit": ("avoid", "离场")}, t_events=[], t_event_label={},
-            alerts=[], alert_kind={}, err=None, msg=None, brief=brief,
+            alerts={"events":[]}, focus={"rows":[]}, labels={}, err=None, msg=None, brief=brief,
         )
 
     def test_brief_passes_trigger_through(self, tmp_db):
@@ -260,7 +254,7 @@ class TestBriefCatchupDisplay:
         set_setting("daily_cycle_at", dumps({
             "date": today(), "time": "19:40", "trigger": "catchup",
             "analyzed": 8, "skipped": 2, "errors": 0, "symbols": 10,
-            "settle_filled": 0, "settle_closed": 1, "settle_skipped": 0, "evaluated": 5}))
+            "evaluated": 5}))
         b = routes._today_brief(now_dt=datetime(2026, 9, 14, 20, 0))
         html = self._render(brief=b)
         assert "补跑" in html and "19:40" in html
@@ -273,11 +267,3 @@ class TestBriefCatchupDisplay:
         b = routes._today_brief(now_dt=datetime(2026, 9, 14, 16, 0))
         html = self._render(brief=b)
         assert "补跑" not in html and "今日日循环已跑" in html and "定时" in html
-
-    def test_legacy_mark_without_trigger_still_renders(self, tmp_db):
-        # 批次二写入的旧键（无 trigger 字段）不破——按普通已跑渲染
-        set_setting("daily_cycle_at", dumps({
-            "date": today(), "time": "15:30", "analyzed": 8, "errors": 0, "symbols": 8}))
-        b = routes._today_brief(now_dt=datetime(2026, 9, 14, 16, 0))
-        html = self._render(brief=b)
-        assert "今日日循环已跑" in html and "补跑" not in html

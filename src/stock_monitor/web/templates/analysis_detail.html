@@ -1,51 +1,71 @@
 {% extends "base.html" %}
 {% block title %}决策详情 {{ a.symbol }}{% endblock %}
 {% block body %}
+<link rel="stylesheet" href="/static/ai-quality.css">
 <div class="card">
   <h2>
     <span class="badge {{ a.decision }}" style="font-size:15px">{{ badge[a.decision] }}</span>
-    {{ a.name }}（{{ a.symbol }}）
-    <span class="muted">{{ a.created_at[:16] }} · 策略 {{ a.strategy_version }} · 置信度 {{ '%.0f'|format((a.confidence or 0) * 100) }}%</span>
+    <a href="/stock/{{ a.symbol }}">{{ a.name }}（{{ a.symbol }}）</a>
+    <span class="muted">{{ a.created_at[:16] }} · 策略 {{ a.strategy_version }} · {{ '历史回填' if a.source=='backfill' else '实时分析' }}{% if a.confidence is number %} · 模型主观信心 {{ '%.0f'|format(a.confidence * 100) }}%{% endif %}</span>
   </h2>
+  <p class="muted"><a href="/ai/quality?q={{ a.symbol|urlencode }}">该股分析质量与修复记录 →</a>
+  {% if quality %} · <a href="/ai/quality/{{ quality.key }}">本次核验记录 →</a>{% endif %}
+  {% if audit and audit.normalizations and 'confidence' in audit.normalizations %}
+  · 模型置信度已由{{ '百分数字符串' if audit.confidence_format=='percent_string' else '小数字符串' if audit.confidence_format=='decimal_string' else '明确的数值格式' }}规范化，未另调模型
+  {% endif %}
+  {% if audit and audit.response_format %} · 输出方式 {{ {'off':'兼容模式','json_object':'JSON 对象','json_schema':'JSON Schema','strict_tool':'严格工具提交（Beta）'}.get(audit.response_format,'未知') }}{% endif %}</p>
   {% if vstats %}
   <p class="muted" style="margin:4px 0;font-size:12px">
-    策略 {{ a.strategy_version }} 历史战绩：buy T+5 命中率
-    {% if vstats.hit_rate_t5 is defined and vstats.hit_rate_t5 is not none %}<b>{{ '%.0f'|format(vstats.hit_rate_t5) }}%</b>（{{ vstats.buy_hit_t5 }}/{{ vstats.buy_with_t5 }}）{% else %}暂无跟踪样本{% endif %}
+    策略 {{ a.strategy_version }} 历史战绩 · 当前模型已核验买入判断后 5 日上涨占比
+    {% if vstats.buy_with_t5 and vstats.buy_with_t5 < 10 %}仅有 {{vstats.buy_with_t5}} 条，暂不展示比例{% elif vstats.hit_rate_t5 is defined and vstats.hit_rate_t5 is not none %}<b>{{ '%.0f'|format(vstats.hit_rate_t5) }}%</b>（{{ vstats.buy_hit_t5 }}/{{ vstats.buy_with_t5 }}）{% else %}暂无跟踪样本{% endif %}
     {% if vstats.avg_excess_t5 is defined and vstats.avg_excess_t5 is not none %}· 平均超额 {{ '%+.2f'|format(vstats.avg_excess_t5) }}%{% endif %}
   </p>
   {% endif %}
   <p style="font-size:15px">{{ a.summary }}</p>
-  {% if a.suggested_position is not none or a.invalidation or a.holder_action or a.entry_trigger %}
-  <p class="muted" style="margin-bottom:0">
-    建议仓位系数 <b>{{ '%.0f'|format((a.suggested_position or 0) * 100) }}%</b>
-    · 持有周期 {{ '短(≤5日)' if a.holding_period == 'short' else '中(≤20日)' if a.holding_period else '—' }}
-    {% if a.invalidation %}· 失效条件：{{ a.invalidation }}{% endif %}
-    {% if a.holder_action %}· 持仓应对：<b>{{ hbadge[a.holder_action][1] }}</b>{% endif %}
-    {% if a.entry_trigger %}· 买入触发：{{ a.entry_trigger }}{% endif %}
+{% if a.symbol[:2] in ['00','30','60','68'] %}<a href="/intel?symbol={{ a.symbol }}">最新公告与持仓证据</a>{% endif %}
+  {% if a.snapshot and a.snapshot.stock and a.snapshot.stock.extra_evidence %}
+  <details><summary>分析时保存的补充证据</summary>{% for text in a.snapshot.stock.extra_evidence %}<p>{{ text }}</p>{% endfor %}</details>
+  {% endif %}
+  {% if a.decision!='pending' and (a.invalidation or a.holder_action or a.entry_trigger) %}
+  <p style="line-height:1.9">
+    {% if a.decision == 'buy' and audit and audit.quality=='verified' and a.suggested_position %}
+      基准单笔仓位系数 <b>{{ '%.0f'|format(a.suggested_position * 100) }}%</b>
+      · 计划周期 {{ '短期 ≤5 日' if a.holding_period == 'short' else '中期 ≤20 日' }}<br>
+    {% endif %}
+    {% if a.entry_trigger and a.decision=='buy' %}买入条件　<b>{{ a.entry_trigger }}</b><br>{% endif %}
+    {% if a.invalidation %}失效条件　{{ a.invalidation }}{% endif %}
+    {% if a.holder_action %}　持仓应对　<b>{{ hbadge[a.holder_action][1] }}</b>{% endif %}
   </p>
   {% endif %}
   <div style="display:flex; gap:32px; flex-wrap:wrap">
-    <div style="flex:1; min-width:300px">
-      <h2 class="muted">买入依据</h2>
-      <ul class="reasons">{% for r in a.reasons %}<li>{{ r }}</li>{% else %}<li class="muted">无</li>{% endfor %}</ul>
+    <div style="flex:1; min-width:min(265px,100%)">
+      <h2 class="muted">{{ '可供复查的资料' if a.decision=='pending' else '判断依据' }}</h2>
+      <ul class="reasons">{% for r in a.reasons or [] %}<li>{{ r }}</li>{% else %}<li class="muted">无</li>{% endfor %}</ul>
     </div>
-    <div style="flex:1; min-width:300px">
+    <div style="flex:1; min-width:min(265px,100%)">
       <h2 class="muted">风险提示</h2>
-      <ul class="reasons">{% for r in a.risks %}<li>{{ r }}</li>{% else %}<li class="muted">无</li>{% endfor %}</ul>
+      <ul class="reasons">{% for r in a.risks or [] %}<li>{{ r }}</li>{% else %}<li class="muted">无</li>{% endfor %}</ul>
     </div>
   </div>
 </div>
 
-{% if a.snapshot and a.snapshot.tool_calls %}
+<link rel="stylesheet" href="/static/deep-research.css">
+{% include '_deep.html' %}
+{% include '_diagnostic.html' %}
+{% include '_audit.html' %}
+{% include '_triggers.html' %}
+{% include '_quant.html' %}
+
+{% if a.decision!='pending' and a.snapshot and a.snapshot.tool_calls %}
 <div class="card">
-  <h2>LLM 工具调用轨迹（模型自主补充的证据）</h2>
+  <h2>模型工具调用记录</h2>
   <div class="table-wrap">
   <table>
     <tr><th>#</th><th>工具</th><th>参数</th><th>返回摘要</th></tr>
     {% for t in a.snapshot.tool_calls %}
     <tr>
       <td>{{ loop.index }}</td>
-      <td class="mono">{{ t.name }}</td>
+      <td class="mono">{{ t.name }}{% if t.ok is defined %} · {{ '有效' if t.ok else '未取得有效数据' }}{% endif %}</td>
       <td class="mono muted" style="white-space:normal;overflow-wrap:break-word;max-width:340px">{{ t.args | tojson }}</td>
       <td class="muted" style="white-space:normal">{{ t.result }}</td>
     </tr>
@@ -56,7 +76,7 @@
 {% endif %}
 
 <div class="card">
-  <h2>分析时市场快照（LLM 实际看到的全部数据）</h2>
-  <pre class="context">{{ context_text }}</pre>
+  <details><summary>分析时保存的市场资料</summary>
+  <pre class="context">{{ context_text }}</pre></details>
 </div>
 {% endblock %}

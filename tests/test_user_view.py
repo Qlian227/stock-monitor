@@ -16,9 +16,8 @@ HBADGE = {"exit": ("avoid", "离场"), "reduce": ("hold", "减仓"), "hold": ("b
 
 class TestDashboardRender:
     def _render(self, rows):
-        return env.get_template("dashboard.html").render(
-            llm_ok=True, overview={"china": [], "overseas": [], "usdcny": None},
-            account={"equity": 0, "cash": 0, "market_value": 0, "total_pnl": 0, "total_pnl_pct": 0},
+        return env.get_template("monitor.html").render(
+            llm_ok=True, cost_min=0.1, cost_max=0.2,
             rows=rows, badge=BADGE, hbadge=HBADGE, err=None, msg=None,
         )
 
@@ -95,7 +94,7 @@ class TestLayoutRobustness:
                     f"{tpl.name}: 偏移 {m.start()} 的表格缺少 table-wrap 包裹"
 
     def test_card_overflow_safety_net_and_mono(self):
-        css = (TPL_DIR / "base.html").read_text()
+        css = (TPL_DIR.parent / "static/app.css").read_text()
         assert ".card {" in css and "overflow-x: auto" in css  # 卡片级兜底，漏包裹也不破版
         assert ".mono {" in css  # analysis_detail 引用的等宽样式必须真实定义
 
@@ -109,7 +108,6 @@ class TestWatchlistRows:
                                          strategy_version, snapshot, holder_action, entry_trigger, created_at)
                    VALUES ('600519', '贵州茅台', 'avoid', 0.72, '[]', '[]', 's', 'v1', '{}', 'exit', '', '2026-09-11 15:20:00')""",
             )
-        monkeypatch.setattr(routes, "_ctx", lambda symbol: {"symbol": symbol, "spot": None, "indicators": None})
         monkeypatch.setattr(routes, "_warm_async", lambda symbols: None)  # 不起后台线程
         rows, _ = routes._watchlist_rows()
         la = rows[0]["latest_analysis"]

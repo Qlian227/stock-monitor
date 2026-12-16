@@ -11,9 +11,8 @@ from fastapi.testclient import TestClient
 
 from stock_monitor import analyzer, intraday, jobs, scheduler, trading_days
 from stock_monitor.config import get_settings
-from stock_monitor.db import dumps, get_db, today
+from stock_monitor.db import get_db, today
 from stock_monitor.main import app
-from stock_monitor.paper import engine as engine_mod
 from stock_monitor.review import evaluator as evaluator_mod
 from stock_monitor.web import routes
 
@@ -29,6 +28,8 @@ def _offline(monkeypatch):
     monkeypatch.setattr(routes.market, "market_overview",
                         lambda: {"china": [], "overseas": [], "usdcny": None})
     monkeypatch.setattr(routes, "_warm_async", lambda symbols=None: None)
+    monkeypatch.setattr(routes.market, "halted_symbols", set)
+    monkeypatch.setattr(routes.em, "all_boards", dict)
     routes.cache._cache.clear()
     yield
     routes.cache._cache.clear()
@@ -129,14 +130,14 @@ class TestBatchDefaults:
         _insert_symbol("600001", "甲", cost=10.0, qty=100)
         _insert_symbol("600002", "乙")
         _insert_analysis("600001", "甲", created=f"{today()} 15:30:00")
-        html = client.get("/").text
+        html = client.get("/monitor").text
         # 600001（持仓）默认勾选、600002（今日未分析）默认勾选；未分析行有突出标记
         assert html.count('class="batch-check"') == 2
         assert 'data-symbol="600001" data-name="甲" onchange="recalcBatch()" checked' in html
         assert 'data-symbol="600002" data-name="乙" onchange="recalcBatch()" checked' in html
         assert "今日未分析" in html
         assert "上次分析" in html  # 每行标注上次分析时间
-        assert "默认勾选：今日未分析的优先 + 有持仓的全选" in html  # 规则一句话可见
+        assert "默认勾选今日未分析及有持仓的股票，只分析当前筛选结果中的勾选项" in html  # 规则一句话可见
 
 
 def _post_batch(*symbols):
@@ -190,34 +191,26 @@ class TestBatchEndpoint:
         assert captured["name"] == "批量分析"
 
     def test_page_has_estimate_confirm_and_controls(self, tmp_db):
-        html = client.get("/").text
-        assert "元（估算）" in html and "单只 30~90 秒" in html       # 提交前确认文案
+        html = client.get("/monitor").text
+        js = client.get("/static/monitor.js").text
+        assert "元（估算）" in js and "单只 30~90 秒" in js       # 提交前确认文案
         assert 'id="check-all"' in html and 'id="btn-batch"' in html  # 全选框与批量按钮
-        assert "formaction" not in html  # 「跑一轮」不再借 add 表单的 formaction 藏在输入框旁
-        assert "跑一轮：全量分析→结算→复盘" in html
-        assert html.index('action="/run/daily"') > html.index('action="/watchlist/add"')  # 独立位置
+        assert 'action="/watchlist/add"' in html and 'action="/analyze/batch"' in html
+        assert 'action="/run/daily"' not in html
 
 
 class TestBatchTaskBody:
-    """批量任务体：逐只 analyze + handle_decision（buy 照常进模拟盘）、不含结算、逐项容错。"""
+    """批量任务只做所选个股分析，逐项容错，复盘独立运行。"""
 
-    def test_batch_analyzes_and_handles_decision_no_settle(self, tmp_db, monkeypatch):
+    def test_batch_analyzes_selection_without_running_review(self, tmp_db, monkeypatch):
         _insert_symbol("600519", "贵州茅台")
         _insert_symbol("000858", "五粮液")
-        _insert_analysis("600519", "贵州茅台", created="2026-01-01 15:30:00")  # id=1，供 trade_id 回写
-        calls, decided, settled = [], [], []
-        monkeypatch.setattr(routes.analyzer, "analyze", lambda s, **kw: (calls.append(s) or {
-            "id": 1, "symbol": s, "name": s, "decision": "buy", "confidence": 0.6}))
-        monkeypatch.setattr(engine_mod, "handle_decision",
-                            lambda record, **kw: decided.append(record["symbol"]) or 77)
-        monkeypatch.setattr(engine_mod, "settle", lambda: settled.append(1) or {})
+        calls = []
+        _mock_analyze(monkeypatch, calls=calls)
+        monkeypatch.setattr(evaluator_mod, "evaluate_pending", lambda: pytest.fail("不应执行复盘"))
         text = routes._run_batch(["600519", "000858"], {"600519": "贵州茅台", "000858": "五粮液"})
         assert calls == ["600519", "000858"]
-        assert decided == ["600519", "000858"]  # buy 照常进模拟盘（handle_decision）
-        assert settled == []  # 不夹带结算
         assert "成功 2 · 失败 0" in text
-        with get_db() as db:  # trade_id 回写（id=1 的 analyses 行）
-            assert db.execute("SELECT trade_id FROM analyses WHERE id=1").fetchone()["trade_id"] == 77
 
     def test_single_failure_does_not_break_batch(self, tmp_db, monkeypatch):
         _insert_symbol("600519")
@@ -225,7 +218,6 @@ class TestBatchTaskBody:
         calls = []
         _mock_analyze(monkeypatch, ok_results={"600519": "贵州茅台", "000858": "五粮液"},
                       fail_symbols={"000858"}, calls=calls)
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         text = routes._run_batch(["600519", "000858"], {"600519": "贵州茅台", "000858": "五粮液"})
         assert calls == ["600519", "000858"]  # 失败不中断
         assert "成功 1 · 失败 1" in text
@@ -237,7 +229,6 @@ class TestBatchTaskBody:
         _insert_symbol("000858")
         calls = []
         _mock_analyze(monkeypatch, ok_results={"600519": "贵州茅台"}, calls=calls)
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         assert jobs.try_acquire_symbol("000858", "单股分析")  # 单股分析正在跑 000858
         try:
             text = routes._run_batch(["600519", "000858"], {"600519": "贵州茅台", "000858": "五粮液"})
@@ -286,9 +277,9 @@ class TestProgressReport:
 class TestJobRunsPersistence:
     def test_batch_run_recorded(self, tmp_db, jobs_clean, monkeypatch):
         _mock_analyze(monkeypatch, ok_results={"600519": "贵州茅台"})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         job_id = jobs.submit("批量分析", lambda: routes._run_batch(["600519"], {"600519": "贵州茅台"}),
                              resources=("llm",), exclusive=False)
+        assert job_id is not None
         _wait(lambda: jobs.last_run() is not None)  # done 后落库瞬间完成，等落库可见
         with get_db() as db:
             row = db.execute("SELECT * FROM job_runs ORDER BY id DESC LIMIT 1").fetchone()
@@ -302,9 +293,9 @@ class TestJobRunsPersistence:
 
     def test_failures_persisted_with_human_reason(self, tmp_db, jobs_clean, monkeypatch):
         _mock_analyze(monkeypatch, fail_symbols={"600519"})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         job_id = jobs.submit("批量分析", lambda: routes._run_batch(["600519"], {"600519": "贵州茅台"}),
                              resources=("llm",), exclusive=False)
+        assert job_id is not None
         _wait(lambda: jobs.last_run() is not None)
         lr = jobs.last_run()
         assert lr["failed"] == 1
@@ -509,8 +500,6 @@ class TestDailyCycleProgress:
         monkeypatch.setattr(analyzer, "analyze",
                             lambda symbol, **kw: {"id": 1, "symbol": symbol, "decision": "hold",
                                                   "confidence": 0.5, "name": symbol})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
-        monkeypatch.setattr(engine_mod, "settle", lambda: {"filled": 0, "closed": 0, "skipped": 0})
         monkeypatch.setattr(evaluator_mod, "evaluate_pending", lambda: 0)
         monkeypatch.setattr(intraday, "evaluate_events_t1", lambda: 0)
         job_id = jobs.submit(scheduler.DAILY_CYCLE_NAME, scheduler.run_daily_cycle,
@@ -537,8 +526,6 @@ class TestDailyCycleSymbolMutex:
                             lambda symbol, **kw: (calls.append(symbol) or {
                                 "id": 1, "symbol": symbol, "decision": "hold",
                                 "confidence": 0.5, "name": symbol}))
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
-        monkeypatch.setattr(engine_mod, "settle", lambda: {"filled": 0, "closed": 0, "skipped": 0})
         monkeypatch.setattr(evaluator_mod, "evaluate_pending", lambda: 0)
         monkeypatch.setattr(intraday, "evaluate_events_t1", lambda: 0)
         assert jobs.try_acquire_symbol("600519", "单股分析")  # 模拟单股分析正在跑 600519
@@ -572,7 +559,6 @@ class TestScanTopSymbolMutex:
                             lambda symbol, strategy_version="v1", **kw: (calls.append(symbol) or {
                                 "id": 1, "symbol": symbol, "name": symbol,
                                 "decision": "hold", "confidence": 0.5}))
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         assert jobs.try_acquire_symbol("600519", "收盘日循环")  # 日循环正在跑 600519
         try:
             results = scanner.analyze_top(5)
@@ -633,6 +619,7 @@ class TestFailureTrim:
             return "批量分析完成：成功 0 · 失败 25"
 
         job_id = jobs.submit("批量分析", task, resources=("llm",), exclusive=False)
+        assert job_id is not None
         _wait(lambda: jobs.last_run() is not None)
         lr = jobs.last_run()
         assert len(lr["failures"]) == 21  # 20 条 + 1 条汇总
@@ -650,6 +637,7 @@ class TestFailureTrim:
             return "ok"
 
         job_id = jobs.submit("批量分析", task, resources=("llm",), exclusive=False)
+        assert job_id is not None
         _wait(lambda: jobs.last_run() is not None)
         assert len(jobs.last_run()["failures"]) == 2  # 不补"其余"行
 
@@ -685,9 +673,13 @@ class TestIntradayLlmSlot:
 
         monkeypatch.setattr(analyzer, "llm_config", lambda: {"api_key": "k"})  # 过早退守卫
         monkeypatch.setattr(analyzer, "chat_llm", probe)
+        monkeypatch.setattr(intraday.ds, "fetch_daily", lambda *args, **kwargs: None)
         plan = {"symbol": "600519", "cost": 45.0, "prev_close": 44.0, "anchor": 44.5,
                 "atr_pct": 2.5, "prev_amplitude": 2.0, "low": 43.5, "high": 45.5, "stop": 43.0}
-        intraday.review_plan(plan, hist=None)
+        import pandas as pd
+
+        history = pd.DataFrame([{"date": "2026-12-10", "close": 44, "high": 45, "low": 43}])
+        intraday.review_plan(plan, hist=history)
         assert captured == [1]  # 池大小 2，槽内值=1（已在槽内）
         assert jobs._pool("llm")._value == 2  # 调用结束槽已归还
 
@@ -701,24 +693,23 @@ class TestIntradayLlmSlot:
 
     def test_base_html_grays_daily_cycle(self):
         """L2C-1 顺手：收盘日循环/精选运行中同样置灰分析入口。"""
-        src = (TPL_DIR / "base.html").read_text()
+        src = (TPL_DIR / "base.html").read_text() + (TPL_DIR.parent / "static/app.js").read_text()
         assert 'j.name === "收盘日循环"' in src and 'j.name === "LLM精选"' in src
 
 
 class TestBatchBoundaryNote:
-    """L4C-8：提交 msg 与完成结果明示「本批不含结算复盘」与收盘全流程入口。"""
+    """L4C-8：提交 msg 与完成结果明示「本批只做分析」与收盘全流程入口。"""
 
     def test_note_in_submit_msg_and_result(self, tmp_db, monkeypatch):
         _insert_symbol("600519", "贵州茅台")
         _mock_llm_key(monkeypatch)
         monkeypatch.setattr(routes.jobs, "submit", lambda name, fn, **kw: "job1")
         r = _post_batch("600519")
-        assert "本批不含结算复盘" in _loc(r) and "跑一轮" in _loc(r)  # 提交即告知
+        assert "本批只做分析" in _loc(r) and "跑一轮" in _loc(r)  # 提交即告知
         monkeypatch.setattr(routes.analyzer, "analyze", lambda s, **kw: {
             "id": 1, "symbol": s, "name": s, "decision": "hold", "confidence": 0.5})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         text = routes._run_batch(["600519"], {"600519": "贵州茅台"})
-        assert "本批不含结算复盘" in text and "15:20 日循环" in text  # 完成 toast/last_run 同句
+        assert "本批只做分析" in text and "15:20 日循环" in text  # 完成 toast/last_run 同句
 
 
 class TestQueuedBatchReject:
@@ -729,7 +720,6 @@ class TestQueuedBatchReject:
         _mock_llm_key(monkeypatch)
         monkeypatch.setattr(analyzer, "analyze", lambda s, **kw: {
             "id": 1, "symbol": s, "name": s, "decision": "hold", "confidence": 0.5})
-        monkeypatch.setattr(engine_mod, "handle_decision", lambda record, **kw: None)
         jobs._pools["llm"] = threading.BoundedSemaphore(1)  # 池=1：一个批量即占满
         jobs._pool_sizes["llm"] = 1
         held = jobs._pool("llm")
@@ -752,7 +742,7 @@ class TestQueuedBatchReject:
 
 class TestTemplateGuards:
     def test_base_jobs_bar_renders_progress_and_queue(self):
-        src = (TPL_DIR / "base.html").read_text()
+        src = (TPL_DIR / "base.html").read_text() + (TPL_DIR.parent / "static/app.js").read_text()
         assert 'p.done || 0) + "/" + (p.total || 0)' in src      # 3/8
         assert "当前：" in src and "失败 " in src                  # 当前：贵州茅台 · 失败 1
         assert "queue_ahead" in src and "排队中" in src            # 排队位次（DECISION-13）
@@ -761,15 +751,16 @@ class TestTemplateGuards:
         assert "mouseenter" in src                                # toast 悬停暂停
         assert "input:not([type=checkbox])" in src                # 勾选不触发填表保护
 
-    def test_dashboard_batch_controls(self):
-        src = (TPL_DIR / "dashboard.html").read_text()
+    def test_monitor_batch_controls(self):
+        src = (TPL_DIR / "monitor.html").read_text()
+        js = (TPL_DIR.parent / "static/monitor.js").read_text()
         assert 'class="batch-check"' in src and 'id="check-all"' in src
-        assert "recalcBatch" in src and "batchCount" in src
-        assert "元（估算）" in src and "单只 30~90 秒" in src
+        assert "recalcBatch" in src and "batchChecked" in js
+        assert "元（估算）" in js and "单只 30~90 秒" in js
         assert "js-analyze" in src and "js-batch" in src          # 运行中置灰的挂钩
         assert 'colspan="10"' in src
 
     def test_review_run_daily_aligned(self):
         src = (TPL_DIR / "review.html").read_text()
-        assert "跑一轮：全量分析→结算→复盘" in src
+        assert "全自选分析与复盘" in src and "多轮调用并产生费用" in src
         assert src.index("/run/daily") > src.index("</h2>")  # 按钮不在标题行内

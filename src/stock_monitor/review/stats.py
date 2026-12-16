@@ -1,20 +1,20 @@
-"""复盘统计：命中率、平均收益、超额收益，按策略版本分组对比，支撑策略迭代。
+"""按来源、决策日和策略版本复盘。只有已观测的 T+5 数值进入对应分母。"""
 
-DECISION-16/18 扩展：
-- 错杀/踏空判定阈值常量（MISS_T5 等）定义在本模块，report.attribution_slices 与
-  本周错误决策清单共用同一组数字（CB-8：防"迭代页切片算 8 条、复盘页说 12 条"的双口径）；
-- weekly_compare（本周 vs 上周）/ weekly_errors（本周错误决策清单）/ version_compare
-  （新旧版本并排对比，DECISION-17）供复盘页渲染。
-"""
-from datetime import datetime, timedelta
+import json
+import math
+from bisect import bisect_right
+from collections import defaultdict
+from datetime import date, timedelta
 
-from ..db import get_db
+from .. import analyzer, cache
+from ..datasource import history
+from ..db import get_db, today
 
-# —— 错杀/踏空判定阈值（CB-6② 拍板数字，B3 归因切片与 B5 错误清单同一组） ——
-MISS_T5 = 3.0         # avoid 错杀：被回避后 T+5 ≥ +3%（带涨幅门槛，t5=+0.1% 的回避是正确回避）
-MISS_EXCESS = 1.5     # avoid 错杀：或超额 ≥ +1.5%（相对大盘也算踏空）
-JUMP_T5 = 5.0         # hold 踏空：观望后 T+5 ≥ +5%
-HOLD_LOSS_T5 = -5.0   # hold 拖延亏损侧：观望后 T+5 ≤ −5%（防"hold 一刀切改 buy"过拟合）
+# 复盘、错误清单和策略归因共享阈值。
+MISS_T5 = 3.0
+MISS_EXCESS = 1.5
+JUMP_T5 = 5.0
+HOLD_LOSS_T5 = -5.0
 
 ERROR_KIND_LABEL = {
     "miss_avoid": "错杀回避",
@@ -23,216 +23,341 @@ ERROR_KIND_LABEL = {
 }
 
 
-def strategy_stats(include_mock: bool = False) -> list[dict]:
-    """按策略版本聚合决策质量 + 模拟盘交易表现。
+def decision_limit(asof: str | None = None) -> str:
+    """各类复盘、归因和版本门槛共用的排他日期上界。"""
+    current = date.fromisoformat(today())
+    end = min(date.fromisoformat(asof), current) if asof else current
+    return (end + timedelta(days=1)).isoformat()
 
-    命中定义：buy 决策在 T+5 上涨（t5_pct > 0）。
-    默认剔除 mock 测试版本（DECISION-1），include_mock=True 保留测试视图。
-    n_analyses 口径（B-9 统一）= 该版本全部决策数 = 买/观/避合计（此前错用
-    decision_outcomes 条数，与同行"买/观/避"合计打架）；n_tracked 另列已跟踪 T+5 数。
+
+def avoid_missed(t5, excess):
+    """绝对涨幅达标时已知错失。未达标又缺指数时仍无法判定。"""
+    if t5 is None:
+        return None
+    if t5 >= MISS_T5:
+        return True
+    return excess >= MISS_EXCESS if excess is not None else None
+
+
+def model_identity():
+    """读取当前本地模型名和实际模板哈希，不请求模型。"""
+    versions = {}
+    for version in analyzer.list_strategies():
+        try:
+            versions[version] = analyzer.prompt_hash(version)
+        except (OSError, ValueError, analyzer.LLMError):
+            continue
+    return (analyzer.llm_config().get("model") or "").strip(), versions
+
+
+def finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def index_prices():
+    frame = cache.peek_stale("csi300_hist")
+    if frame is None or frame.empty:
+        return {}
+    return {
+        str(d)[:10]: float(v)
+        for d, v in zip(frame.date, frame.close)
+        if finite(v) and v > 0
+    }
+
+
+def _audit(raw):
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else {}
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        return {}
+
+
+def sample_set(source="live", *, include_mock=False, version=None, asof=None):
+    """保留同源、同版本、同股、同交易日的首条决策，再观察结果。不改原始记录。
+
+    未核实身份或日历的记录只供探索。分开查询回填，不用后续重跑填补首条缺口。
     """
+    source = source or "live"
+    cutoff = min(asof or today(), today(), history.cutoff())
+    cutoff_date = date.fromisoformat(cutoff)
+    index = index_prices()
+    days = sorted(d for d in set(history.closed_days()).union(index) if d <= cutoff)
+    model, hashes = model_identity()
     with get_db() as db:
-        cond = "" if include_mock else " WHERE strategy_version != 'mock'"
-        versions = [r["strategy_version"] for r in db.execute(
-            f"SELECT DISTINCT strategy_version FROM analyses{cond}"
-        ).fetchall()]
-        stats = []
-        for v in versions:
-            decisions = db.execute(
-                "SELECT decision, t5_pct, t20_pct, excess_t5_pct FROM decision_outcomes "
-                "WHERE analysis_id IN (SELECT id FROM analyses WHERE strategy_version = ?)", (v,)
-            ).fetchall()
-            trades = db.execute(
-                """SELECT status, pnl, quantity, entry_price, exit_price FROM sim_trades
-                   WHERE strategy_version = ?""", (v,)
-            ).fetchall()
-
-            buys = [d for d in decisions if d["decision"] == "buy" and d["t5_pct"] is not None]
-            buy_hit = sum(1 for d in buys if d["t5_pct"] > 0)
-            avg_buy_t5 = round(sum(d["t5_pct"] for d in buys) / len(buys), 2) if buys else None
-            excesses = [d["excess_t5_pct"] for d in buys if d["excess_t5_pct"] is not None]
-            avg_excess = round(sum(excesses) / len(excesses), 2) if excesses else None
-            closed = [t for t in trades if t["status"] == "closed"]
-            wins = [t for t in closed if (t["pnl"] or 0) > 0]
-            total_pnl = round(sum(t["pnl"] or 0 for t in closed), 2)
-            counts = {"buy": 0, "hold": 0, "avoid": 0}
-            for d in db.execute(
-                "SELECT decision, COUNT(*) AS n FROM analyses WHERE strategy_version = ? GROUP BY decision", (v,)
-            ).fetchall():
-                counts[d["decision"]] = d["n"]
-            n_analyses = counts["buy"] + counts["hold"] + counts["avoid"]  # B-9：与买/观/避合计同源
-            n_backfill = db.execute(
-                "SELECT COUNT(*) AS n FROM analyses WHERE strategy_version = ? AND source = 'backfill'", (v,)
-            ).fetchone()["n"]
-            stats.append({
-                "strategy_version": v,
-                "n_analyses": n_analyses,
-                "n_buy": counts["buy"], "n_hold": counts["hold"], "n_avoid": counts["avoid"],
-                "n_tracked": len(decisions),                # 已跟踪 T+5 的决策数（含买/观/避）
-                "n_backfill": n_backfill,                   # 回填记录数（DECISION-16 标注口径）
-                "buy_with_t5": len(buys),
-                "buy_hit_t5": buy_hit,
-                "hit_rate_t5": round(buy_hit / len(buys) * 100, 1) if buys else None,
-                "avg_buy_t5": avg_buy_t5,
-                "avg_excess_t5": avg_excess,
-                "n_trades": len(trades),
-                "n_closed": len(closed),
-                "n_win": len(wins),
-                "trade_win_rate": round(len(wins) / len(closed) * 100, 1) if closed else None,
-                "total_pnl": total_pnl,
-            })
-        return stats
-
-
-def weekly_compare(today_str: str | None = None, include_mock: bool = False) -> dict:
-    """本周 vs 上周决策质量对比（DECISION-18）：按 created_at 周窗口（周一~周日）分组。
-
-    每周统计：决策数（该周全部决策，B-9 口径=买/观/避合计）、已跟踪 T+5 的 buy 数、
-    buy 命中率（t5>0 占比）、buy 平均超额。刚产生的决策 T+5 未满不计入命中率分母。
-    mock 剔除口径同 DECISION-1。
-    """
-    ref = datetime.strptime(today_str or datetime.now().strftime("%Y-%m-%d"), "%Y-%m-%d")
-    monday = ref - timedelta(days=ref.weekday())  # 本周一
-
-    def week_bounds(offset_weeks: int) -> tuple[str, str]:
-        lo = monday + timedelta(weeks=offset_weeks)
-        hi = lo + timedelta(weeks=1)
-        return lo.strftime("%Y-%m-%d"), hi.strftime("%Y-%m-%d")
-
-    cond = "" if include_mock else " AND a.strategy_version != 'mock'"
-
-    def week_stats(offset: int) -> dict:
-        lo, hi = week_bounds(offset)
-        with get_db() as db:
-            row = db.execute(
-                f"""SELECT COUNT(*) AS n,
-                           SUM(a.decision = 'buy') AS n_buy,
-                           SUM(a.decision = 'hold') AS n_hold,
-                           SUM(a.decision = 'avoid') AS n_avoid
-                    FROM analyses a WHERE substr(a.created_at, 1, 10) >= ? AND substr(a.created_at, 1, 10) < ?{cond}""",
-                (lo, hi),
-            ).fetchone()
-            tr = db.execute(
-                f"""SELECT COUNT(*) AS n, SUM(o.t5_pct > 0) AS hit, AVG(o.excess_t5_pct) AS avg_ex
-                    FROM analyses a JOIN decision_outcomes o ON o.analysis_id = a.id
-                    WHERE a.decision = 'buy' AND o.t5_pct IS NOT NULL
-                      AND substr(a.created_at, 1, 10) >= ? AND substr(a.created_at, 1, 10) < ?{cond}""",
-                (lo, hi),
-            ).fetchone()
-        n_buy_tracked = tr["n"] or 0
-        return {
-            "label": f"{lo} ~ {min(hi, ref.strftime('%Y-%m-%d'))}" if offset == 0 else f"{lo} ~ {hi}",
-            "n": row["n"] or 0,
-            "n_buy": row["n_buy"] or 0, "n_hold": row["n_hold"] or 0, "n_avoid": row["n_avoid"] or 0,
-            "buy_with_t5": n_buy_tracked,
-            "hit_rate": round((tr["hit"] or 0) / n_buy_tracked * 100, 1) if n_buy_tracked else None,
-            "avg_excess": round(tr["avg_ex"], 2) if n_buy_tracked and tr["avg_ex"] is not None else None,
-        }
-
-    return {"this": week_stats(0), "prev": week_stats(-1)}
-
-
-def weekly_errors(today_str: str | None = None, include_mock: bool = False,
-                  limit: int = 20) -> list[dict]:
-    """本周错误决策清单（DECISION-18）：错杀回避 / 踏空观望 / 亏损买入，带 T+5 实际数字。
-
-    判定阈值与 B3 归因切片同一组常量（CB-8）：
-    - 错杀回避：avoid 且 t5 ≥ MISS_T5 或超额 ≥ MISS_EXCESS；严重度 = t5（错过的涨幅）
-    - 踏空观望：hold 且 t5 ≥ JUMP_T5；严重度 = t5（错过的涨幅）
-    - 亏损买入：buy 且 t5 < 0；严重度 = −t5（亏损幅度）
-    全表按严重度倒序（损失/错过最大的在最前）。回填记录带 backfill 标注（分得清）。
-    """
-    ref = datetime.strptime(today_str or datetime.now().strftime("%Y-%m-%d"), "%Y-%m-%d")
-    lo = (ref - timedelta(days=ref.weekday())).strftime("%Y-%m-%d")
-    cond = "" if include_mock else " AND a.strategy_version != 'mock'"
-    with get_db() as db:
-        rows = db.execute(
-            f"""SELECT a.id, a.symbol, a.name, a.decision, a.confidence, a.strategy_version,
-                       a.source, a.created_at, o.t5_pct, o.excess_t5_pct
-                FROM analyses a JOIN decision_outcomes o ON o.analysis_id = a.id
-                WHERE o.t5_pct IS NOT NULL AND substr(a.created_at, 1, 10) >= ?{cond}""",
-            (lo,),
+        raw = db.execute(
+            """
+            SELECT a.id,a.symbol,a.name,a.strategy_version,a.decision,a.price_at_decision,
+                   a.confidence,a.suggested_position,a.source,a.created_at,
+                   o.t1_pct,o.t5_pct,o.t20_pct,o.idx_t5_pct,o.excess_t5_pct,o.base_close,
+                   CASE WHEN json_valid(a.snapshot) THEN json_extract(a.snapshot,'$.audit') END AS audit,
+                   CASE WHEN json_valid(a.snapshot) THEN json_extract(a.snapshot,'$.stock.board_today') END AS board
+              FROM analyses a LEFT JOIN decision_outcomes o
+                ON o.analysis_id=a.id AND o.symbol=a.symbol AND o.decision=a.decision
+             WHERE a.source=? AND a.created_at<? AND (? OR a.strategy_version!='mock')
+               AND (? IS NULL OR a.strategy_version=?) AND a.decision IN ('buy','hold','avoid')
+             ORDER BY a.created_at,a.id
+        """,
+            (source, decision_limit(asof), include_mock, version, version),
         ).fetchall()
-    out = []
+    unique = {}
+    skipped = 0
+    for item in raw:
+        r = dict(item)
+        day = r["created_at"][:10]
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            skipped += 1
+            continue
+        audit = _audit(r.pop("audit"))
+        i = bisect_right(days, day) - 1
+        # 新决策可能尚未收盘，不把今天算到昨天。休市日只有前后收盘已确认才合并。
+        if source == "live" and 0 <= i < len(days) - 1 and days[i] != day:
+            day = days[i]
+        confirmed = i >= 0 and days[i] == day
+        v = r["strategy_version"]
+        key = v, r["symbol"], day
+        if key in unique:
+            continue
+        unique[key] = r
+        r["day"] = day
+        r["outlook"] = (
+            audit.get("outlook") if isinstance(audit.get("outlook"), dict) else {}
+        )
+        for k in ("confidence", "suggested_position"):
+            if not finite(r[k]) or not 0 <= r[k] <= 1:
+                r[k] = None
+        r["verified"] = bool(
+            confirmed
+            and source == "live"
+            and v != "mock"
+            and model
+            and hashes.get(v)
+            and audit.get("quality") == "verified"
+            and audit.get("asof") == day
+            and audit.get("model") == model
+            and audit.get("prompt_hash") == hashes[v]
+            and r["confidence"] is not None
+            and finite(r["price_at_decision"])
+            and r["price_at_decision"] > 0
+        )
+        for n in (1, 5, 20):
+            k = f"t{n}_pct"
+            # 旧记录有时早于日历起点，或其结果晚于本地已缓存日历的末日。
+            # 只保留已存结果供探索，不据此推算终点、补指数或放行提案。
+            complete = confirmed and i + n < len(days)
+            outside = not days or day < days[0] or days[-1] < cutoff
+            mature = complete or (
+                outside
+                and not audit
+                and (cutoff_date - date.fromisoformat(day)).days >= n
+            )
+            if (
+                not mature
+                or not finite(r[k])
+                or r[k] <= -100
+                or not finite(r["base_close"])
+                or r["base_close"] <= 0
+            ):
+                r[k] = None
+            idx = r.get(f"idx_t{n}_pct")
+            if not finite(idx) or idx <= -100:
+                idx = None
+                if complete and day in index and days[i + n] in index:
+                    idx = round(100 * (index[days[i + n]] / index[day] - 1), 2)
+            excess = None
+            if r[k] is not None:
+                if idx is not None:
+                    excess = round(r[k] - idx, 2)
+                elif not r["verified"] and n == 5 and finite(r["excess_t5_pct"]):
+                    excess = r["excess_t5_pct"]
+            r[f"idx_t{n}_pct"] = idx
+            r[f"excess_t{n}_pct"] = excess
+    return {
+        "rows": list(unique.values()),
+        "duplicates": len(raw) - len(unique) - skipped,
+        "invalid": skipped,
+        "source": source,
+        "model": model,
+        "hashes": hashes,
+    }
+
+
+def grouped(rows, key):
+    buckets = defaultdict(list)
     for r in rows:
+        buckets[r[key]].append(r)
+    return sorted(buckets.items())
+
+
+def average(values):
+    data = [v for v in values if v is not None]
+    return round(sum(data) / len(data), 2) if data else None
+
+
+def rate(values):
+    data = [v for v in values if v is not None]
+    return round(100 * sum(data) / len(data), 1) if data else None
+
+
+def _metrics(rows):
+    buys = [r for r in rows if r["decision"] == "buy" and r["t5_pct"] is not None]
+    return {
+        "n_analyses": len(rows),
+        "n_buy": sum(r["decision"] == "buy" for r in rows),
+        "n_hold": sum(r["decision"] == "hold" for r in rows),
+        "n_avoid": sum(r["decision"] == "avoid" for r in rows),
+        "n_tracked": sum(r["t5_pct"] is not None for r in rows),
+        "n_backfill": sum(r["source"] == "backfill" for r in rows),
+        "buy_with_t5": len(buys),
+        "buy_with_excess": sum(r["excess_t5_pct"] is not None for r in buys),
+        "buy_hit_t5": sum(r["t5_pct"] > 0 for r in buys),
+        "hit_rate_t5": rate(r["t5_pct"] > 0 for r in buys),
+        "avg_buy_t5": average(r["t5_pct"] for r in buys),
+        "avg_excess_t5": average(r["excess_t5_pct"] for r in buys),
+    }
+
+
+def _rows(samples, source, include_mock):
+    return (
+        samples
+        if samples is not None
+        else sample_set(source, include_mock=include_mock)
+    )["rows"]
+
+
+def strategy_stats(include_mock=False, *, source="", samples=None):
+    rows = _rows(samples, source, include_mock)
+    return [
+        dict(strategy_version=v, **_metrics(rs))
+        for v, rs in grouped(rows, "strategy_version")
+    ]
+
+
+def last_observed_day(asof=None, *, include_mock=False, source="", samples=None):
+    limit = decision_limit(asof)
+    if samples is None:
+        samples = sample_set(source, include_mock=include_mock, asof=asof)
+    return max(
+        (
+            r["day"]
+            for r in _rows(samples, source, include_mock)
+            if r["strategy_version"] != "mock"
+            and r["day"] < limit
+            and r["t5_pct"] is not None
+        ),
+        default=None,
+    )
+
+
+def _week(ref):
+    day = date.fromisoformat(ref or today())
+    return day - timedelta(days=day.weekday()), day + timedelta(days=1)
+
+
+def weekly_compare(today_str=None, include_mock=False, *, source="", samples=None):
+    start, end = _week(today_str)
+    rows = _rows(samples, source, include_mock)
+    out = {}
+    for key, delta in (("this", timedelta()), ("prev", timedelta(weeks=1))):
+        lo, hi = start - delta, end - delta
+        m = _metrics(
+            [
+                r
+                for r in rows
+                if r["strategy_version"] != "mock"
+                and lo.isoformat() <= r["day"] < hi.isoformat()
+            ]
+        )
+        out[key] = {
+            "label": f"{lo} ~ {hi - timedelta(days=1)}",
+            "n": m["n_analyses"],
+            "n_buy": m["n_buy"],
+            "n_hold": m["n_hold"],
+            "n_avoid": m["n_avoid"],
+            "buy_with_t5": m["buy_with_t5"],
+            "hit_rate": m["hit_rate_t5"],
+            "avg_excess": m["avg_excess_t5"],
+        }
+    return out
+
+
+def weekly_errors(
+    today_str=None, include_mock=False, limit=20, *, source="", samples=None
+):
+    lo, hi = _week(today_str)
+    out = []
+    for r in reversed(_rows(samples, source, include_mock)):
         t5, excess = r["t5_pct"], r["excess_t5_pct"]
-        kind = None
-        severity = None
-        if r["decision"] == "avoid" and (t5 >= MISS_T5 or (excess is not None and excess >= MISS_EXCESS)):
-            kind, severity = "miss_avoid", t5
+        if (
+            r["strategy_version"] == "mock"
+            or t5 is None
+            or not lo.isoformat() <= r["day"] < hi.isoformat()
+        ):
+            continue
+        if r["decision"] == "avoid" and avoid_missed(t5, excess):
+            kind, severity = "miss_avoid", t5 if t5 >= MISS_T5 else excess
         elif r["decision"] == "hold" and t5 >= JUMP_T5:
             kind, severity = "jump_hold", t5
         elif r["decision"] == "buy" and t5 < 0:
             kind, severity = "loss_buy", -t5
-        if kind:
-            out.append({**dict(r), "kind": kind, "kind_label": ERROR_KIND_LABEL[kind],
-                        "severity": round(severity, 2)})
+        else:
+            continue
+        out.append(
+            dict(
+                r,
+                kind=kind,
+                kind_label=ERROR_KIND_LABEL[kind],
+                severity=round(severity, 2),
+            )
+        )
     out.sort(key=lambda x: x["severity"], reverse=True)
     return out[:limit]
 
 
-def version_compare(include_mock: bool = False) -> list[dict]:
-    """新旧版本并排对比数据（DECISION-17）：每版本一组全决策指标（CB-7④：试跑初期
-    buy 可能为 0，默认指标采用全决策口径——错杀率/踏空率/置信度分桶平均 T+5），
-    复盘页转置渲染成「指标 × 版本」并排卡。
-    """
-    cond = "" if include_mock else " AND strategy_version != 'mock'"
-    with get_db() as db:
-        versions = [r["strategy_version"] for r in db.execute(
-            f"SELECT DISTINCT strategy_version FROM analyses WHERE 1=1{cond} ORDER BY strategy_version"
-        ).fetchall()]
-        out = []
-        for v in versions:
-            rows = db.execute(
-                f"""SELECT a.decision, a.confidence, o.t5_pct, o.excess_t5_pct
-                    FROM analyses a JOIN decision_outcomes o ON o.analysis_id = a.id
-                    WHERE a.strategy_version = ? AND o.t5_pct IS NOT NULL""",
-                (v,),
-            ).fetchall()
-            avoids = [r for r in rows if r["decision"] == "avoid"]
-            holds = [r for r in rows if r["decision"] == "hold"]
-            buys = [r for r in rows if r["decision"] == "buy"]
-            buys_hit = sum(1 for r in buys if r["t5_pct"] > 0)
-            excesses = [r["excess_t5_pct"] for r in buys if r["excess_t5_pct"] is not None]
+def confidence_groups(rows):
+    for label, lo, hi in (("<0.5", 0, 0.5), ("0.5~0.7", 0.5, 0.7), ("≥0.7", 0.7, 2)):
+        yield (
+            label,
+            [
+                r
+                for r in rows
+                if r["confidence"] is not None and lo <= r["confidence"] < hi
+            ],
+        )
 
-            def miss_rate(items: list) -> float | None:
-                if not items:
-                    return None
-                miss = sum(1 for r in items
-                           if r["t5_pct"] >= MISS_T5 or (r["excess_t5_pct"] is not None
-                                                         and r["excess_t5_pct"] >= MISS_EXCESS))
-                return round(miss / len(items) * 100, 1)
 
-            buckets = []
-            for label, lo_b, hi_b in (("<0.5", None, 0.5), ("0.5~0.7", 0.5, 0.7), ("≥0.7", 0.7, None)):
-                sel = [r["t5_pct"] for r in rows
-                       if (lo_b is None or r["confidence"] >= lo_b) and (hi_b is None or r["confidence"] < hi_b)]
-                buckets.append({
-                    "label": label, "n": len(sel),
-                    "avg_t5": round(sum(sel) / len(sel), 2) if sel else None,
-                })
-            full = [b["avg_t5"] for b in buckets if b["n"] > 0 and b["avg_t5"] is not None]
-            monotonic = all(full[i] <= full[i + 1] for i in range(len(full) - 1)) if len(full) == 3 else None
-            trades = db.execute(
-                "SELECT status, pnl FROM sim_trades WHERE strategy_version = ?", (v,)
-            ).fetchall()
-            closed = [t for t in trades if t["status"] == "closed"]
-            wins = [t for t in closed if (t["pnl"] or 0) > 0]
-            out.append({
+def version_compare(include_mock=False, *, source="", samples=None):
+    out = []
+    for v, rs in grouped(_rows(samples, source, include_mock), "strategy_version"):
+        seen = [r for r in rs if r["t5_pct"] is not None]
+        buy = [r for r in seen if r["decision"] == "buy"]
+        hold = [r for r in seen if r["decision"] == "hold"]
+        missed = [
+            avoid_missed(r["t5_pct"], r["excess_t5_pct"])
+            for r in seen
+            if r["decision"] == "avoid"
+        ]
+        buckets = [
+            {"label": l, "n": len(g), "avg_t5": average(r["t5_pct"] for r in g)}
+            for l, g in confidence_groups(buy)
+        ]
+        full = [b["avg_t5"] for b in buckets if b["n"]]
+        out.append(
+            {
                 "version": v,
-                "tracked": len(rows),
-                "miss_rate": miss_rate(avoids),
-                "miss_n": len(avoids),
-                "jump_rate": (round(sum(1 for r in holds if r["t5_pct"] >= JUMP_T5) / len(holds) * 100, 1)
-                              if holds else None),
-                "jump_n": len(holds),
-                "hold_loss_rate": (round(sum(1 for r in holds if r["t5_pct"] <= HOLD_LOSS_T5) / len(holds) * 100, 1)
-                                   if holds else None),
+                "tracked": len(seen),
+                "miss_n": sum(m is not None for m in missed),
+                "miss_rate": rate(missed),
+                "jump_n": len(hold),
+                "jump_rate": rate(r["t5_pct"] >= JUMP_T5 for r in hold),
+                "hold_loss_rate": rate(r["t5_pct"] <= HOLD_LOSS_T5 for r in hold),
+                "buy_n": len(buy),
+                "buy_hit_rate": rate(r["t5_pct"] > 0 for r in buy),
+                "avg_excess": average(r["excess_t5_pct"] for r in buy),
                 "conf_buckets": buckets,
-                "conf_monotonic": monotonic,
-                "buy_hit_rate": round(buys_hit / len(buys) * 100, 1) if buys else None,
-                "buy_n": len(buys),
-                "avg_excess": round(sum(excesses) / len(excesses), 2) if excesses else None,
-                "trade_win_rate": round(len(wins) / len(closed) * 100, 1) if closed else None,
-            })
-        return out
+                "conf_monotonic": full == sorted(full) if len(full) == 3 else None,
+            }
+        )
+    return out

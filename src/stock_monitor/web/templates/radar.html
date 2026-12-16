@@ -1,0 +1,81 @@
+{% extends 'base.html' %}
+{% block title %}{{ title }} · 行情工作台{% endblock %}
+{% macro num(value, unit='', signed=false, digits=2) -%}
+{% if value is number %}<span class="{{ 'up' if signed and value > 0 else 'down' if signed and value < 0 else '' }}">{{ (('%+' if signed else '%') ~ '.' ~ digits ~ 'f')|format(value) }}{{ unit }}</span>{% else %}—{% endif %}
+{%- endmacro %}
+{% macro stock(row) -%}
+<a href="/stock/{{ row.symbol }}" class="rd-stock">{{ row.name or row.symbol }}</a> <span class="rd-code">{{ row.symbol if row.name else '' }}</span>
+{% if row.symbol in held %}<em>持仓</em>{% elif row.symbol in watch %}<em>自选</em>{% endif %}
+{%- endmacro %}
+{% macro pager() -%}
+{% if pages > 1 or page > 1 %}<nav class="rd-pages" aria-label="分页">
+{% if page > 1 %}<a href="{{ url(page=page-1) }}">← 上一页</a>{% endif %}第 {{ page }} / {{ pages }} 页 · {{ total }} 条
+{% if page < pages %}<a href="{{ url(page=page+1) }}">下一页 →</a>{% endif %}</nav>{% endif %}
+{%- endmacro %}
+{% macro meter(width) -%}
+{% if width is number %}<div class="rd-meter" aria-hidden="true"><i style="width:{{ width }}%"></i></div>{% endif %}
+{%- endmacro %}
+{% block body %}
+<link rel="stylesheet" href="/static/radar.css">
+<section class="rd" id="radar-board" {% if pending %}data-pending{% endif %}>
+<header class="rd-header">
+  <div><h1>{{ title }}</h1><span class="muted">沪深 A 股 · 上海时间 · 仅供研究</span></div>
+  <div class="rd-flex">
+  <a class="btn btn-primary" href="/radar/volume{% if q %}?q={{ q|urlencode }}{% endif %}">全市场量能 →</a>
+  {% if not view %}<a class="btn" href="/intel">事件与持仓 →</a><form method="post" action="/radar/sample"><button class="btn btn-primary">检查采样</button></form>
+  {% elif view == 'rotation' %}<a href="/research" class="btn">行业与概念行情 →</a>
+  {% elif view == 'replay' %}<a href="/review/signals" class="btn">原形态验证 →</a>
+  {% else %}<a href="/radar/replay" class="btn">验证历史表现 →</a>{% endif %}
+  </div>
+</header>
+{% if notice %}<div class="alert">{{ notice }}</div>{% endif %}
+{% if pending %}<div class="rd-note" role="status">正在核对本地日线与行业成分，结果将自动更新…</div>
+{% elif failed %}<div class="alert">本地计算暂时失败，30 秒后可刷新重试。</div>
+{% elif report.state != 'ready' %}<div class="alert">{{ report.message }}　<a href="/settings">查看同步状态</a></div>{% endif %}
+{% if not view %}{% include '_radar_live.html' %}{% endif %}
+{% if view == 'replay' %}
+<div class="card"><div class="rd-line"><h2>已记录提醒</h2><a href="/radar?stage=history">复查阶段 →</a></div>
+<p>最近 {{ observed.n }} 条公共阶段记录，涉及 {{ observed.episodes }} 轮，其中初现或确认记录覆盖 {{ observed.symbols }} 只不同证券。曾确认 {{ observed.confirmed }} 轮，条件失效 {{ observed.invalid }} 轮，到期 {{ observed.expired }} 轮。同一轮可经历多个阶段。</p>
+{% if observed.expired %}<p>到期中，明确采集中断或切源 {{ observed.technical }} 轮，时段结束 {{ observed.session_end }} 轮，混合原因或无法细分 {{ observed.unknown }} 轮。到期不计入条件失效。</p>{% endif %}
+{% if observed.truncated or observed.without_watch %}<p class="rd-note">{% if observed.truncated %}只取最近 1,000 条，较早阶段已截断。{% endif %}样本中 {{ observed.without_watch }} 轮缺少初现记录。轮次与证券数只反映本段记录。</p>{% endif %}
+<p>首次采到至确认的时长中位 {{ num(observed.delay,' 秒',false,0) }}。确认记录的行情源时间至系统观测时间中位 {{ num(observed.source_delay,' 秒',false,0) }}（{{ observed.source_n }} 条可比）。未测量用户实际收件延迟。</p>
+<p>本账户近 7 天入箱 {{ observed.personal.delivered }} 条，合并或静默 {{ observed.personal.total-observed.personal.delivered }} 条。复查 {{ observed.personal.reviewed }} 条，其中 {{ observed.personal.helpful }} 条标记有帮助。</p>
+</div>
+{% endif %}
+{% if report.day %}
+{% set m = report.market %}
+{% if view != 'replay' and not (view == 'rotation' and mode == 'live') %}
+<section class="rd-summary">
+  <div><span>收盘 {{ report.day }}</span><strong>{{ m.regime }}</strong><small>可比 {{ m.pool }} 只</small></div>
+  <div><span>上涨占比</span><strong>{{ num(m.breadth,'%',false,1) }}</strong>{{ meter(m.breadth) }}</div>
+  <div><span>涨跌中位</span><strong>{{ num(m.median,'%',true) }}</strong><small>{{ m.hits }} 只命中形态</small></div>
+  {% for k in ('首日放量','首日缩量','放量破位') %}
+  <a href="/radar/close?rule={{ k|urlencode }}"><span>{{ k }}</span><strong>{{ m.counts[k] }}</strong><small>查看清单 →</small></a>{% endfor %}
+</section>
+{% if m.source.size %}<p>同日总市值分组 · 各 {{ m.source.size.n }} 只　最大两成等权 {{ num(m.source.size.large,'%',true) }}　最小两成等权 {{ num(m.source.size.small,'%',true) }}　大减小 {{ num(m.source.size.large-m.source.size.small,' 点',true) }}</p>{% endif %}
+{% if not m.source %}<p class="rd-note">缺少合格的同日行业与名称目录。保留纯量价结果，无法排除当时 ST、退市标记和行业错配，暂停行业判断。</p>{% endif %}
+{% endif %}
+{% if view == 'close' %}{% include '_radar_close.html' %}
+{% elif view == 'rotation' %}{% include '_radar_rotation.html' %}
+{% elif view == 'replay' and study %}{% include '_radar_replay.html' %}
+{% elif not view %}
+<div class="rd-columns">
+<section class="card"><div class="rd-line"><h2>盘前 · 待确认</h2><a href="/intel">核对公告与解禁 →</a></div>
+<p>最近收盘仍需观察的样本，按量倍数偏离排序。先核原文，再检查同业跟随与成交均价。</p>
+{% for r in candidates %}<div class="rd-line"><div>{{ stock(r) }}</div><a href="/intel?symbol={{ r.symbol }}">{{ r.label }} →</a></div>{% else %}<p>暂无可复查候选。</p>{% endfor %}
+{% for item in news %}<p><a href="/intel?symbol={{ item.symbol }}">{{ item.title }}</a> · {{ item.visible }}</p>{% endfor %}
+</section>
+<section class="card"><div class="rd-line"><h2>盘后 · 计划复核</h2><a href="/radar/close?watching=true">自选异动 →</a></div>
+<p>突破后检查能否守住前高。量增破位或冲高回落时，优先核对原计划的失效条件。</p>
+{% for s in held|sort if s in plans and not plans[s].result %}<p><a href="/intel?symbol={{ s }}">{{ watch[s].name or s }}</a> · {{ '收盘' if plans[s].basis=='close' else '盘中' }}复核 {{ plans[s].invalid_if }}{% if plans[s].floor %} · {{ num(plans[s].floor,' 元') }}{% endif %}</p>{% endfor %}
+{% for r in held_events %}<div class="rd-line"><div>{{ stock(r) }}</div><a href="/intel?symbol={{ r.symbol }}">{{ r.label }} →</a></div>
+{% else %}<p>当前无可核实的持仓异动。<a href="/intel">查看持仓条件与证据</a></p>{% endfor %}
+<div class="rd-line"><h2>行业扩散</h2><a href="/radar/rotation">查看全部 →</a></div>
+{% for s in report.sectors[:3] if s.n >= 10 %}<div class="rd-line"><a href="/radar/close?industry={{ s.industry|urlencode }}&amp;all_rows=true">{{ s.industry }}</a><span>{{ s.state }} · {{ s.up }}/{{ s.n }} 上涨 · 份额 {{ num(s.ratio,'×') }}</span></div>{% endfor %}
+</section>
+</div>
+{% endif %}
+{% endif %}
+</section>
+{% if not view or (view == 'rotation' and mode == 'live') %}<script defer src="/static/radar.js"></script>{% endif %}
+{% endblock %}
