@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>沪深收盘扫描 · Stock Monitor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;padding:0 5% 50px;max-width:1140px;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums;color:#152c40;background:#f4f6f9}
+header,nav,article,#summary{display:flex;align-items:center;gap:16px}
+header{padding:20px 0;border-bottom:1px solid #d9e1ea;font-weight:700}
+a{color:#2f63bd;text-decoration:none}header a{margin-left:auto}
+svg{vertical-align:middle;margin-right:8px}
+h1{font-size:clamp(25px,4vw,36px);margin:28px 0 2px;letter-spacing:-1px}
+p,small,footer,th{color:#5b6d80;font-size:13px;font-weight:400}
+p{margin:4px 0 18px}
+article,section{background:white;border:1px solid #e0e7ef;border-radius:16px;padding:24px}
+article{background:#102b42;color:white;justify-content:space-between;margin-bottom:20px}
+article small{color:#bccddb}strong{font-size:36px}#summary{gap:22px}b{display:block;font-size:21px}
+#chart{display:flex;align-items:end;gap:5px;width:53%;text-align:center;font-size:12px;color:#dce9f4}
+#chart div{flex:1}i{display:block;margin:5px auto;width:78%;border-radius:4px 4px 0 0}
+nav{gap:6px;flex-wrap:wrap;margin-bottom:12px}
+button{font:inherit;font-weight:600;background:#f0f4f8;color:#425875;border:0;border-radius:8px;padding:8px 17px;cursor:pointer}
+button[aria-pressed=true]{background:#245acb;color:white}
+table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}
+td,th{padding:10px 5px;border-top:1px solid #e6ebf2}
+td:first-child,th:first-child{text-align:left}
+td small{display:block}tr:hover{background:#f6f9ff}
+footer{margin-top:20px}
+@media(max-width:720px){body{padding:0 3% 24px}article{display:block;padding:18px}#chart{width:100%;margin-top:15px;font-size:11px}section{padding:12px 8px}button{padding:7px 9px;font-size:13px}table,th,td small{font-size:12px}td,th{padding:9px 2px}nav{gap:4px}#summary{justify-content:space-between}}
+</style>
+<header><span><svg width="30" height="30" viewBox="0 0 30 30"><rect width="30" height="30" rx="8" fill="#245acb"/><path d="M5 20L12 12L17 17L25 7" stroke="white" stroke-width="3" fill="none"/></svg>Stock Monitor</span><a href="https://github.com/Qlian227/stock-monitor/actions/workflows/close.yml">更新记录 ↗</a></header>
+<h1>沪深收盘扫描</h1>
+<p id="stamp"></p>
+<article>
+<div><small>沪深 A 股 · 有效日线</small><div><strong id="total"></strong> 家</div><div id="summary"></div></div>
+<div id="chart" aria-label="涨跌幅区间家数"></div>
+</article>
+<section>
+<nav aria-label="排行类型"></nav>
+<p id="scope"></p>
+<div style="overflow:auto"><table><thead><tr><th>股票</th><th>收盘价</th><th>涨跌幅</th><th>量倍数</th><th>成交额</th></tr></thead><tbody></tbody></table></div>
+</section>
+<footer>量倍数 = 当日成交量 ÷ 前一交易日成交量。收盘价单位为元，成交额单位为亿元。放量、涨幅、成交额降序，缩量、跌幅升序，各取前 30。<br>
+数据来自money-tree.eyunzhu.com 日线、腾讯上证指数日历和巨潮股票目录。周一至周五收盘后尝试更新，数据缺失时保留上次结果，请核对交易日期。仅供研究。</footer>
+<script>
+const d=/*DATA*/;
+const get=s=>document.querySelector(s);
+const sum=a=>a.reduce((x,y)=>x+y,0);
+const c=d.counts;
+get('#stamp').textContent='交易日 '+d.day+'  ·  北京时间 '+d.updated+' 生成';
+get('#total').textContent=sum(c).toLocaleString();
+const colors=['#23b39a','#4bcbb1','#7ddac8','#91a9bc','#ffac9e','#ff8279','#ff605f'];
+function add(parent,tag,text){
+ const el=document.createElement(tag);
+ parent.append(el);
+ el.textContent=text;
+ return el;
+}
+['上涨','平盘','下跌'].forEach((label,i)=>{
+ const box=add(get('#summary'),'div',label);
+ add(box,'b',[sum(c.slice(4)),c[3],sum(c.slice(0,3))][i]).style.color=colors[5-2*i];
+});
+['≤−7%','−7~−3','−3~0','平盘','0~3','3~7','≥7%'].forEach((label,i)=>{
+ const box=add(get('#chart'),'div',c[i]);
+ const bar=add(box,'i','');
+ bar.style.background=colors[i];
+ bar.style.height=(80*c[i]/Math.max(...c))+'px';
+ box.append(label);
+});
+function show(label){
+ for(const b of document.querySelectorAll('button'))b.setAttribute('aria-pressed',b.textContent===label);
+ get('#scope').textContent='对比 '+d.prev+' · 两日成交额均 ≥ 1 亿元，共 '+d.size+' 家可比';
+ const body=get('tbody');
+ body.replaceChildren();
+ for(const [code,name,price,pct,ratio,amount] of d.groups[label]){
+  const row=body.insertRow();
+  const first=row.insertCell();
+  first.textContent=name||code;
+  if(name)add(first,'small',code);
+  row.insertCell().textContent=price.toFixed(2);
+  let change=row.insertCell();
+  change.textContent=(pct>0?'+':'')+pct.toFixed(2)+'%';
+  change.style.color=pct>0?'#c52936':pct<0?'#00765f':'inherit';
+  row.insertCell().textContent=ratio.toFixed(2)+'×';
+  row.insertCell().textContent=amount.toFixed(2)+'亿';
+ }
+ if(!body.rows.length)body.insertRow().insertCell().textContent='本日无符合条件的股票';
+}
+for(const label in d.groups)add(get('nav'),'button',label).onclick=()=>show(label);
+show('放量');
+</script>
+</html>
