@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import analyzer
+from . import analyzer, styles
 from .config import get_settings
 from .datasource import history, kline
 from .datasource.market import CHINA_INDICES, TC_INDEX_SYMBOLS
@@ -148,7 +148,7 @@ def run_decisions(symbols: list[str], days: int, version: str, progress=None, *,
     codes = list(dict.fromkeys(normalize_symbol(s)[0] for s in symbols))
     if not codes:
         raise ValueError("请指定股票代码")
-    if not use_mock and version not in analyzer.list_strategies():
+    if not use_mock and version not in analyzer.choices():
         raise ValueError("策略版本不存在")
     init_db()
     if not use_mock and not analyzer.llm_config()["api_key"]:
@@ -195,9 +195,11 @@ def _run(symbols, days, version, progress):
     report()
     for symbol in symbols:
         with get_db() as db:
-            existing = {r[0] for r in db.execute(
-                """SELECT substr(created_at,1,10) FROM analyses WHERE symbol=? AND strategy_version=?
-                   AND created_at >= ?""", (symbol, version, decision_days[0]))}
+            stored = list(db.execute(
+                f"""SELECT substr(created_at,1,10),strategy_version,{styles.REQUEST_SQL}
+                FROM analyses WHERE symbol=? AND created_at>=?""", (symbol, decision_days[0])))
+            existing = {day for day, actual, mode in stored if version in (actual, mode)}
+            completed = {(day, actual) for day, actual, _ in stored}
             name = db.execute("SELECT name FROM watchlist WHERE symbol=?", (symbol,)).fetchone()
         label = name[0] if name and name[0] else symbol
         todo = [day for day in decision_days if day not in existing]
@@ -216,6 +218,12 @@ def _run(symbols, days, version, progress):
         for day in todo:
             try:
                 snapshot = backfill_snapshot(symbol, frame, day, index_hist)
+                if version == "auto":
+                    actual = styles.classify(snapshot["stock"], version, day)["selected"]
+                    if (day, actual) in completed:
+                        summary["skipped"] += 1
+                        report()
+                        continue
                 record = mock_decide(snapshot) if version == "mock" else analyzer.analyze_snapshot(snapshot, version)
                 # 当前名称只用于界面，不把今天的改名、风险警示和真实持仓提供给历史模型。
                 with get_db() as db:
@@ -226,7 +234,7 @@ def _run(symbols, days, version, progress):
                                                  holder_action, entry_trigger, source, created_at)
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'backfill', ?)""",
                         (symbol, label, record["decision"], record["confidence"], dumps(record["reasons"]),
-                         dumps(record["risks"]), record["summary"], record["price_at_decision"], version,
+                         dumps(record["risks"]), record["summary"], record["price_at_decision"], record["strategy_version"],
                          dumps(record["snapshot"]), record["suggested_position"], record["holding_period"],
                          record["invalidation"], "", record.get("entry_trigger") or "", f"{day} 15:15:00"))
                 summary["decisions"] += 1
@@ -247,7 +255,7 @@ def main():
     ap.add_argument("--symbols", default="600519", help="逗号分隔的股票代码")
     ap.add_argument("--days", type=int, default=10, choices=range(1, MAX_DAYS + 1), help="回填决策天数（交易日）")
     ap.add_argument("--mock", action="store_true", help="用规则决策替代 LLM（仅验证链路，不耗token）")
-    ap.add_argument("--version", default="v1", help="策略版本")
+    ap.add_argument("--version", default="auto", help="策略版本")
     args = ap.parse_args()
 
     from .review.stats import strategy_stats

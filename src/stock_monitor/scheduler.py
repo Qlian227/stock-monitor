@@ -8,7 +8,7 @@ from functools import partial
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.schedulers.base import STATE_RUNNING
 
-from . import cache, jobs, trading_days
+from . import cache, jobs, trading_days, styles
 from .config import get_settings
 from .db import dumps, get_db, get_setting, loads, set_setting, today
 
@@ -27,12 +27,12 @@ CATCHUP_AFTER = dtime(15, 20)
 # 联动：批次四前此处为硬编码 "v1"，现改动态读取，切换后日循环/幂等口径自动跟随）；
 # bottom/精选等其它版本不算（口径互不污染——根因 §4.1：按"当日有无 v1 记录"判断
 # 不可靠的教训即版本口径）。_DEFAULT_VERSION 常量保留为回退值，仅在读取失败时使用。
-_DEFAULT_VERSION = "v1"
+_DEFAULT_VERSION = "auto"
 
 
 def _current_default_version() -> str:
     """当前默认策略版本（DECISION-17）：analyzer.default_version() 动态读取；
-    读取失败回退 'v1'（宁可多分析一次，不静默跳过当日全部自选）。"""
+    读取失败回退自动匹配（宁可多分析一次，不静默跳过当日全部自选）。"""
     try:
         from .analyzer import default_version
 
@@ -48,12 +48,13 @@ def _analyzed_today(symbol: str) -> bool:
     DB 已有同日重复实证（根因 §4.1：002747 同日两条 v1）——手动/批量分析过的股票，
     日循环/补跑不再重复落库。复盘评估 不受影响照常全跑（CB-4④：幂等且必须全跑）。
     """
+    version = _current_default_version()
     with get_db() as db:
         row = db.execute(
-            """SELECT 1 FROM analyses
-               WHERE symbol = ? AND strategy_version = ? AND source = 'live' AND substr(created_at, 1, 10) = ?
+            f"""SELECT 1 FROM analyses
+               WHERE symbol = ? AND {styles.entry_sql(version)} = ? AND source = 'live' AND substr(created_at, 1, 10) = ?
                LIMIT 1""",
-            (symbol, _current_default_version(), today()),
+            (symbol, version, today()),
         ).fetchone()
     return row is not None
 
@@ -295,9 +296,9 @@ def intraday_plan_job() -> None:
         ).fetchall()
     for r in rows:
         try:
-            plan = intraday.generate_plan(r["symbol"])
+            plan = intraday.generate_plan(r["symbol"], automatic=True)
             if plan:
-                log.info("做T计划 %s：低吸 %s / 高抛 %s / 止损 %s",
+                log.info("做T计划 %s：观察下沿 %s / 上沿 %s / 下行失效 %s",
                          r["symbol"], plan["low"], plan["high"], plan["stop"])
         except Exception as e:
             log.exception("做T计划生成失败 %s: %s", r["symbol"], e)

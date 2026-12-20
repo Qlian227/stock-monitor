@@ -663,33 +663,26 @@ class TestConflictClassification:
 class TestIntradayLlmSlot:
     """L2C-6：做T计划生成/事件确认的 LLM 调用段纳入全局 llm 池。"""
 
-    def test_review_plan_holds_llm_slot_during_call(self, tmp_db, jobs_clean, monkeypatch):
+    def test_both_stages_hold_llm_slot_during_call(self, tmp_db, jobs_clean, monkeypatch):
+        from tests.test_intraday_sources import proposal
+        from stock_monitor import t_reason
         captured = []
 
-        def probe(system, user, temperature=0.2):
-            sem = jobs._pool("llm")
-            captured.append(sem._value)  # 调用发生时 llm 池已被占用 1 个位
-            raise ValueError("probe")  # 走降级路径即可，不需要真解析
+        def probe(cfg, usage, name, schema, system, data):
+            assert cfg["single_attempt"]
+            captured.append((name, jobs._pool("llm")._value))
+            if name == "assess_plan":
+                return proposal()
+            return dict(grounded=True,coherent=True,safe=True)
 
-        monkeypatch.setattr(analyzer, "llm_config", lambda: {"api_key": "k"})  # 过早退守卫
-        monkeypatch.setattr(analyzer, "chat_llm", probe)
-        monkeypatch.setattr(intraday.ds, "fetch_daily", lambda *args, **kwargs: None)
-        plan = {"symbol": "600519", "cost": 45.0, "prev_close": 44.0, "anchor": 44.5,
-                "atr_pct": 2.5, "prev_amplitude": 2.0, "low": 43.5, "high": 45.5, "stop": 43.0}
-        import pandas as pd
-
-        history = pd.DataFrame([{"date": "2026-12-10", "close": 44, "high": 45, "low": 43}])
-        intraday.review_plan(plan, hist=history)
-        assert captured == [1]  # 池大小 2，槽内值=1（已在槽内）
-        assert jobs._pool("llm")._value == 2  # 调用结束槽已归还
-
-    def test_source_wraps_both_llm_calls(self):
-        """护栏：review_plan 与 confirm_event 两处 chat_llm 都包在 _jobs_slot 内。"""
-        src = (Path(__file__).parents[1] / "src/stock_monitor/intraday.py").read_text()
-        assert src.count("with _jobs_slot():") == 2
-        for line in src.splitlines():
-            if "reply = analyzer.chat_llm(" in line:
-                assert "_jobs_slot" not in line  # chat_llm 行本身在 with 块内（缩进）
+        monkeypatch.setattr(analyzer, "llm_config", lambda: {"api_key": "k"})
+        monkeypatch.setattr(t_reason.ai_structured, "request", probe)
+        plan = dict(symbol="600519", low=44, quoted="2026-12-10 13:30:00",
+                    tape_source="测试", sample_time="13:30", prior_dates=[],
+                    facts={"price":"价格","time":"时间"})
+        assert intraday.review_plan(plan)["llm_review"]["suitable"]
+        assert captured == [("assess_plan",1),("audit_plan",1)]
+        assert jobs._pool("llm")._value == 2
 
     def test_base_html_grays_daily_cycle(self):
         """L2C-1 顺手：收盘日循环/精选运行中同样置灰分析入口。"""

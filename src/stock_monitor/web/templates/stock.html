@@ -2,7 +2,7 @@
 {% block title %}{{ name }} {{ symbol }} · 个股研究{% endblock %}
 {% block body %}
 <link rel="stylesheet" href="/static/stock.css">
-<link rel="stylesheet" href="/static/deep-research.css">
+<link rel="stylesheet" href="/static/deep-research.css?v=20261217stable">
 <article class="stock-page" data-symbol="{{ symbol }}">
   <div id="stock-result" role="status" hidden></div>
   <header class="stock-header">
@@ -16,16 +16,22 @@
 {% if symbol[:2] in ['00','30','60','68'] %}<a href="/intel?symbol={{ symbol }}" class="btn">公告与持仓逻辑</a>{% endif %}
       <button type="button" class="btn" id="stock-add" {% if holding %}hidden{% endif %}>＋ 加自选</button>
       <a class="btn" id="stock-alarms" {% if not holding %}hidden{% endif %} href="/monitor?symbol={{ symbol }}">设置提醒</a>
-      {% if llm_ok %}
-      <form action="/analyze/{{ symbol }}?view=stock" method="post" onsubmit="return confirm('将调用已配置的模型进行一次分析，可能产生费用。继续吗？')">
-        <button class="btn btn-primary analyze-btn" type="submit">AI 分析</button>
-      </form>
-      <form action="/analyze/{{ symbol }}?view=stock&amp;depth=1" method="post" onsubmit="return confirm('先生成正式分析，核验通过后额外调用模型最多三次，分别用于选证、撰写和独立复核。可能产生费用，继续吗？')">
-        <button class="btn deep-action analyze-btn" type="submit">分析 + 深度研判</button>
-      </form>
-      {% else %}<a href="/settings" class="btn">配置 AI 分析</a>{% endif %}
+      {% if not llm_ok %}<a href="/settings" class="btn">配置 AI 分析</a>{% endif %}
     </div>
   </header>
+  {% from '_styles.html' import select, guide %}
+  <section class="card style-bar">
+    {% if llm_ok %}
+    <form class="style-actions" action="/analyze/{{ symbol }}?view=stock" method="post"
+          onsubmit="return confirm(event.submitter?.hasAttribute('formaction') ? '正式判断核验通过后，将额外调用模型选证、撰写和独立复核，可能产生费用。继续吗？' : '将调用已配置的模型进行一次分析，可能产生费用。继续吗？')">
+      <label>本次策略 {{ select(version) }}</label>
+      <button class="btn btn-primary analyze-btn" type="submit">AI 分析</button>
+      <button class="btn deep-action analyze-btn" type="submit" formaction="/analyze/{{ symbol }}?view=stock&amp;depth=1">分析 + 深度研判</button>
+    </form>
+    <a href="/settings" class="muted">更改默认策略</a>
+    {% endif %}
+    {{ guide() }}
+  </section>
   <div id="stock-info" role="status" class="alert" hidden></div>
   <section class="card stock-quote">
     <div class="price"><b id="stock-price">—</b> <strong id="stock-move">—</strong></div>
@@ -88,7 +94,7 @@
         {% for r in records %}
           <div class="stock-analysis">
             <a href="/analysis/{{ r.id }}"><span class="badge {{ r.decision }}">{{ badge[r.decision] }}</span> {{ r.created_at[:16] }}</a>
-            <div class="muted">{{ r.strategy_version }}{% if r.strategy_version == version %} · 当前策略{% endif %}{% if r.decision=='pending' %} · 未纳入统计{% else %} · T+5 {{ '%+.2f%%'|format(r.t5_pct) if r.t5_pct is number else '待跟踪' }}{% endif %}</div>
+            <div class="muted">{{ '自动 · ' if r.requested == 'auto' else '' }}{{ styles.label(r.strategy_version) }}{% if r.decision=='pending' %} · 未纳入统计{% else %} · T+{{ r.period }} {{ '%+.2f%%'|format(r.outcome) if r.outcome is number else '待跟踪' }}{% endif %}</div>
             {% if loop.first and r.decision!='pending' %}<p>{{ r.summary }}</p>
             {% if r.entry_trigger %}<p>触发条件　{{ r.entry_trigger }}</p>{% endif %}
             {% if r.invalidation %}<p>失效条件　{{ r.invalidation }}</p>{% endif %}{% endif %}

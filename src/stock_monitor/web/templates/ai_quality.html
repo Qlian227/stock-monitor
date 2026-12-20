@@ -62,7 +62,7 @@
       <div><div class="aq-actions">
         <span class="aq-tag {{ r.repair_status or r.status }}">{{ repairs.get(r.repair_status,statuses.get(r.status,'状态未知')) }}</span>
         {% if r.normalized %}<span class="aq-tag">已规范化</span>{% endif %}
-        <span>{{ r.model or '模型未知' }} · {{ r.strategy_version }}</span>
+        <span>{{ r.model or '模型未知' }} · {{ styles.label(r.strategy_version) }}</span>
       </div>
       {% if r.reason %}<p>{{ explain(r.reason) }}</p>{% endif %}
       {% if r.repair_reason %}<p>{{ explain(r.repair_reason) }}</p>

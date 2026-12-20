@@ -126,6 +126,33 @@ def options(labels):
     return "、".join(f"{code}={label}" for code, label in labels.items())
 
 
+# 只定义可判定的证据范围，不由程序替模型判断观点是否成立。
+_TOPICS = (
+    (("V7", "V18"), ("board_pct", "industry_net"), "行业涨跌幅或所属行业净额"),
+    (("V9", "V21"), ("operating_",), "已核验的经营现金流"),
+    (("V5", "V16"), ("volume_ratio",), "量比"),
+    (("V19",), ("market_net",), "全行业主力合计"),
+)
+
+
+def supports_topic(view, keys):
+    for codes, allowed, _ in _TOPICS:
+        if view in codes:
+            return any(
+                key.startswith(required) if required.endswith("_") else key == required
+                for required in allowed
+                for key in keys
+            )
+    return True
+
+
+def topic_requirements():
+    return "".join(
+        "、".join(codes) + " 必须在该论点内引用" + label + "。"
+        for codes, _, label in _TOPICS
+    )
+
+
 def choices():
     return (
         "仅输出每组左侧编号，不要中文名称。论点 view 的编号："
@@ -135,4 +162,5 @@ def choices():
         + "。改判 why 的编号："
         + options(WHY_LABELS)
         + "。"
+        + topic_requirements()
     )

@@ -296,6 +296,7 @@ def _parse_spot(symbol, body):
         "high": _num(33),
         "low": _num(34),
         "prev_close": prev_close,
+        "limit_up": _num(47), "limit_down": _num(48),
         "volume": volume,           # 手
         "amount": amount,           # 元
         "total_shares": None,        # 腾讯快照不提供，估值推算走东财主路径

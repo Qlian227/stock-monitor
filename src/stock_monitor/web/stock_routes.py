@@ -33,8 +33,10 @@ def stock_detail(symbol: Symbol, request: Request, err: str | None = None, msg: 
         records = db.execute(
             """
             SELECT a.id,a.created_at,a.decision,a.confidence,a.strategy_version,a.summary,
-                   a.entry_trigger,a.invalidation,o.t5_pct
+                   a.entry_trigger,a.invalidation,a.holding_period,o.t5_pct,w.windows,
+                   CASE WHEN json_valid(a.snapshot) THEN json_extract(a.snapshot,'$.strategy_context.requested') END requested
               FROM analyses a LEFT JOIN decision_outcomes o ON o.analysis_id=a.id
+              LEFT JOIN strategy_outcomes w ON w.analysis_id=a.id
              WHERE a.symbol=? AND a.source='live' AND a.strategy_version!='mock'
              ORDER BY a.created_at DESC, a.id DESC LIMIT 3""",
             (symbol,),
@@ -55,6 +57,8 @@ def stock_detail(symbol: Symbol, request: Request, err: str | None = None, msg: 
                 break
     from .. import ai_quality, deep_reports
 
+    from ..review.evaluator import display_result
+    records = [display_result(r) for r in records]
     attempts = ai_quality.recent(symbol=symbol, limit=1)
     last = attempts[0] if attempts else None
     return templates.TemplateResponse(

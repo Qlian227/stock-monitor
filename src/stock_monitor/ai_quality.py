@@ -51,10 +51,9 @@ def mode():
     if value in _MODES:
         return value
     # 只有实际验证过的服务与模型组合默认使用原生 JSON。显式设置总是优先。
-    from .analyzer import normalize_base_url
+    from .analyzer import strict_endpoint
     cfg = _config()
-    if (cfg.get("model") == "deepseek-flash"
-            and normalize_base_url(cfg.get("base_url") or "") == "https://api.deepseek.com"):
+    if strict_endpoint(cfg):
         return "json_object"
     return "off"
 
@@ -203,7 +202,7 @@ def clean_diagnostics(raw):
         data["prompt_hash"] = str(raw["prompt_hash"])
     missing = raw.get("missing_fields")
     if isinstance(missing, list):
-        data["missing_fields"] = [k for k in (*Decision.model_fields, "watch") if k in missing]
+        data["missing_fields"] = [k for k in (*Decision.model_fields, "watch", "buy_plan") if k in missing]
     if raw.get("fact_details"):
         from .ai_facts import clean_details
 

@@ -97,7 +97,7 @@ def stock_spot(symbol: str) -> dict:
     """个股实时（延时）快照：名称、最新价、涨跌幅、开盘、最高最低、量额、总股本。"""
     data = _get(
         "/api/qt/stock/get",
-        {"secid": secid_of(symbol), "fields": "f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f84,f124,f169,f170"},
+        {"secid": secid_of(symbol), "fields": "f43,f44,f45,f46,f47,f48,f51,f52,f57,f58,f59,f60,f84,f124,f169,f170"},
     ).get("data") or {}
     p = data.get("f59")
     out = {
@@ -111,6 +111,8 @@ def stock_spot(symbol: str) -> dict:
         "high": _scale(data.get("f44"), p),
         "low": _scale(data.get("f45"), p),
         "prev_close": _scale(data.get("f60"), p),
+        "limit_up": _scale(data.get("f51"), p),
+        "limit_down": _scale(data.get("f52"), p),
         "volume": data.get("f47"),   # 手
         "amount": data.get("f48"),   # 元
         "total_shares": data.get("f84"),  # 总股本（股），估值推算用

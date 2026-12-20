@@ -13,6 +13,7 @@ class Claim:
     text: str
     relation: str = ""
     previous_price: float | None = None
+    day: str = ""  # 原子量或比较左项的观测日，深度研判重建时从凭据取值
 
 
 def _amount(item):

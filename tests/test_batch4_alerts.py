@@ -77,7 +77,7 @@ class TestHitRateDrop:
         for i in range(3):
             _insert_buy_with_t5(f"6001{i}", "v1", d_ago(i), -4.0)
         fired = alerts.check_hit_rate_drop()
-        assert len(fired) == 1 and "v1" in fired[0] and "命中率" in fired[0]
+        assert len(fired) == 1 and "综合研判 T+5" in fired[0] and "命中率" in fired[0]
 
     def test_silent_when_samples_insufficient(self, tmp_db, clean_alerts):
         t = datetime.strptime(today(), "%Y-%m-%d")

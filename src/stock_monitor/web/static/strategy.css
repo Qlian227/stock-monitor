@@ -1,0 +1,30 @@
+.style-bar,.style-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.style-bar{justify-content:space-between;margin-bottom:14px;padding:14px 18px}
+.style-bar label{font-weight:600;display:flex;gap:10px;align-items:center}
+.style-guide{flex-basis:100%;min-width:0;font-size:13px}
+.style-guide summary,.style-proof summary,.period-other summary{cursor:pointer;color:var(--primary,#2655ce);width:fit-content}
+.style-guide p,.style-proof p{margin:6px 0}
+.style-proof{margin:12px 0;padding:14px;background:var(--bg,#f5f7fb);border-radius:10px;line-height:1.65}
+.style-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:8px 20px;margin:10px 0}
+.style-list>div{line-height:1.7;border-top:1px solid var(--line);padding-top:8px;font-size:13px}
+.style-list strong,.style-list small{margin-left:6px;font-size:12px}
+.style-list .check-有压力{color:#aa5309}.style-list .check-符合{color:#2454cb}
+.style-select{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:7px;padding:6px;background:var(--card,#fff);color:inherit}
+#monitor .cell-ops .style-select{max-width:104px;font-size:12px;min-width:0}
+.period-other{margin:10px 0}.period-other .table-wrap{margin-top:8px}
+@media(max-width:600px){.style-bar{padding:12px}.style-actions{width:100%;gap:6px}.style-actions .btn{padding:8px 10px}.style-guide summary{min-height:28px}}
+@media(max-width:960px){
+  #monitor .m-head .m-actions{flex-wrap:wrap;min-width:0}
+  #monitor .m-head .m-add{order:1;flex:1 1 100%;min-width:0}
+  #monitor #wl-table .cell-ops{grid-column:2/5;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px}
+  #monitor #wl-table .cell-rules{grid-column:1/2;overflow:visible}
+  #monitor #wl-table .cell-rules .btn{position:relative;z-index:1}
+}
+@media(max-width:600px){
+  .style-actions label{flex-basis:100%}
+  .style-actions label select{flex:1}
+  .style-actions .btn{flex:1 1 auto}
+  .style-bar>a{order:2}
+  .style-bar .style-guide{flex-basis:auto}
+  .style-proof>div:first-child span{display:block}
+}

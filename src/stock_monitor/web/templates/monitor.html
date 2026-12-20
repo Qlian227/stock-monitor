@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}自选监控{% endblock %}
 {% block body %}
-<link rel="stylesheet" href="/static/monitor.css">
+<link rel="stylesheet" href="/static/monitor.css?v=t2">
 <section id="monitor">
   <header class="m-head">
     <div>
@@ -21,6 +21,8 @@
       {% if rows %}<button id="btn-refresh" class="btn" type="button">刷新行情</button>{% endif %}
     </div>
   </header>
+
+  {% if tplan %}{% include "_tplan.html" %}{% endif %}
 
   <div id="m-intraday">
   {% if t_events or alerts %}
@@ -87,13 +89,16 @@
       </select>
     </div>
     {% if not llm_ok %}<div class="m-model m-meta">如需模型分析，请先<a href="/settings">配置模型</a>。行情和站内提醒可正常使用。</div>{% endif %}
+    {% from '_styles.html' import select, guide %}
     <div id="batch-bar">
       <form id="batch-form" method="post" action="/analyze/batch" class="m-actions">
         <button class="m-link" type="button" id="m-select">全选</button>
+        <label>批量策略 {{ select(version, "批量策略") }}</label>
         <button id="btn-batch" class="btn js-batch" type="submit" disabled>分析选中 0 只</button>
         <span class="m-meta">默认勾选今日未分析及有持仓的股票，只分析当前筛选结果中的勾选项</span>
       </form>
       <span id="m-total" class="m-meta"></span>
+      {% if llm_ok %}{{ guide() }}{% endif %}
     </div>
     <div class="table-wrap">
       <table class="dense m-cardize" id="wl-table" {% if ctx_loading %}data-loading="1"{% endif %}>
@@ -133,7 +138,7 @@
              <div>成本 {{ '%g'|format(r.cost_price) }} · {{ '%.0f'|format(r.quantity) }}股</div>
              <span id="gain-{{ r.symbol }}" data-cost="{{ r.cost_price }}">{% if r.spot and r.spot.price %}{{ '%+.1f'|format((r.spot.price / r.cost_price - 1) * 100) }}%{% endif %}</span>
              <form class="inline" method="post" action="/watchlist/{{ r.symbol }}/tplan">
-               <button class="m-link" type="submit">做T</button>
+               <button class="m-link" type="submit" title="生成或查看当日做T分析">做T</button>
              </form>
             {% endif %}
             {% if held and r.symbol[:2] in ['00','30','60','68'] %}<a href="/intel?symbol={{ r.symbol }}#plan">持仓逻辑</a>{% endif %}
@@ -154,12 +159,12 @@
               <a href="/analysis/{{ a.id }}"><span class="badge {{ a.decision }}">{{ badge[a.decision] }} {% if a.confidence is number %}{{ '%.0f'|format(a.confidence * 100) }}%{% else %}—{% endif %}</span></a>
               {% if a.holder_action and a.holder_action in hbadge %}<span class="badge {{ hbadge[a.holder_action][0] }}">{{ hbadge[a.holder_action][1] }}</span>{% endif %}
               {% if a.decision == 'buy' and a.entry_trigger %}<div class="m-trigger" title="{{ a.entry_trigger }}">触发：{{ a.entry_trigger[:26] }}{% if a.entry_trigger|length > 26 %}…{% endif %}</div>{% endif %}
-              <small title="上次分析 {{ a.created_at[:16] }}">{{ '今日未分析 · ' if not r.analyzed_today else '' }}{{ a.created_at[5:16] }}</small>
+              <small title="上次分析 {{ a.created_at[:16] }}">{{ '今日未分析 · ' if not r.analyzed_today else '' }}{{ a.created_at[5:16] }}{% if a.strategy_version %} · {{ styles.label(a.strategy_version) }}{% endif %}</small>
             {% else %}<span class="muted">今日未分析</span>{% endif %}
           </td>
           <td class="cell-rules"><button type="button" class="m-rule btn" data-rule="{{ r.symbol }}" disabled>设置提醒</button></td>
           <td class="cell-ops" data-label="操作">
-            {% if llm_ok %}<form class="inline" method="post" action="/analyze/{{ r.symbol }}"><button class="btn js-analyze" type="submit">分析</button></form>{% endif %}
+            {% if llm_ok %}<form class="inline" method="post" action="/analyze/{{ r.symbol }}">{{ select(version, r.symbol ~ " 分析策略") }} <button class="btn js-analyze" type="submit">分析</button></form>{% endif %}
             <form class="inline m-remove" method="post" action="/watchlist/{{ r.symbol }}/delete"><button class="m-link" type="submit">移除</button></form>
           </td>
         </tr>
@@ -203,5 +208,5 @@
   "badge": badge or {}, "holder": hbadge or {}, "tLabels": t_event_label or {},
   "modelReady": llm_ok or false, "costMin": cost_min|default(0), "costMax": cost_max|default(0)
 } | tojson }}</script>
-<script defer src="/static/monitor.js"></script>
+<script defer src="/static/monitor.js?v=styles"></script>
 {% endblock %}

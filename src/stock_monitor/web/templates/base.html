@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}A股监控决策{% endblock %}</title>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/strategy.css?v=1">
 <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
-<script defer src="/static/app.js?v=20261216depth"></script>
+<script defer src="/static/app.js?v=20261217research"></script>
 <script defer src="/static/search.js"></script>
 <style>@media(min-width:971px) and (max-width:1160px){.main-nav a{padding-inline:7px}.mast-in{gap:10px}#quick{width:190px}}.subnav{overflow-x:auto}</style>
 </head>
@@ -14,7 +15,7 @@
 {% set path = request.url.path if request is defined else '/' %}
 {% set sections = [('/', '首页'), ('/radar','异动雷达'), ('/research','市场研究'), ('/opportunities','机会发现'), ('/monitor','自选监控'), ('/stock','个股研究'), ('/review','决策复盘'), ('/settings','系统设置')] %}
 {% set parent = '/radar' if path.startswith('/intel') else '/opportunities' if path in ('/scan','/bottom') else '/review' if path in ('/iterate','/analyses') or path.startswith(('/analysis/','/ai/quality')) else '/' + path.split('/')[1] %}
-{% set sub = {'/radar': [('/radar','盘中观察'),('/radar/volume','全市场量能'),('/radar/close','收盘异动'),('/radar/rotation','行业轮动'),('/intel','事件与持仓'),('/radar/replay','异动验证')], '/opportunities': [('/opportunities','条件选股'),('/scan','风格扫描'),('/bottom','抄底观察')], '/review':[('/review','表现跟踪'),('/review/signals','信号验证'),('/analyses','决策记录'),('/ai/quality','分析质量'),('/iterate','策略迭代')]} %}
+{% set sub = {'/radar': [('/radar','盘中观察'),('/radar/volume','全市场量能'),('/radar/close','收盘异动'),('/radar/streaks','连续涨跌'),('/radar/rotation','行业轮动'),('/intel','事件与持仓'),('/radar/replay','异动验证')], '/opportunities': [('/opportunities','条件选股'),('/scan','风格扫描'),('/bottom','抄底观察')], '/review':[('/review','表现跟踪'),('/review/signals','信号验证'),('/analyses','决策记录'),('/ai/quality','分析质量'),('/iterate','策略迭代')]} %}
 <header class="mast">
   <div class="mast-in">
     <a class="brand" href="/" aria-label="行情工作台 首页"><img width="28" height="28" src="/static/mark.svg" alt="">行情工作台</a>

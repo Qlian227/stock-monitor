@@ -9,8 +9,9 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import cache, portfolio, radar, tape, tape_rules
+from .. import cache, portfolio, radar, streaks, tape, tape_rules
 from ..config import get_settings
+from ..datasource.history import HistoryUnavailable
 from ..datasource.local import CN
 from ..db import get_db
 from ..review import radar as replay
@@ -308,4 +309,34 @@ def page(
     )
     return templates.TemplateResponse(
         request, "radar.html", data, headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.get("/streaks", response_class=HTMLResponse)
+def streak_board(
+    request: Request,
+    kind: Literal["up", "down", "limit_up", "limit_down"] = "up",
+    days: int = Query(3, ge=2, le=streaks.MAX_DAYS),
+    q: str = Query("", max_length=36),
+    page: int = Query(1, ge=1),
+):
+    q = q.strip()
+
+    def url(target=kind, number=1):
+        return "/radar/streaks?" + urlencode({"kind": target, "days": days, "q": q, "page": number})
+
+    data = {
+        "kind": kind,
+        "days": days,
+        "q": q,
+        "url": url,
+        "labels": streaks.LABELS,
+        "maximum": streaks.MAX_DAYS,
+    }
+    try:
+        data.update(streaks.report(kind, days, q, page))
+    except HistoryUnavailable as exc:
+        data["unavailable"] = str(exc)
+    return templates.TemplateResponse(
+        request, "streaks.html", data, headers={"Cache-Control": "private, no-store"}
     )

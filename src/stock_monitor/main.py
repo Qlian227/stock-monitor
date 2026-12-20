@@ -31,6 +31,9 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    from .deep_reports import recover_interrupted
+
+    recover_interrupted()
     # DECISION-10 冷启动优化：启动即后台预热自选股上下文缓存（走 _warm_async 起守护
     # 线程，不阻塞服务就绪——同步预热会让 uvicorn 迟迟不开 serve；统一入口保证与请求
     # 路径的预热单飞互斥）；后续按 refresh 节奏由调度器 warm 任务续暖。

@@ -75,6 +75,8 @@ def test_de_dup_detail_priority_and_sources(prices):
         undefined=StrictUndefined,
         autoescape=True,
     )
+    from stock_monitor import styles
+    jinja.globals.update(styles=styles)
     assert f"/analysis/{first}" in jinja.get_template("_triggers.html").render(triggers=report)
 
 

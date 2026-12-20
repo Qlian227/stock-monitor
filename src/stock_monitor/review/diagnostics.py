@@ -4,6 +4,7 @@ from itertools import combinations
 from statistics import median
 
 from . import stats
+from .. import styles
 
 
 def _performance(rows, n):
@@ -126,7 +127,7 @@ def summary(source="live", *, samples=None):
                 if label == "实时核验":
                     out["outlook"].append(dict(**meta, **_outlook(records, n)))
             for action, action_rows in stats.grouped(records, "decision"):
-                for n in (1, 5, 20):
+                for n in styles.spec(version).windows:
                     out["horizons"].append(dict(**meta, decision=action, **_performance(action_rows, n)))
                 seen = [r for r in action_rows if r["t5_pct"] is not None]
                 for title, g in stats.confidence_groups(seen):

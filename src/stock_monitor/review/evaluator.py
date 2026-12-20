@@ -8,7 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
-from .. import cache
+from .. import cache, styles
+from ..db import dumps, loads
 from ..datasource import history, kline, stock
 from ..db import get_db, now, today
 
@@ -39,8 +40,7 @@ def _local_returns(panel, i, start, length):
         if not (math.isfinite(reference) and math.isfinite(close) and reference > 0 and close > 0):
             return base, values, False
         ratio *= close / reference
-        if n in (1, 5, 20):
-            values[n] = round(100 * (ratio - 1), 2)
+        values[n] = 100 * (ratio - 1)
     return base, values, True
 
 
@@ -54,9 +54,30 @@ def _external_returns(series, window):
         for n, (key, actual) in enumerate(zip(window[1:], observed), 1):
             if key != actual:
                 break
-            if n in (1, 5, 20):
-                values[n] = round(100 * (series[key] / base - 1), 2)
+            values[n] = 100 * (series[key] / base - 1)
     return base, values
+
+
+def observe(path, window, index, horizons, saved=None):
+    """对连续、同口径的收盘收益序列记录峰值和峰谷回撤。指数必须同起止日。"""
+    out = {k: dict(v) for k, v in (saved or {}).items()}
+    peak, drawdown = 1.0, 0.0
+    for n in range(1, len(window)):
+        if n not in path:
+            break
+        ratio = 1 + path[n] / 100
+        peak = max(peak, ratio)
+        drawdown = min(drawdown, ratio / peak - 1)
+        if n in horizons:
+            out.setdefault(str(n), {
+                "start": window[0], "end": window[n], "pct": round(path[n], 2),
+                "peak": round(100 * (peak - 1), 2), "drawdown": round(100 * drawdown, 2),
+            })
+    for item in out.values():
+        start, end = item["start"], item["end"]
+        if "index" not in item and start in index and end in index:
+            item["index"] = round(100 * (index[end] / index[start] - 1), 2)
+    return out
 
 
 def _outcomes(rows):
@@ -90,15 +111,18 @@ def _outcomes(rows):
         # 回填只在确定的交易日发生。基准源缺日时不能擅自移到上一次收盘。
         if row.get("source") == "backfill" and dates[start] != day:
             continue
-        grouped[row["symbol"]].append((row, dates[start : start + 21]))
+        windows = styles.spec(row.get("strategy_version", "v1")).windows or (1, 5, 20)
+        grouped[row["symbol"]].append((row, dates[start : start + max(20, *windows) + 1], windows))
 
     def calculate(item):
         symbol, records = item
         i = indices.get(symbol)
         result, remote = [], None
-        for row, window in records:
+        for row, window, windows in records:
             start = positions.get(window[0])
-            horizon = 20 if len(window) > 20 else 5 if len(window) > 5 else 1
+            target = sorted(set(windows).union((1, 5, 20)))
+            horizon = max(n for n in target if n < len(window))
+            saved = loads(row.get("windows")) or {}
             known = {
                 n: row[f"t{n}_pct"] for n in (1, 5, 20) if n <= horizon and row.get(f"t{n}_pct") is not None
             }
@@ -115,7 +139,9 @@ def _outcomes(rows):
             confirm_index = (
                 5 in known and row.get("idx_t5_pct") is None and not confirmed.issuperset(window[:6])
             )
-            needs_stock = any(n <= horizon and n not in values and n not in known for n in (1, 5, 20))
+            needs_stock = any(n <= horizon and n not in values and (
+                (n in windows and n not in known and str(n) not in saved) or (n in (1, 5, 20) and n not in known)
+            ) for n in target)
             if extend and (needs_stock or (confirm_index and window[0] in index and window[5] in index)):
                 if remote is None:
                     try:
@@ -126,10 +152,17 @@ def _outcomes(rows):
                 ext_base, extra = _external_returns(remote, window)
                 if ext_base:
                     base = base or ext_base
-                    values = {**extra, **values}
+                    # 延长窗口须使用完整、连续的同一复权序列，不拼接两套路径。
+                    if len(extra) > len(values):
+                        values = extra
             # 个股收益已经核验过时，基准可独立补齐。不得仅凭可能缺日的指数重定位已知结果。
             if confirm_index and 5 not in values:
                 known.pop(5)
+            measured = observe(values, window, index, windows, saved)
+            for n, original in known.items():
+                if str(n) in measured and measured[str(n)]["pct"] != original:
+                    measured.pop(str(n))  # 不把新序列的峰谷嫁接到口径不一致的旧收益
+            values = {n: round(v, 2) for n, v in values.items() if n in (1, 5, 20)}
             values.update(known)
             if not values:
                 continue
@@ -141,6 +174,7 @@ def _outcomes(rows):
             result.append(
                 {
                     "analysis_id": row["id"],
+                    "windows": dumps(measured) if measured != saved else None,
                     "symbol": symbol,
                     "decision": row["decision"],
                     "base_close": base,
@@ -168,12 +202,12 @@ def evaluate_pending() -> int:
     with get_db() as db:
         rows = db.execute(
             """
-            SELECT a.id,a.symbol,a.decision,a.price_at_decision,a.created_at,a.source,
+            SELECT a.id,a.symbol,a.decision,a.price_at_decision,a.created_at,a.source,a.strategy_version,w.windows,
                    o.base_close,o.t1_pct,o.t5_pct,o.t20_pct,o.idx_t5_pct
               FROM analyses a LEFT JOIN decision_outcomes o ON o.analysis_id=a.id
+              LEFT JOIN strategy_outcomes w ON w.analysis_id=a.id
              WHERE a.created_at < ? AND a.price_at_decision > 0 AND a.decision IN ('buy','hold','avoid')
-               AND (o.t20_pct IS NULL OR o.t5_pct IS NULL OR o.excess_t5_pct IS NULL OR o.t1_pct IS NULL
-                    OR o.idx_t5_pct IS NULL)
+
         """,
             (today(),),
         ).fetchall()
@@ -182,8 +216,8 @@ def evaluate_pending() -> int:
         return 0
     stamp = now()
     with get_db() as db:
-        cursor = db.executemany(
-            """
+        changed = 0
+        sql = """
             INSERT INTO decision_outcomes
                 (analysis_id,symbol,decision,base_close,t1_pct,t5_pct,t20_pct,idx_t5_pct,excess_t5_pct,updated_at)
             VALUES (:analysis_id,:symbol,:decision,:base_close,:t1_pct,:t5_pct,:t20_pct,
@@ -201,10 +235,17 @@ def evaluate_pending() -> int:
                OR (t20_pct IS NULL AND excluded.t20_pct IS NOT NULL)
                OR (idx_t5_pct IS NULL AND excluded.idx_t5_pct IS NOT NULL)
                OR (excess_t5_pct IS NULL AND excluded.excess_t5_pct IS NOT NULL)
-        """,
-            ({**outcome, "updated_at": stamp} for outcome in results),
-        )
-        return cursor.rowcount
+        """
+        for outcome in results:
+            values = {**outcome, "updated_at": stamp}
+            existing = db.execute(sql, values).rowcount
+            if outcome["windows"]:
+                db.execute("""INSERT INTO strategy_outcomes (analysis_id, windows, updated_at)
+                    VALUES (:analysis_id, :windows, :updated_at)
+                    ON CONFLICT(analysis_id) DO UPDATE SET
+                    windows=excluded.windows,updated_at=excluded.updated_at""", values)
+            changed += bool(existing or outcome["windows"])
+        return changed
 
 
 def review_rows(
@@ -226,12 +267,22 @@ def review_rows(
         rows = db.execute(
             f"""
             SELECT a.id,a.symbol,a.name,a.decision,a.confidence,a.summary,a.strategy_version,a.source,
-                   a.created_at,a.price_at_decision,o.base_close,
+                   a.created_at,a.price_at_decision,a.holding_period,o.base_close,w.windows,
+                   CASE WHEN json_valid(a.snapshot) THEN json_extract(a.snapshot,'$.strategy_context.requested') END requested,
                    o.t1_pct,o.t5_pct,o.t20_pct,o.idx_t5_pct,o.excess_t5_pct
               FROM analyses a LEFT JOIN decision_outcomes o ON o.analysis_id=a.id
+              LEFT JOIN strategy_outcomes w ON w.analysis_id=a.id
               {where}
              ORDER BY a.created_at DESC,a.id DESC LIMIT ? OFFSET ?
         """,
             (*params, limit, offset),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [display_result(r) for r in rows]
+
+
+def display_result(row):
+    data = dict(row)
+    n = styles.period(data["strategy_version"], data.get("holding_period"))
+    window = (loads(data.pop("windows", None)) or {}).get(str(n), {})
+    data.update(period=n, outcome=window.get("pct", data.get(f"t{n}_pct")))
+    return data

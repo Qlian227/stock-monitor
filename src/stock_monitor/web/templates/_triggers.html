@@ -5,16 +5,16 @@
   <p class="muted">仅复核已验证的买入条件，剔除测试数据。{% if not triggers.detail %}每个来源按股票、策略和决策日取第一条，去重 {{ triggers.deduped }} 条。{% endif %}{{ '交易日历截至 ' ~ triggers.asof if triggers.asof else '暂无可核实交易日历' }}。</p>
   <div class="table-wrap">
     <table class="dense">
-      <thead><tr><th>股票与决策日</th><th>收盘条件</th><th>核验结果</th><th>触发后 1 日</th><th>5 日</th><th>20 日</th></tr></thead>
+      <thead><tr><th>股票与决策日</th><th>收盘条件</th><th>核验结果</th><th>触发后各周期表现</th></tr></thead>
       <tbody>
       {% for row in triggers.rows %}
         <tr>
-          <td><a href="/analysis/{{ row.id }}">{{ row.name }} {{ row.symbol }}</a><br><small class="muted">{{ row.day }} · {{ '历史回填' if row.source == 'backfill' else '实时' }} · {{ row.strategy }}</small></td>
+          <td><a href="/analysis/{{ row.id }}">{{ row.name }} {{ row.symbol }}</a><br><small class="muted">{{ row.day }} · {{ '历史回填' if row.source == 'backfill' else '实时' }} · {{ styles.label(row.strategy) }}</small></td>
           <td style="white-space:normal;min-width:150px">{{ row.condition }}</td>
           <td style="white-space:normal;min-width:145px"><b>{{ row.label }}</b> {{ row.event_day or '' }}<br><small class="muted">{{ row.reason }}</small></td>
-          {% for n in ('1','5','20') %}{% set value = row.returns[n] %}
-            <td>{% if value is number %}<span class="{{ 'up' if value > 0 else 'down' if value < 0 else '' }}">{{ '%+.2f%%'|format(value) }}</span>{% else %}—{% endif %}</td>
-          {% endfor %}
+          <td>{% for n in row.returns %}{% set value = row.returns[n] %}
+            T+{{ n }} {% if value is number %}<span class="{{ 'up' if value > 0 else 'down' if value < 0 else '' }}">{{ '%+.2f%%'|format(value) }}</span>{% else %}—{% endif %}&emsp;
+          {% endfor %}</td>
         </tr>
       {% endfor %}
       </tbody>

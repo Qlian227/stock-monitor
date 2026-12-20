@@ -1,0 +1,93 @@
+{% set p = tplan.plan %}
+{% set review = p.llm_review %}
+{% set pending = t_rounds and t_rounds[0].net is none %}
+<section class="m-panel" id="tplan" aria-labelledby="tplan-heading">
+  <div class="t-line">
+    <h2 id="tplan-heading">{{ tplan.symbol }} · 做 T 研判</h2>
+    <form method="post" action="/watchlist/{{ tplan.symbol }}/tplan">
+      <button class="btn">更新研判</button>
+    </form>
+  </div>
+  <p class="muted">{{ p.advice_text }} 当时报价 {{ p.anchor }} 元 · 昨收 {{ p.prev_close }} 元</p>
+  {% if tplan.status == "expired" or t_closed %}<strong>已收盘，仅供复盘，不触发提醒</strong>
+  {% elif pending %}<strong>已登记首笔 · 等待等量配对</strong>
+  {% elif tplan.status == "unverified" %}<strong>最新核验未完成，已关闭旧区间提醒。以下仅为历史观察。</strong>
+  {% elif tplan.status == "invalid" %}<strong>区间已失效，原判断仅供回看</strong>
+  {% elif tplan.status == "settled" %}<strong>往返已配对，重新研判后才会更新观察条件</strong>
+  {% elif tplan.status == "touched" %}<strong>已触及观察价，尚未确认成交</strong>
+  {% elif tplan.status=="confirmed" %}<strong>价格回到区间 · 仍需核对成交条件</strong>
+  {% elif t_old %}<strong>行情已变化或已过观察期，请更新研判</strong>
+  {% elif review %}<strong>{{ review.label }}</strong>
+  {% elif p.local_only %}<strong>仅更新了市场证据，未调用 AI</strong>
+  {% elif p.facts %}<strong>未配置模型，仅展示市场观察</strong>{% endif %}
+  {% if p.reason %}<p>{{ p.reason }}。</p>{% endif %}
+  {% if p.facts %}
+  <div class="t-line t-band">
+    <div>分时均价 <b>{{ p.vwap }}</b></div>
+    {% if p.low %}
+    <div>观察下沿 <b>{{ p.low }}</b></div>
+    <div>观察上沿 <b>{{ p.high }}</b></div>
+    <div>每股毛差 <b>{{ '%.2f'|format(p.high-p.low) }}</b></div>
+    {% endif %}
+    <div>当日边界 <b>{{ p.limits[0] }} – {{ p.limits[1] }}</b></div>
+  </div>
+  {% if p.low %}
+  <p><b>费用门槛</b> · 每 100 股最多提供 {{ '%.2f'|format((p.high-p.low)*100) }} 元毛差。若双边费用及滑点达到这一金额，即使两端成交也无法降本。</p>
+  <p>首次触及仅观察，下一段回到区间且未到达中点才标记回转。历史模拟扣费后总体亏损，仅用于观察。</p><p>价格触及 {{ p.stop }} 元或 {{ p.ceiling }} 元，本次区间失效。价位来自市场结构，未扣费用，未确认成交。</p>{% endif %}
+  {% if review %}
+    <div class="t-columns">
+      <div><h3>待验证的推演</h3><p>{{ review.comment }}</p><small>{{ p.facts[review.refs.signal] }}</small></div>
+      <div><h3>相反情形与风险</h3><p>{{ review.counter }}</p><small>{{ p.facts[review.refs.risk] }}</small></div>
+    </div>
+  {% endif %}
+  <details>
+    <summary>核对分时与历史依据 · {{ p.tape_source }} · 五分钟采样截至 {{ p.sample_time }}</summary>
+    <ul>{% for key, text in p.facts.items() %}<li>{{ text }}</li>{% endfor %}</ul>
+    <small>对照日 {{ p.prior_dates|join('、') }}。小样本波幅仅限制研究范围，不代表成交概率。</small>
+  </details>
+  {% if pending %}
+  {% set r = t_rounds[0] %}
+  <p>{{ '已买入' if r.side=='buy' else '已卖出' }} {{ r.qty }} 股 × {{ r.price1 }} 元，首笔费用 {{ r.fee1 }} 元，预计第二笔费用 {{ r.estimate2 }} 元。</p>
+  <p>{% if r.target %}等量{{ '卖出可卖旧仓至少' if r.side=='buy' else '买回至多' }} {{ r.target }} 元才有预估正净差。该门槛只按成交和费用计算，不代表可以达到。{% else %}预估正净差门槛超出今日价格边界。{% endif %}</p>
+  {% elif p.low %}
+  <details {% if t_preview %}open{% endif %}>
+    <summary>测算费用与可用仓位</summary>
+    <form class="t-form" method="post" action="/watchlist/{{ tplan.symbol }}/tcalc#tplan">
+      <input type="hidden" name="token" value="{{ p.revision }}">
+      {% for key,label,step in [('qty','配对股数','1'),('sellable','剩余可卖旧仓','1'),('cash','可用资金（元）','0.01'),('fees','预计双边费用（元）','0.01'),('slip','预计总滑点（元）','0.01')] %}
+        <label>{{ label }}<input type="number" name="{{ key }}" min="0" step="{{ step }}" required></label>
+      {% endfor %}
+      <button class="btn">测算净差</button>
+    </form>
+    {% if t_preview %}<p>{{ t_preview.qty }} 股扣除 {{ t_preview.expense }} 元后，预计净差 {{ t_preview.net }} 元，每股综合成本{{ '降低' if t_preview.improvement>0 else '增加' if t_preview.improvement<0 else '不变' }} {{ t_preview.improvement|abs }} 元。{{ '先买资金覆盖测算金额。' if t_preview.enough else '先买可用资金不足。' }}{% if t_preview.net<=0 %}价差不足以产生正净收益。{% endif %}</p>{% endif %}
+  </details>
+  {% endif %}
+  <details {% if pending %}open{% endif %}>
+    <summary>登记今日实际成交 · {{ '第二笔' if pending else '首笔' }}</summary>
+    <p class="muted">仅按券商已成交记录填写，不会下单或改写持仓。每次等量配对，未配对单独统计。当日新买的股票不可用作可卖旧仓。</p>
+    <form class="t-form" method="post" action="/watchlist/{{ tplan.symbol }}/tfill">
+      <input type="hidden" name="token" value="{{ p.revision }}">
+      <input type="hidden" name="version" value="{{ t_rounds[0].id if t_rounds else 0 }}">
+      {% if pending %}
+      <input type="hidden" name="side" value="{{ 'sell' if r.side=='buy' else 'buy' }}">
+      <input type="hidden" name="qty" value="{{ r.qty }}">
+      <b>{{ '卖出旧仓' if r.side=='buy' else '买回' }} {{ r.qty }} 股</b>
+      {% else %}
+      <label>第一笔<select name="side"><option value="buy">先买</option><option value="sell">先卖旧仓</option></select></label>
+      <label>成交股数<input name="qty" type="number" min="1" required></label>
+      <label>首笔前可卖旧仓<input name="sellable" type="number" min="1" required></label>
+      <label>预计第二笔费用<input name="estimate2" type="number" step="0.01" min="0" required></label>
+      {% endif %}
+      <label>实际成交价<input name="price" type="number" step="0.01" min="{{ p.limits[0] }}" max="{{ p.limits[1] }}" required></label>
+      <label>本笔总费用<input name="fee" type="number" min="0" step="0.01" required></label>
+      <button class="btn">记录已成交</button>
+    </form>
+  </details>
+  {% for r in t_rounds if r.net is not none %}<p>{{ r.closed[11:16] }} · {{ '正 T' if r.side=='buy' else '反 T' }} {{ r.qty }} 股，已配对净差 {{ r.net }} 元，每股降本 {{ r.improvement }} 元。</p>{% endfor %}
+  {% endif %}
+  {% if p.llm_review and not t_closed and not t_old and tplan.status in ('active','unsuitable') %}
+  <small>AI 条件推演与独立复核均已完成。{% if tplan.status=='unsuitable' %}暂缓期间不启用方向提醒。{% endif %}</small>
+  {% endif %}
+  {% if tplan_manual %}<p class="muted">共享端仅提供手动研判，不自动生成计划或盯价。</p>{% endif %}
+  <p class="muted">仅供研究。观察位不代表可执行指令。每五分钟形成一组新采样，更新研判可能产生模型费用。{% if not tplan_manual %}个人端每只股票上、下午各至多一次后台推演与复核。{% endif %}未核实可用资金、可卖数量及交易费用时请勿据此操作。</p>
+</section>

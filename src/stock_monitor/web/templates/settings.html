@@ -46,8 +46,8 @@
   <section id="ai-output">
     <div class="sources-title"><h2>结构化输出</h2><a href="/ai/quality">分析质量与草稿 →</a></div>
     {% if output_saved %}<p role="status" class="alert-ok">输出方式已保存。没有调用模型。</p>{% endif %}
-    <p class="muted">官方 DeepSeek Flash 默认要求 JSON 对象。其他接口默认使用兼容模式，可按支持情况选择 JSON 对象或 JSON Schema。所有模式均执行相同的本地证据校验。接口拒绝时不会自动降级重试。</p>
-    <p class="muted">严格工具提交仅适用于官方 DeepSeek Flash。系统按当次证据目录限定字段和可选组合，使用 Beta 接口，每轮会增加输入用量和费用。历史回测不受影响。</p>
+    <p class="muted">官方 DeepSeek Flash 和 OpenCode Go deepseek-v4.1-flash 默认要求 JSON 对象。其他接口默认使用兼容模式，可按支持情况选择 JSON 对象或 JSON Schema。所有模式均执行相同的本地证据校验。接口拒绝时不会自动降级重试。</p>
+    <p class="muted">严格工具提交支持官方 DeepSeek Flash（Beta）及 OpenCode Go deepseek-v4.1-flash。系统按当次证据目录限定字段和可选组合，每轮会增加输入用量和费用。历史回测不受影响。</p>
     <form method="post" action="/ai/quality/mode">
       <select name="mode" aria-label="结构化输出方式">
         {% for key, label in [('off','兼容模式'),('json_object','JSON 对象'),('json_schema','JSON Schema'),('strict_tool','严格工具提交（Beta）')] %}
@@ -60,17 +60,18 @@
   </section>
 </div>
 <div class="card">
-  <h2>默认策略版本 <span class="badge st-stabilizing" style="font-size:12px">{{ default_version }}</span></h2>
-  <p class="muted">日循环和单股分析使用此版本。新策略可先在<a href="/iterate">策略迭代</a>独立试跑，再到<a href="/review">决策复盘</a>对照。仅手动切换会改变默认版本。</p>
+  <h2>默认策略版本 <span class="badge st-stabilizing" style="font-size:12px">{{ styles.label(default_version) }}</span></h2>
+  <p class="muted">日循环、个股和批量分析默认使用此策略。自动匹配会逐股选择，单次指定不会改动默认值。新策略可先在<a href="/iterate">策略迭代</a>独立试跑，再到<a href="/review">决策复盘</a>对照。仅手动切换会改变默认版本。</p>
   <form method="post" action="/settings/default-version"
         onsubmit="return confirm('确认把默认策略版本切换为选中的版本？\n切换即刻生效（日循环/单股分析使用新版本），且不会自动切回。')">
     <select name="version">
       {% for v in versions %}
-      <option value="{{ v }}" {% if v == default_version %}selected{% endif %}>{{ v }}{% if v == default_version %}（当前默认）{% endif %}</option>
+      <option value="{{ v }}" {% if v == default_version %}selected{% endif %}>{{ styles.label(v) }}{% if v == default_version %}（当前默认）{% endif %}</option>
       {% endfor %}
     </select>
     <button class="btn btn-primary" type="submit" style="margin-left:8px">切换默认版本</button>
   </form>
+  {% from '_styles.html' import guide %}{{ guide() }}
 </div>
 
   </div>

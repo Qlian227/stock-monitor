@@ -1,9 +1,10 @@
-"""策略命中率变化提醒。按策略对比两周已跟踪的 T+5 样本，限频后仅在站内显示。"""
+"""策略命中率变化提醒。按策略主周期对比两周已跟踪的样本，限频后仅在站内显示。"""
 
 import json
 import logging
 from datetime import datetime, timedelta
 
+from . import styles
 from .db import get_db, get_setting, loads, now, set_setting, today
 
 log = logging.getLogger(__name__)
@@ -14,7 +15,7 @@ KIND_LABEL = {
 
 # —— 异常信号阈值（DECISION-15，宁紧勿松） ——
 HIT_DROP_PP = 10.0  # 信号①：命中率周环比下滑阈值（百分点）
-MIN_WEEKLY_SAMPLES = 3  # 信号①：每周 buy+T+5 样本下限，不足静默
+MIN_WEEKLY_SAMPLES = 3  # 信号①：每周已到期的买入样本下限，不足静默
 ALERT_COOLDOWN_DAYS = 7  # 同类异常信号重发冷却（天数）
 _COOLDOWN_KEY = "anomaly_alert_at"
 
@@ -94,31 +95,33 @@ def check_hit_rate_drop(today_str: str | None = None) -> list[str]:
     asof = today_str or today()
     samples = sample_set(asof=asof)
     buys = [
-        r for r in samples["rows"] if r["decision"] == "buy" and r["t5_pct"] is not None
+        r for r in samples["rows"] if r["decision"] == "buy" and r[f"t{r['period']}_pct"] is not None
     ]
     out = []
     for version, records in grouped(buys, "strategy_version"):
-        for verified, group in grouped(records, "verified"):
-            day = max(r["day"] for r in group)
-            if _days_between(day, asof) > 21:
-                continue
-            end = datetime.fromisoformat(day) + timedelta(days=1)
-            lo, mid = ((end - timedelta(days=n)).date().isoformat() for n in (14, 7))
-            prev = [r["t5_pct"] > 0 for r in group if lo <= r["day"] < mid]
-            current = [r["t5_pct"] > 0 for r in group if mid <= r["day"]]
-            if min(len(prev), len(current)) < MIN_WEEKLY_SAMPLES:
-                continue
-            before, after = (
-                100 * sum(prev) / len(prev),
-                100 * sum(current) / len(current),
-            )
-            drop = round(before - after, 6)
-            if drop >= HIT_DROP_PP:
-                label = "实时核验" if verified else "实时探索，未核验当前模型"
-                out.append(
-                    f"截至 {day} 的{label}，策略 {version} 买入命中率较前七天下滑 {drop:.0f} 个百分点"
-                    f"（{before:.0f}% → {after:.0f}%，样本 {len(prev)} / {len(current)} 条）"
+        for period, cohort in grouped(records, "period"):
+            key = f"t{period}_pct"
+            for verified, group in grouped(cohort, "verified"):
+                day = max(r["day"] for r in group)
+                if _days_between(day, asof) > max(21, 2 * period):
+                    continue
+                end = datetime.fromisoformat(day) + timedelta(days=1)
+                lo, mid = ((end - timedelta(days=n)).date().isoformat() for n in (14, 7))
+                prev = [r[key] > 0 for r in group if lo <= r["day"] < mid]
+                current = [r[key] > 0 for r in group if mid <= r["day"]]
+                if min(len(prev), len(current)) < MIN_WEEKLY_SAMPLES:
+                    continue
+                before, after = (
+                    100 * sum(prev) / len(prev),
+                    100 * sum(current) / len(current),
                 )
+                drop = round(before - after, 6)
+                if drop >= HIT_DROP_PP:
+                    label = "实时核验" if verified else "实时探索，未核验当前模型"
+                    out.append(
+                        f"截至 {day} 的{label}，{styles.label(version)} T+{period} 买入命中率较前七天下滑 {drop:.0f} 个百分点"
+                        f"（{before:.0f}% → {after:.0f}%，样本 {len(prev)} / {len(current)} 条）"
+                    )
     return out
 
 

@@ -23,6 +23,7 @@ from .research_views import (
     View,
     Watch,
     Why,
+    supports_topic,
 )
 
 Side = Literal["buy", "hold", "avoid"]
@@ -111,9 +112,13 @@ def _compose(plan, snapshot, values, trace, version, gaps):
     def render(field, point, index=0):
         if len(set(point.facts)) != len(point.facts):
             _reject(field, "duplicate", "重复引用同一证据")
-        evidence = [cite(field, index, ident) for ident in point.facts]
+        # 论点次序有权重。组内只表达一个集合，所有协议按同一规则展示。
+        evidence = [cite(field, index, ident) for ident in sorted(point.facts)]
+        keys = frozenset(k for claim in evidence for k in claim.keys)
+        if not supports_topic(point.view, keys):
+            _reject(field, "mismatch", "缺少与观点匹配的证据")
         if field == "reasons":
-            reason_groups.append(frozenset(k for claim in evidence for k in claim.keys))
+            reason_groups.append(keys)
         return (
             research_evidence.describe(evidence)
             + "。"

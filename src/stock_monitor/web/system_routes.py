@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse
 
-from .. import analyzer, cache, instruments, jobs, quotes
+from .. import analyzer, cache, instruments, jobs, quotes, styles
 from ..config import get_settings
 from ..datasource import history, listings, local
 from datetime import datetime
@@ -16,6 +16,7 @@ from ..scheduler import sync_market
 from .routes import _redirect, _watchlist_names, templates
 
 SHARED_MODEL_URLS = {
+    analyzer.GO_BASE,
     "https://open.bigmodel.cn/api/paas/v4",
     "https://api.openai.com/v1",
     "https://api.deepseek.com",
@@ -78,7 +79,7 @@ def settings_page(request: Request, err: str | None = None, msg: str | None = No
             "timeout": cfg["timeout"],
             "masked_key": "••••••" + (key[-4:] if len(key) > 8 else ""),
             "configured": bool(key),
-            "versions": analyzer.list_strategies(),
+            "versions": analyzer.choices(),
             "default_version": analyzer.default_version(),
             "err": err,
             "msg": msg,
@@ -106,13 +107,13 @@ def sync_history():
 @router.post("/default-version")
 def settings_default_version(version: str = Form(...)):
     version = version.strip()
-    if version not in analyzer.list_strategies():
+    if version not in analyzer.choices():
         return _redirect("/settings", err=f"策略模板不存在，切换被拒绝: {version}")
     prev = analyzer.default_version()
     if version == prev:
-        return _redirect("/settings", msg=f"默认策略版本已是 {version}，无需切换")
+        return _redirect("/settings", msg=f"默认策略版本已是 {styles.label(version)}，无需切换")
     analyzer.set_default_version(version)
-    return _redirect("/settings", msg=f"默认策略版本已切换：{prev} → {version}（人工操作，已记入服务日志）")
+    return _redirect("/settings", msg=f"默认策略版本已切换：{styles.label(prev)} → {styles.label(version)}（人工操作，已记入服务日志）")
 
 
 @router.post("/{action}")
@@ -129,7 +130,7 @@ def model_settings(
     model = model.strip() or (current["model"] if testing else "")
     key = api_key.strip()
     if get_settings().shared_mode and url not in SHARED_MODEL_URLS:
-        return _redirect("/settings", err="共享版仅支持智谱、OpenAI、DeepSeek 和阿里云百炼官方 HTTPS 地址")
+        return _redirect("/settings", err="共享版仅支持智谱、OpenAI、DeepSeek、OpenCode Go 和阿里云百炼官方 HTTPS 地址")
 
     try:
         addr = urlsplit(url)

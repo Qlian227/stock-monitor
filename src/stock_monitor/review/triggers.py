@@ -6,11 +6,11 @@ from bisect import bisect_right
 from datetime import date
 
 from ..datasource import history
+from .. import styles
 from ..db import get_db
 
 _LABELS = {"pending": "待确认", "invalid": "已失效", "expired": "已过期", "triggered": "已触发"}
 _SIGNS = {"close_above": "≥", "close_below": "≤"}
-_HORIZONS = (1, 5, 20)
 
 
 def _positive(x):
@@ -63,7 +63,8 @@ def _records(source, analysis_id):
 
 
 def _check(row, audit, calendar, panel, stocks, positions):
-    row.update(condition="—", event_day=None, returns={str(n): None for n in _HORIZONS})
+    horizons = styles.spec(row["strategy"]).windows
+    row.update(condition="—", event_day=None, returns={str(n): None for n in horizons})
     entry, invalid = audit.get("entry"), audit.get("invalid_if")
     if not _rule(entry) or not _rule(invalid):
         return "pending", "缺少可核验的触发或失效条件"
@@ -123,12 +124,12 @@ def _check(row, audit, calendar, panel, stocks, positions):
                 continue
         row["event_day"] = calendar[k]
         factor = 1.0
-        for n in range(1, 21):
+        for n in range(1, max(horizons) + 1):
             observed = bar(k + n)
             if not observed:
                 break
             factor *= observed[0] / observed[1]
-            if n in _HORIZONS:
+            if n in horizons:
                 row["returns"][str(n)] = round((factor - 1) * 100, 2)
         return "triggered", f"收盘 {close:g}，条件满足"
     row["event_day"] = calendar[first + length - 1]

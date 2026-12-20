@@ -57,40 +57,106 @@ def _item(symbol, day, title, published, url, article=""):
     )
 
 
-def east(client, symbol):
-    response = client.get(LIST, params=dict(sr=-1, page_size=40, page_index=1, ann_type="A", stock_list=symbol))
-    response.raise_for_status()
+def east(client, symbol, *, window=None):
+    params = dict(sr=-1, page_size=40, page_index=1, ann_type="A", stock_list=symbol)
+    if window:
+        params.update(begin_time=window[0], end_time=window[1], page_size=100)
+    items = []
+    count = None
+    for page in range(1, 11):
+        response = client.get(LIST, params=dict(params, page_index=page))
+        response.raise_for_status()
+        payload = response.json()["data"]
+        block = payload["list"]
+        items.extend(block)
+        if not window:
+            break
+        total = int(payload["total_hits"])
+        if (total < 0 or total > 1000 or count is not None and count != total
+                or payload["page_index"] != page or payload["page_size"] != params["page_size"]
+                or len(block) != min(params["page_size"], total - len(items) + len(block))):
+            raise ValueError("东财历史公告缺页或页数不稳定")
+        count = total
+        if len(items) == count:
+            break
+    if window and len({r["art_code"] for r in items}) != len(items):
+        raise ValueError("东财历史公告有重复")
     rows = []
-    for r in response.json()["data"]["list"]:
+    for r in items:
         article = r["art_code"]
         if not re.fullmatch("AN[0-9]{12,24}", article) or not any(
             c.get("stock_code") == symbol for c in r["codes"]
         ):
             continue
-        published = datetime.strptime(r["display_time"][:19], "%Y-%m-%d %H:%M:%S")
+        # 旧公告可能没有展示时刻。采集时刻不等于公开时刻，不冒充精确时间。
+        if window and not r.get("display_time"):
+            published = ""
+        else:
+            published = str(datetime.strptime(r["display_time"][:19], "%Y-%m-%d %H:%M:%S"))
         url = f"https://data.eastmoney.com/notices/detail/{symbol}/{article}.html"
-        rows.append(_item(symbol, r["notice_date"][:10], r["title"], str(published), url, article))
+        item = _item(symbol, r["notice_date"][:10], r["title"], published, url, article)
+        if window and not published and r.get("eiTime"):
+            item["indexed_at"] = str(datetime.strptime(r["eiTime"][:19], "%Y-%m-%d %H:%M:%S"))
+        rows.append(item)
     return rows
 
 
-def official(client, symbol):
+def official(client, symbol, *, window=None):
     search = client.post(CNINFO + "information/topSearch/query", data={"keyWord": symbol, "maxNum": 6})
     search.raise_for_status()
     org = next(r["orgId"] for r in search.json() if r["code"] == symbol and r["category"] == "A股")
-    response = client.post(
-        CNINFO + "hisAnnouncement/query",
-        data=dict(
-            column="szse", pageNum=1, pageSize=40, tabName="fulltext", stock=f"{symbol},{org}", isHLtitle="false"
-        ),
-    )
-    response.raise_for_status()
+    query = dict(column="szse", pageNum=1, pageSize=40, tabName="fulltext",
+                 stock=f"{symbol},{org}", isHLtitle="false")
+    if window:
+        query.update(seDate="~".join(window), pageSize=30)
+    items = []
+    pages = 1
+    count = None
+    # 仅历史研究翻页，实时采集保持单次请求。缺页不宣称披露齐全。
+    for page in range(1, 11):
+        response = client.post(CNINFO + "hisAnnouncement/query", data=dict(query, pageNum=page))
+        response.raise_for_status()
+        payload = response.json()
+        if window:
+            total = int(payload["totalpages"])
+            # 巨潮实际返回的 totalpages 可能只计整页。以记录总数核算尾页，再核对 hasMore。
+            if "totalAnnouncement" in payload:
+                n = int(payload["totalAnnouncement"])
+                size = query["pageSize"]
+                if (n < 0 or count is not None and n != count
+                        or int(payload.get("totalRecordNum", n)) != n
+                        or total not in {n // size, (n + size - 1) // size}
+                        or len(payload["announcements"] or []) != min(size, n - len(items))
+                        or payload["hasMore"] is not (page * size < n)):
+                    raise ValueError("巨潮历史公告记录不完整")
+                count = n
+                total = (n + size - 1) // size
+            elif count is not None:
+                raise ValueError("巨潮历史公告总数丢失")
+            if total > 10 or total < 0 or (page > 1 and total != pages):
+                raise ValueError("公告页数不稳定")
+            pages = total
+            if pages and not payload["announcements"]:
+                raise ValueError("公告页缺失")
+        items.extend(payload["announcements"] or [])
+        if page >= pages:
+            break
+    if window and count is not None and (
+            count != len(items) or len({r["adjunctUrl"] for r in items}) != count):
+        raise ValueError("巨潮历史公告缺失或重复")
     rows = []
-    for r in response.json()["announcements"]:
+    for r in items:
         path = r["adjunctUrl"]
         if r["secCode"] != symbol or not re.fullmatch(r"finalpage/\d{4}-\d\d-\d\d/\d+\.[Pp][Dd][Ff]", path):
             continue
         day = path.split("/")[1]
-        rows.append(_item(symbol, day, r["announcementTitle"], "", "https://static.cninfo.com.cn/" + path))
+        row = _item(symbol, day, r["announcementTitle"], "", "https://static.cninfo.com.cn/" + path)
+        if window:
+            row["issuer"] = r.get("secName", "")
+            stamp = r.get("announcementTime")
+            if stamp is not None:
+                row["listed_on"] = datetime.fromtimestamp(int(stamp) / 1000, CN).date().isoformat()
+        rows.append(row)
     return rows
 
 

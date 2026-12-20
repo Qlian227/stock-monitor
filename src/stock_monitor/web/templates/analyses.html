@@ -12,7 +12,7 @@
       {% endfor %}
     </select>
     <select name="version" aria-label="策略版本"><option value="">全部策略</option>
-      {% for v in versions %}<option {% if filters.version == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
+      {% for v in versions %}<option value="{{ v }}" {% if filters.version == v %}selected{% endif %}>{{ styles.label(v) }}</option>{% endfor %}
     </select>
     <select name="decision" aria-label="判断方向"><option value="">全部判断</option>
       {% for k,v in badge.items() %}<option value="{{ k }}" {% if filters.decision == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
@@ -36,7 +36,7 @@
       <td class="{{ 'up' if r.t20_pct and r.t20_pct > 0 else 'down' if r.t20_pct and r.t20_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.t20_pct) ~ '%' if r.t20_pct is not none else '-' }}</td>
       <td class="muted">{{ '%+.2f'|format(r.idx_t5_pct) ~ '%' if r.idx_t5_pct is not none else '-' }}</td>
       <td class="{{ 'up' if r.excess_t5_pct and r.excess_t5_pct > 0 else 'down' if r.excess_t5_pct and r.excess_t5_pct < 0 else 'muted' }}">{{ '%+.2f'|format(r.excess_t5_pct) ~ '%' if r.excess_t5_pct is not none else '-' }}</td>
-      <td class="muted">{{ r.strategy_version }}</td>
+      <td class="muted">{{ '自动 · ' if r.requested=='auto' else '' }}{{ styles.label(r.strategy_version) }}<br>T+{{ r.period }} {{ '%+.2f%%'|format(r.outcome) if r.outcome is number else '—' }}</td>
       <td><a href="/analysis/{{ r.id }}">详情</a></td>
     </tr>
     {% else %}

@@ -480,6 +480,44 @@ def test_auto_guard_before_http(account, monkeypatch):
     assert checked
 
 
+@pytest.mark.parametrize("allowed_attempts", [0, 1, 2])
+def test_auto_guard_rechecks_after_rate_limit(monkeypatch, allowed_attempts):
+    event = (S, "a:confirmed")
+    cfg = {
+        "intel_event": event,
+        "base_url": analyzer.GO_BASE,
+        "model": analyzer.GO_MODEL,
+        "api_key": "fake",
+        "timeout": 1,
+    }
+    payload = {}
+    order = []
+    sessions = []
+
+    def allowed(symbol, key):
+        assert (symbol, key) == event
+        order.append("check")
+        return len(sessions) < allowed_attempts
+
+    def limited(url, *, headers, json, timeout):
+        order.append("post")
+        sessions.append(headers["x-opencode-session"])
+        return analyzer.httpx.Response(429, text="rate limited")
+
+    monkeypatch.setattr(intel, "can_continue", allowed)
+    monkeypatch.setattr(analyzer.httpx, "post", limited)
+    monkeypatch.setattr(analyzer.ai_diagnostics, "before_request", lambda: order.append("count"))
+    monkeypatch.setattr(analyzer.time, "sleep", lambda seconds: order.append("wait"))
+    with pytest.raises(analyzer.LLMError, match="自动研究授权"):
+        analyzer._post_chat(cfg, payload)
+    assert order == ["check", "count", "post", "wait"] * allowed_attempts + ["check"]
+    if allowed_attempts:
+        assert sessions == [cfg["_go_session"]] * allowed_attempts
+    else:
+        assert "_go_session" not in cfg
+        assert payload == {}
+
+
 def test_today_close_or_disclosure_only(account):
     close = event(
         event_id=f"close:{NOW[:10]}:{S}", stage="confirmed", source="收盘日线", asof="2026-12-15 15:00:00"

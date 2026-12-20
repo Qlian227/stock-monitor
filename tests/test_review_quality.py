@@ -124,6 +124,8 @@ def test_predictive_outlook_is_not_an_action_proxy(put):
         undefined=StrictUndefined,
         autoescape=True,
     )
+    from stock_monitor import styles
+    env.globals.update(styles=styles)
     tpl = env.get_template("_diagnostics.html")
     assert "样本核验" in tpl.render(diagnostics=diagnostics.summary())
     put(outlook={"1": "up", "5": "down", "20": "unclear"})

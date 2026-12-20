@@ -131,6 +131,14 @@ def in_job():
     return bool(getattr(_local, "job_id", None))
 
 
+def link_depth(analysis_id, queued):
+    """独立记录子任务入口，正式结果已保存并不代表研判通过。"""
+    with _lock:
+        job = _jobs.get(getattr(_local, "job_id", None))
+        if job and job["name"].startswith("analyze:") and type(analysis_id) is int and analysis_id > 0:
+            job.update(depth_id=analysis_id, depth_queued=bool(queued))
+
+
 def mark_partial(analysis_id):
     with _lock:
         job = _jobs.get(getattr(_local,"job_id",None))
@@ -263,7 +271,7 @@ def classify_error(text: str | None) -> str:
         for field in FIELDS.values():
             for reason in ("引用不存在或方向不符的证据", "重复引用同一证据",
                            "未在依据中引用两项已核实的数值", "与前后判断不符", "缺少可验证的价格比较",
-                           "超过证据引用上限"):
+                           "缺少与观点匹配的证据", "超过证据引用上限"):
                 if field + reason in s:
                     return field + reason + "，未生成正式判断"
     if "模型 JSON 结构不合规" in s:
@@ -295,7 +303,7 @@ def classify_error(text: str | None) -> str:
     if "证据校验失败" in s:
         for reason in (
             "工具调用编号重复", "查询工具参数不合规", "研究阶段未返回有效要点",
-            "缺少结构化提交", "结构化提交必须独立且唯一", "结构化提交格式异常",
+            "缺少结构化提交", "提交次数超过一次", "提交同时包含正文", "结构化提交必须独立且唯一", "结构化提交格式异常",
             "缺少已有持仓的应对动作", "缺少不同依据、风险、结论或反向证据", "缺少分周期方向",
             "引用的数值与行情不符或少于两项", "正文未引用两项已核实的数值", "失效价缺失或已经满足",
             "非买入判断包含入场条件或仓位", "空仓却给出了持仓动作", "买入触发价、失效价或持仓动作矛盾", "入场条件的价格已经满足", "买入缺少合规的仓位系数或周期",
@@ -481,5 +489,7 @@ def summary() -> dict:
                         entry[field] = j[field]
             if j["status"] == "done" and j.get("quality") == "partial":
                 entry.update(quality="partial",analysis_id=j.get("analysis_id"))
+            if j["status"]=="done" and j.get("depth_id"):
+                entry.update(depth_id=j["depth_id"],depth_queued=j["depth_queued"])
             recent_done.append(entry)
     return {"running": running, "recent_done": recent_done[:5], "last_run": last_run()}

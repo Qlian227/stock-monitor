@@ -120,6 +120,8 @@ def indicators_snapshot(df: pd.DataFrame) -> dict | None:
         "bars": len(df),
         "pct_change_1d": round((price / float(close.iloc[-2]) - 1) * 100, 2),
         "pct_change_5d": round((price / float(close.iloc[-6]) - 1) * 100, 2),
+        "pct_change_20d": round((price / float(close.iloc[-21]) - 1) * 100, 2),
+        "up_days_10": int((close.diff().tail(10) > 0).sum()),
         "ma5": round(float(ma5.iloc[last]), 2),
         "ma10": round(float(ma10.iloc[last]), 2),
         "ma20": round(float(ma20.iloc[last]), 2),

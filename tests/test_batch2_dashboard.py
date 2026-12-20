@@ -255,7 +255,7 @@ class TestColdStart:
         assert r.status_code == 200
         assert "行情加载中" in r.text and 'data-loading="1"' in r.text
         assert 'id="tech-600519"' in r.text and 'id="price-600519"' in r.text
-        assert 'src="/static/monitor.js"' in r.text
+        assert 'src="/static/monitor.js?v=styles"' in r.text
         assert "/monitor/context" in client.get("/static/monitor.js").text
         assert warmed == ["600519"]  # 骨架同时触发后台预热
 

@@ -32,6 +32,10 @@ TEXT = {
     "gap": "还需对照逐笔成交及同行业表现，核实需求是被动的集中调整还是持续承接。",
 }
 IDS = ["price_lt_ma20", "volume_ratio"]
+FOCUS = {"anchor": IDS[0], "context": IDS[1:]}
+DRAFT = {k: TEXT[k] for k in ("thesis", "alternative")}
+DRAFT["experiment"] = {"signal": "price_down", "given": "volume_ratio_up"}
+
 OK = dict.fromkeys(research.CHECKS, "ok")
 CONFIG = {
     "api_key": "offline-secret-key",
@@ -80,8 +84,8 @@ def submit_reply(name, data):
 def provider(monkeypatch, *, focus=None, text=None, review=None, before=None):
     seen = []
     replies = {
-        "focus": {"refs": IDS} if focus is None else focus,
-        "research": TEXT if text is None else text,
+        "focus": FOCUS if focus is None else focus,
+        "research": DRAFT if text is None else text,
         "review": OK if review is None else review,
     }
 
@@ -130,8 +134,8 @@ def test_publish_once_read_only(original, monkeypatch):
         "total_tokens": 45,
         "calls": 3,
     }
-    assert TEXT["question"] in client.get(f"/analysis/{ident}").text
-    assert TEXT["question"] in client.get("/stock/600519").text
+    assert panel["question"] in client.get(f"/analysis/{ident}").text
+    assert panel["question"] in client.get("/stock/600519").text
     assert deep_reports.submit(ident) is None
     assert seen == ["focus", "research", "review"]
     assert analyzer.get_analysis(ident) == original
@@ -139,7 +143,7 @@ def test_publish_once_read_only(original, monkeypatch):
     with db.get_db() as conn:
         conn.execute("update deep_reports set report='{}'")
     assert deep_reports.panel(ident)["status"] == "invalid"
-    assert TEXT["question"] not in client.get(f"/analysis/{ident}").text
+    assert panel["question"] not in client.get(f"/analysis/{ident}").text
 
 
 @pytest.mark.parametrize(
@@ -163,7 +167,7 @@ def test_publish_once_read_only(original, monkeypatch):
     ],
 )
 def test_bad_prose_never_saved(original, monkeypatch, value):
-    seen = provider(monkeypatch, text={**TEXT, "thesis": value})
+    seen = provider(monkeypatch, text={**DRAFT, "thesis": value})
     deep_reports._run(original["id"], "")
     assert seen == ["focus", "research"]
     with db.get_db() as conn:
@@ -191,7 +195,9 @@ def test_bad_prose_never_saved(original, monkeypatch, value):
     ],
 )
 def test_focus_is_checked_before_prose(original, monkeypatch, ids):
-    seen = provider(monkeypatch, focus={"refs": ids})
+    seen = provider(
+        monkeypatch, focus={"anchor": ids[0] if ids else None, "context": ids[1:]}
+    )
     deep_reports._run(original["id"], "")
     assert (
         seen == ["focus"] and deep_reports.panel(original["id"])["status"] == "failed"
@@ -319,7 +325,7 @@ def test_other_modes_keep_same_review_checks(original, monkeypatch, mode):
     def http(url, **kw):
         j = kw["json"]
         assert "tools" not in j
-        result = [{"refs": IDS}, TEXT, {**OK, "test": "conflict"}][len(calls)]
+        result = [FOCUS, DRAFT, {**OK, "test": "conflict"}][len(calls)]
         if mode == "json_schema":
             assert j["response_format"]["json_schema"]["strict"] is True
             result = {"result": result}
@@ -365,7 +371,7 @@ def test_untrusted_provider(original, monkeypatch, bad):
 
     def http(url, **kwargs):
         calls.append(1)
-        reply = submit_reply("focus", {"refs": IDS})
+        reply = submit_reply("focus", FOCUS)
         c = reply["choices"][0]
         msg = c["message"]
         fn = msg["tool_calls"][0]["function"]
@@ -384,7 +390,7 @@ def test_untrusted_provider(original, monkeypatch, bad):
         if bad == "pretend":
             c["finish_reason"] = "stop"
         if bad == "extra_key":
-            fn["arguments"] = json.dumps({"refs": IDS, "note": "unsafe"})
+            fn["arguments"] = json.dumps({**FOCUS, "note": "unsafe"})
         if bad == "refusal":
             msg["refusal"] = "ignored"
         return httpx.Response(200, json=reply)
@@ -396,7 +402,7 @@ def test_untrusted_provider(original, monkeypatch, bad):
 
 def test_failure_requires_explicit_new_action(original, monkeypatch):
     ident = original["id"]
-    seen = provider(monkeypatch, focus={"refs": []})
+    seen = provider(monkeypatch, focus={"anchor": "price", "context": []})
     jid = deep_reports.submit(ident)
     finish(ident)
     assert jobs.get(jid)["status"] == "error"
@@ -480,7 +486,7 @@ def test_research_and_review_share_evidence_without_previous_opinion(
 
     def post(config, usage, name, schema, system, data):
         seen[name] = data
-        return {"focus": {"refs": IDS}, "research": TEXT, "review": OK}[name]
+        return {"focus": FOCUS, "research": DRAFT, "review": OK}[name]
 
     monkeypatch.setattr(research, "_request", post)
     research.generate(CONFIG, src, {}, lambda stage: None)
@@ -488,7 +494,14 @@ def test_research_and_review_share_evidence_without_previous_opinion(
         assert seen["research"][key] == seen["review"][key]
     assert seen["review"]["共同证据"] == [src.claims[k].text for k in IDS]
     assert "候选研判" not in seen["research"]
-    assert seen["review"]["候选研判"] == research.display(TEXT)
+    assert seen["review"]["候选研判"] == {
+        k: v
+        for k, v in research.display(
+            research.compile_study(DRAFT, IDS, src.claims)
+        ).items()
+        if k != "refs"
+    }
+    assert "question" not in DRAFT and "test" not in DRAFT
     for item in seen.values():
         data = json.dumps(item, ensure_ascii=False)
         assert "private-note" not in data and original["summary"] not in data
@@ -562,7 +575,7 @@ def test_title_cannot_introduce_separate_dichotomy(original, monkeypatch, join):
     seen = provider(monkeypatch, text=candidate)
     deep_reports._run(original["id"], "")
     assert seen == ["focus", "research"]
-    assert "检验条件" in deep_reports.panel(original["id"])["reason"]
+    assert "结构" in deep_reports.panel(original["id"])["reason"]
 
 
 def test_missing_coherence_check_is_a_veto(original, monkeypatch):
@@ -592,7 +605,11 @@ def test_missing_coherence_check_is_a_veto(original, monkeypatch):
     ],
 )
 def test_unverified_branches_never_reach_reviewer(original, monkeypatch, change):
-    seen = provider(monkeypatch, text={**TEXT, **change})
+    with pytest.raises(research.Rejected):
+        research.validate(
+            {**TEXT, "refs": IDS, **change}, research.source(original).claims
+        )
+    seen = provider(monkeypatch, text={**DRAFT, **change})
     deep_reports._run(original["id"], "")
     assert seen == ["focus", "research"]
     with db.get_db() as conn:
@@ -616,8 +633,9 @@ def test_falsification_conditions_are_shared_by_critic_and_page(original, monkey
     assert seen == ["focus", "research", "review"]
     shown = deep_reports.panel(original["id"])["sections"][2]["text"]
     assert copies == [shown]
-    assert shown.count(TEXT["test"]["support"]) == 1
-    assert shown.count(TEXT["test"]["refute"]) == 1
+    assert shown.count("现价较基准下降") == 1
+    assert shown.count("现价较基准上升") == 1
+    assert shown.count("量比较基准上升") == 2
     assert shown.endswith("其他情况暂不判断。")
 
 
@@ -626,9 +644,10 @@ def test_explicit_next_period_still_needs_all_checks(original, monkeypatch):
         "support": "若下一期现价向均线靠拢时量比同步减弱",
         "refute": "若下一期现价向均线靠拢时量比同步增强",
     }
-    seen = provider(
-        monkeypatch, text={**TEXT, "test": pair}, review={**OK, "coherence": "conflict"}
+    research.validate(
+        {**TEXT, "refs": IDS, "test": pair}, research.source(original).claims
     )
+    seen = provider(monkeypatch, text=DRAFT, review={**OK, "coherence": "conflict"})
     deep_reports._run(original["id"], "")
     assert seen == ["focus", "research", "review"]
     assert deep_reports.panel(original["id"])["status"] == "failed"
@@ -644,6 +663,594 @@ def test_inconsistent_horizons_or_repeated_predicate_blocked(
         "support": "若下一期现价向均线靠拢时量比同步减弱",
         "refute": start + "现价向均线靠拢时量比同步减弱",
     }
+    with pytest.raises(research.Rejected):
+        research.validate(
+            {**TEXT, "refs": IDS, "test": pair}, research.source(original).claims
+        )
     seen = provider(monkeypatch, text={**TEXT, "test": pair})
     deep_reports._run(original["id"], "")
     assert seen == ["focus", "research"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"signal": "volume_ratio_down", "given": "volume_ratio_up"},
+        {"signal": "price_down", "given": "price_up"},
+        {"given": "not_cited_up"},
+        {"signal": "rsi14_up"},
+        {"given": None},
+        {"given": "none", "refute": "opposite"},
+        {"signal": ["price_up"]},
+    ],
+)
+def test_experiment_cannot_introduce_evidence_or_self_condition(
+    original, monkeypatch, patch
+):
+    seen = provider(
+        monkeypatch, text={**DRAFT, "experiment": {**DRAFT["experiment"], **patch}}
+    )
+    ident = original["id"]
+    deep_reports._run(ident, "")
+    assert seen == ["focus", "research"]
+    assert deep_reports.panel(ident)["status"] == "failed"
+
+
+def test_deep_compiler_uses_cited_labels_only(original):
+    book = research.source(original).claims
+    assert research.indicators(IDS, book) == {
+        "price": "现价",
+        "volume_ratio": "量比",
+    }
+    for key, label in research.indicators(IDS, book).items():
+        if key not in research._OUTCOMES:
+            continue
+        for side, inverse in [("up", "down"), ("down", "up")]:
+            a, b = [
+                research.compile_study(
+                    {
+                        **DRAFT,
+                        "experiment": {
+                            "signal": key + "_" + direction,
+                            "given": "none",
+                        },
+                    },
+                    IDS,
+                    book,
+                )
+                for direction in (side, inverse)
+            ]
+            assert a["test"]["support"] == b["test"]["refute"]
+            assert a["test"]["refute"] == b["test"]["support"]
+            assert label in a["question"]
+            research.validate(a, book)
+
+
+def test_each_attempt_has_an_audit_without_rejected_text(original, monkeypatch):
+    ident = original["id"]
+    bad = "若在后续承接中买入，有可能将短暂修复错误当成需求已经增长。"
+    provider(monkeypatch, text={**DRAFT, "thesis": bad})
+    deep_reports._run(ident, "")
+    old = deep_reports.panel(ident)
+    assert old["status"] == "failed" and old["usage"]["calls"] == 2
+    assert "主要解释" in old["diagnostic"] and "交易" in old["diagnostic"]
+    provider(monkeypatch)
+    deep_reports._run(ident, old["ticket"])
+    with db.get_db() as conn:
+        log = [
+            dict(x) for x in conn.execute("select * from deep_attempts order by rowid")
+        ]
+    assert [(r["status"], r["stage"]) for r in log] == [
+        ("failed", "research"),
+        ("ready", "review"),
+    ]
+    assert bad not in str(log) and CONFIG["api_key"] not in str(log)
+    assert deep_reports.panel(ident)["attempt_count"] == 2
+
+
+def test_formal_completion_is_not_a_deep_success(original, monkeypatch):
+    ident = original["id"]
+    provider(monkeypatch, review={**OK, "question": "unsupported"})
+    monkeypatch.setattr(analyzer, "analyze", lambda *a, **kw: original)
+    client = TestClient(app)
+    r = client.post("/analyze/600519?view=stock&depth=1", follow_redirects=False)
+    jid = r.headers["location"].split("analysis_job=")[1]
+    for _ in range(300):
+        if jobs.get(jid)["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.01)
+    finish(ident)
+    status = client.get("/jobs/status").json()["recent_done"]
+    first = next(i for i in status if i["id"] == jid)
+    second = next(i for i in status if i["name"] == deep_reports._name(ident))
+    assert first["status"] == "done" and first["depth_id"] == ident
+    assert second["status"] == "error"
+    page = client.get(f"/analysis/{ident}").text
+    assert "未发布本次研判" in page and "语义复核" in page and "核心问题" in page
+    assert "3 次请求" in page and "研究假设</span>" not in page
+    assert original == analyzer.get_analysis(ident)
+
+
+@pytest.mark.parametrize("lost", ["key", "source", "ticket"])
+def test_unpublished_job_cannot_finish_green(original, monkeypatch, lost):
+    ident = original["id"]
+    seen = provider(monkeypatch)
+    if lost == "key":
+        monkeypatch.setattr(analyzer, "llm_config", dict)
+    if lost == "source":
+        monkeypatch.setattr(deep_reports, "_claim", lambda *args: None)
+    if lost == "ticket":
+
+        def replace_ticket(stage):
+            if stage == "review":
+                with db.get_db() as conn:
+                    conn.execute(
+                        "UPDATE deep_reports SET ticket='new' WHERE analysis_id=?",
+                        (ident,),
+                    )
+
+        seen = provider(monkeypatch, before=replace_ticket)
+    jid = jobs.submit(
+        deep_reports._name(ident),
+        lambda: deep_reports._run(ident, ""),
+        resources=("llm",),
+    )
+    finish(ident)
+    assert jobs.get(jid)["status"] == "error"
+    assert len(seen) == (3 if lost == "ticket" else 0)
+    assert analyzer.get_analysis(ident) == original
+
+
+def test_history_tracks_verified_refs_and_every_veto(original, monkeypatch):
+    ident = original["id"]
+    provider(
+        monkeypatch,
+        focus={"anchor": IDS[0], "context": [IDS[1]]},
+        review={**OK, "thesis": "unsupported", "quality": "vague"},
+    )
+    deep_reports._run(ident, "")
+    with db.get_db() as conn:
+        row = dict(conn.execute("SELECT * FROM deep_attempts").fetchone())
+    audit = json.loads(row["audit"])
+    assert audit["refs"] == sorted(IDS)
+    assert audit["checks"] == {**OK, "thesis": "unsupported", "quality": "vague"}
+    assert TEXT["thesis"] not in str(row)
+    panel = deep_reports.panel(ident)
+    assert len(panel["vetoes"]) == 2
+    assert panel["evidence"] == [
+        research.source(original).claims[k].text for k in sorted(IDS)
+    ]
+    html = TestClient(app).get(f"/analysis/{ident}").text
+    assert (
+        "整体论证" in html
+        and "主要解释" in html
+        and "未发布" in html
+        and TEXT["thesis"] not in html
+    )
+
+
+def test_observation_does_not_prove_the_mechanism(original):
+    book = research.source(original).claims
+    shown = research.display(research.compile_study(DRAFT, IDS, book))["test"]
+    assert "推翻主要解释" not in shown and "预期" in shown
+    assert "不可" in research.TIMING
+
+
+def test_rolling_window_is_not_an_outcome_even_when_all_review_checks_pass(
+    original, monkeypatch
+):
+    import pandas as pd
+
+    from stock_monitor.indicators import moving_average
+
+    # 相同现价、相同均线、相同下期收盘，不同的移出项导致方向相反。
+    series = [
+        moving_average(pd.Series([first, 20 - first] + [10] * 19), 20)
+        for first in (8, 12)
+    ]
+    assert series[0].iloc[-2] == series[1].iloc[-2] == 10
+    assert series[0].iloc[-1] > 10 > series[1].iloc[-1]
+    seen = provider(
+        monkeypatch,
+        text={**DRAFT, "experiment": {"signal": "ma20_up", "given": "none"}},
+    )
+    deep_reports._run(original["id"], "")
+    assert seen == ["focus", "research"]
+    assert deep_reports.panel(original["id"])["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "若短期需求修复，则后续新增成交会抬高较短周期均线，下一期现价或因而上升。",
+        "若区间回落后出现短暂修复，参考均线仍随滞后价格下移，现价与参考均线的差距尚未收敛。",
+    ],
+)
+def test_unsupported_moving_average_path_fails_locally(original, monkeypatch, prose):
+    seen = provider(monkeypatch, text={**DRAFT, "thesis": prose})
+    deep_reports._run(original["id"], "")
+    assert seen == ["focus", "research"]
+    assert deep_reports.panel(original["id"])["status"] == "failed"
+
+
+def test_non_stock_and_rolling_reads_are_context_only(original):
+    from stock_monitor.research_evidence import Claim
+
+    book = {
+        **research.source(original).claims,
+        "industry_net_pos": Claim(("industry_net",), "2026-09-09 行业主力净额 +10元"),
+    }
+    for key in ("industry_net", "ma20", "volume_ratio"):
+        ids = ["price_lt_ma20", "industry_net_pos", "volume_ratio"]
+        with pytest.raises(research.Rejected):
+            research.compile_study(
+                {**DRAFT, "experiment": {"signal": key + "_up", "given": "none"}},
+                ids,
+                book,
+            )
+
+
+def test_signal_and_shared_premise_need_same_baseline_date(original):
+    from dataclasses import replace
+
+    book = research.source(original).claims
+    book["volume_ratio"] = replace(book["volume_ratio"], day="2026-09-08")
+    assert research.indicators(IDS, book) == {"price": "现价"}
+    with pytest.raises(research.Rejected, match="scope"):
+        research.compile_study(DRAFT, IDS, book)
+    day_only = ["pct_change_1d", "volume_ratio"]
+    book["pct_change_1d"] = replace(book["pct_change_1d"], day="2026-09-08")
+    assert research.indicators(day_only, book) == {
+        "pct_change_1d": "单日涨跌幅",
+        "volume_ratio": "量比",
+    }
+
+
+def test_missing_observable_outcome_skips_model(original, monkeypatch):
+    from dataclasses import replace
+
+    src = research.source(original)
+    src = replace(src, claims={k: src.claims[k] for k in ("ma20", "volume_ratio")})
+    seen = provider(monkeypatch)
+    with pytest.raises(research.Rejected, match="insufficient"):
+        research.generate(CONFIG, src, {}, lambda _: None)
+    assert not seen
+
+
+def test_gap_is_derived_and_cannot_be_overridden(original, monkeypatch):
+    src = research.source(original)
+    writer = {key: DRAFT[key] for key in ("thesis", "alternative", "experiment")}
+    study = research.compile_study(writer, IDS, src.claims)
+    assert "量比" in study["gap"] and "均线" in study["gap"]
+    assert study["gap"] == research.compile_study(writer, IDS[::-1], src.claims)["gap"]
+    with pytest.raises(research.Rejected, match="shape"):
+        research.compile_study({**writer, "gap": TEXT["gap"]}, IDS, src.claims)
+    with pytest.raises(research.Rejected, match="coherence"):
+        research.validate({**study, "gap": TEXT["gap"]}, src.claims)
+    provider(monkeypatch, text=writer, review={**OK, "gap": "unsupported"})
+    deep_reports._run(original["id"], "")
+    assert deep_reports.panel(original["id"])["status"] == "failed"
+
+
+def test_original_facts_survive_model_outage(original, monkeypatch):
+    ident = original["id"]
+    before = deep_reports.panel(ident)
+    assert before["facts"] and any("1290.88" in fact for fact in before["facts"])
+
+    def unavailable(*a, **kw):
+        return httpx.Response(503)
+
+    monkeypatch.setattr(analyzer.httpx, "post", unavailable)
+    deep_reports._run(ident, "")
+    after = deep_reports.panel(ident)
+    assert after["status"] == "failed" and before["facts"] == after["facts"]
+    assert "sections" not in after
+    html = TestClient(app).get(f"/analysis/{ident}").text
+    assert "已核实的快照事实" in html and "未发布本次研判" in html
+    assert "private-note" not in str(after)
+
+
+def test_expired_claim_cannot_publish_over_interrupt(original, monkeypatch):
+    ident = original["id"]
+
+    def expire(name):
+        if name == "review":
+            with db.get_db() as conn:
+                conn.execute(
+                    "UPDATE deep_reports SET updated=0 WHERE analysis_id=?", (ident,)
+                )
+
+    provider(monkeypatch, before=expire)
+    deep_reports._run(ident, "")
+    assert deep_reports.panel(ident)["status"] == "interrupted"
+    with db.get_db() as conn:
+        assert conn.execute("SELECT report FROM deep_reports").fetchone()[0] is None
+        assert (
+            conn.execute("SELECT status FROM deep_attempts").fetchone()[0]
+            == "interrupted"
+        )
+
+
+def test_corrupt_review_cannot_display_verified_text(original, monkeypatch):
+    ident = original["id"]
+    provider(monkeypatch)
+    deep_reports._run(ident, "")
+    with db.get_db() as conn:
+        conn.execute("UPDATE deep_attempts SET audit='{}'")
+    assert deep_reports.panel(ident)["status"] == "invalid"
+
+
+def test_recover_dead_worker_preserves_other_live_workers(original, monkeypatch):
+    import os
+
+    ident = original["id"]
+    src, token = deep_reports._claim(ident, "", "model")
+    deep_reports.recover_interrupted()
+    assert deep_reports.panel(ident)["status"] == "focus"
+
+    def process_gone(pid, sig):
+        assert pid == os.getpid() and sig == 0
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", process_gone)
+    deep_reports.recover_interrupted()
+    deep_reports.recover_interrupted()
+    status = deep_reports.panel(ident)
+    assert status["status"] == "interrupted" and status["ticket"] == token
+    assert status["attempt_count"] == 1 and not status["usage"]
+    assert not deep_reports.submit(ident)
+    seen = provider(monkeypatch)
+    assert deep_reports.submit(ident, token)
+    finish(ident)
+    assert seen == ["focus", "research", "review"]
+    assert deep_reports.panel(ident)["status"] == "ready"
+    assert not deep_reports.submit(ident, token)
+    assert research.source(analyzer.get_analysis(ident)) == src
+
+
+def test_no_publish_without_whole_audit(original, monkeypatch):
+    ident = original["id"]
+
+    def incomplete(cfg, src, usage, progress, *, audit):
+        progress("review")
+        return research.compile_study(DRAFT, IDS, src.claims)
+
+    monkeypatch.setattr(research, "generate", incomplete)
+    deep_reports._run(ident, "")
+    assert deep_reports.panel(ident)["status"] == "failed"
+    with db.get_db() as conn:
+        assert conn.execute("select report from deep_reports").fetchone()[0] is None
+
+
+def test_repeated_reads_do_not_restart_or_change_report(original, monkeypatch):
+    ident = original["id"]
+    seen = provider(monkeypatch)
+    deep_reports._run(ident, "")
+    state = deep_reports.panel(ident)
+    assert state["status"] == "ready"
+    for _ in range(3):
+        db.init_db()
+        deep_reports.recover_interrupted()
+        assert not deep_reports.submit(ident)
+        assert deep_reports.panel(ident) == state
+    assert seen == ["focus", "research", "review"]
+
+
+def test_quote_and_last_candle_are_distinct_verified_observations(original):
+    row = deepcopy(original)
+    stock = row["snapshot"]["stock"]
+    spot = stock["spot"]
+    spot.update(price_basis="收盘报价")
+    result = research.source(row)
+    assert "昨收" in result.quote and "-1.41%" in result.quote
+    assert result.quote in research.verified_facts(result)
+    assert result.quote == research._context(result, IDS)["原始报价核对"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("change", 0),
+        ("prev_close", 0),
+        ("pct_change", 1.41),
+        ("price_basis", "盘中报价"),
+        ("code", "000001"),
+        ("pct_change", True),
+    ],
+)
+def test_invalid_spot_cannot_supply_extra_return(original, field, value):
+    spot = deepcopy(original["snapshot"]["stock"]["spot"])
+    spot.update(price_basis="收盘报价")
+    spot[field] = value
+    assert not research.quote_reference(spot, "600519", "2026-09-09 15:00:00")
+
+
+def test_independent_drawdown_and_intraday_change():
+    spot = {
+        "code": "000678",
+        "price": 18.46,
+        "prev_close": 16.78,
+        "change": 1.68,
+        "pct_change": 10.01,
+        "price_basis": "盘中报价",
+    }
+    sentence = research.quote_reference(spot, "000678", "2026-12-17 10:43:27")
+    assert all(
+        part in sentence
+        for part in ["10:43:27", "盘中报价", "10.01%", "16.78", "18.46"]
+    )
+    spot["pct_change"] = -3.34
+    assert not research.quote_reference(spot, "000678", "2026-12-17 10:43:27")
+
+
+@pytest.mark.parametrize(
+    "focus",
+    [
+        {"anchor": "pct_change_1d", "context": ["ma20"]},
+        {"anchor": "price", "context": ["pct_change_1d"]},
+        {"anchor": "price_lt_ma20", "context": ["price"]},
+        {"anchor": "price_lt_ma20", "context": ["ma20"]},
+        {"anchor": "price_lt_ma20", "context": ["volume_ratio", "volume_ratio"]},
+        {"anchor": "price", "context": ["volume_ratio"], "comment": "extra"},
+    ],
+)
+def test_primary_quote_and_complements_are_checked_before_writing(
+    original, monkeypatch, focus
+):
+    src = research.source(original)
+    assert src.quote
+    seen = provider(monkeypatch, focus=focus)
+    deep_reports._run(original["id"], "")
+    assert (
+        seen == ["focus"] and deep_reports.panel(original["id"])["status"] == "failed"
+    )
+
+
+def test_anchor_roles_and_quote_sent_to_writer_and_reviewer(original, monkeypatch):
+    src = research.source(original)
+    calls = {}
+
+    def run(cfg, usage, name, schema, system, data):
+        calls[name] = (schema, data)
+        return {"focus": FOCUS, "research": DRAFT, "review": OK}[name]
+
+    monkeypatch.setattr(research, "_request", run)
+    report = research.generate(CONFIG, src, {}, lambda _: None)
+    anchors = calls["focus"][0]["properties"]["anchor"]["enum"]
+    assert "price" in anchors and "pct_change_1d" not in anchors
+    assert (
+        calls["research"][1]["原始报价核对"]
+        == calls["review"][1]["原始报价核对"]
+        == src.quote
+    )
+    assert calls["review"][1]["候选研判"]["gap"] == report["gap"]
+    assert "gap" not in calls["research"][0]["properties"]
+
+
+def test_writer_reviews_exact_plan_without_temporal_drift(original, monkeypatch):
+    src = research.source(original)
+    packets = {}
+
+    def post(cfg, usage, name, schema, system, data):
+        packets[name] = data
+        return {"focus": FOCUS, "research": DRAFT, "review": OK}[name]
+
+    monkeypatch.setattr(research, "_request", post)
+    audit = {}
+    report = research.generate(CONFIG, src, {}, lambda _: None, audit=audit)
+    writer, review = packets["research"], packets["review"]
+    selected = next(
+        p for p in writer["检验方案"] if p["experiment"] == report["experiment"]
+    )
+    assert (
+        selected["test"]
+        == review["候选研判"]["test"]
+        == research.display(report)["test"]
+    )
+    assert selected["question"] == report["question"]
+    assert writer["检验口径"] == review["检验口径"] == research.time_rule(src)
+    assert "收盘价" in writer["检验口径"]
+    assert deep_reports._approved(report, audit, src)
+    report["thesis"] += "后续再议。"
+    assert not deep_reports._approved(report, audit, src)
+
+
+def test_snapshot_stylesheet_is_served_as_css_without_template():
+    css = TestClient(app).get("/static/deep-research.css")
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+    assert ".depth-grid" in css.text and ".depth-snapshot" in css.text
+    assert "{%" not in css.text and "<section" not in css.text
+
+
+def test_gap_uses_actual_experiment_instead_of_requiring_unobserved_history(original):
+    book = research.source(original).claims
+    no_gate = {**DRAFT, "experiment": {"signal": "price_down", "given": "none"}}
+    simple = research.compile_study(no_gate, IDS, book)
+    assert "现价" in simple["gap"] and "下一" in simple["gap"]
+    assert not any(k in simple["gap"] for k in ("成交量", "复算均线", "量比", "窗口"))
+    gated = research.compile_study(DRAFT, IDS, book)
+    assert "量比" in gated["gap"] and "现价" in gated["gap"]
+    assert gated["gap"] != simple["gap"]
+    with pytest.raises(research.Rejected, match="coherence"):
+        research.validate({**simple, "gap": gated["gap"]}, book)
+
+
+def test_review_uses_separate_current_and_historical_directions(original, monkeypatch):
+    from dataclasses import replace
+
+    from stock_monitor.research_evidence import Claim
+
+    src = research.source(original)
+    book = {
+        **src.claims,
+        "pct_change_1d": Claim(
+            ("pct_change_1d",), "2026-12-16 1日涨跌幅 -3.34%", day="2026-12-16"
+        ),
+        "price": Claim(("price",), "2026-12-17 现价 18.46元", day="2026-12-17"),
+    }
+    src = replace(
+        src,
+        claims=book,
+        day="2026-12-17",
+        quoted="2026-12-17 12:05:15",
+        quote="2026-12-17 12:05:15 午间休市报价 18.46元，昨收 16.78元，涨跌额 +1.68元，较昨收 +10.01%",
+    )
+    calls = {}
+
+    def run(cfg, usage, name, schema, system, data):
+        calls[name] = data
+        return {
+            "focus": {"anchor": "price", "context": ["pct_change_1d"]},
+            "research": {
+                **DRAFT,
+                "experiment": {"signal": "price_down", "given": "none"},
+            },
+            "review": OK,
+        }[name]
+
+    monkeypatch.setattr(research, "_request", run)
+    report = research.generate(CONFIG, src, {}, lambda _: None)
+    clock = calls["research"]["比较基准"]
+    assert clock == calls["review"]["比较基准"]
+    assert "2026-12-16" in str(clock) and "2026-12-17" in str(clock)
+    assert "上午收盘价" in calls["review"]["检验口径"]
+    assert calls["review"]["候选研判"]["gap"] == report["gap"]
+
+
+@pytest.mark.parametrize("field,word", [("thesis", "上升"), ("alternative", "下降")])
+def test_direction_mismatch_is_not_delegated_to_review(original, field, word):
+    text = {
+        **DRAFT,
+        field: f"若暂时性的供需失衡到下一观察时点仍未消散，下一期同口径现价应较基准{word}。",
+    }
+    with pytest.raises(research.Rejected, match="coherence"):
+        research.compile_study(text, IDS, research.source(original).claims)
+
+
+def test_cross_subject_daily_readings_are_not_price_timing_evidence(
+    original, monkeypatch
+):
+    from dataclasses import replace
+
+    from stock_monitor.research_evidence import Claim
+
+    src = research.source(original)
+    src = replace(
+        src,
+        claims={
+            **src.claims,
+            "board_pct": Claim(("board_pct",), "行业涨跌幅 +1%", day=src.day),
+        },
+    )
+    seen = []
+
+    def run(cfg, usage, name, schema, system, data):
+        seen.append(name)
+        assert "board_pct" not in data["补充证据 context"]
+        return {"anchor": "price", "context": ["board_pct"]}
+
+    monkeypatch.setattr(research, "_request", run)
+    with pytest.raises(research.Rejected, match="refs"):
+        research.generate(CONFIG, src, {}, lambda _: None)
+    assert seen == ["focus"]
+    assert any("行业涨跌幅" in row for row in research.verified_facts(src))

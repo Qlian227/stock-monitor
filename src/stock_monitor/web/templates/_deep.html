@@ -9,6 +9,13 @@
     <p class="muted">无法核实这份研判与原快照的对应关系，已隐藏内容。</p>
   {% else %}
     <div class="muted depth-asof">依据 {{ deep.quoted }} 的快照</div>
+    {% if deep.facts %}
+      <details class="depth-snapshot"{% if not compact and deep.status != "ready" %} open{% endif %}>
+        <summary>已核实的快照事实 · {{ deep.facts | length }} 项</summary>
+        <div class="depth-data">{% for fact in deep.facts %}<div>{{ fact }}</div>{% endfor %}</div>
+        <small>按各项标注日期读取。盘中报价与前一交易日的日线可能不同步。以下研判单独复核。</small>
+      </details>
+    {% endif %}
     {% if deep.status == "ready" %}
       <h3 class="depth-question">{{ deep.question }}</h3>
       {% if compact %}
@@ -18,6 +25,7 @@
         <p class="depth-hint">引用来自原始快照，解释仍需验证。研判不会改变正式判断、触发条件或复盘统计。</p>
         <div class="depth-facts" aria-label="共同证据">
           <strong>两种解释共同依据的事实</strong>
+          {% if deep.quote_baseline %}<div>{{ deep.quote_baseline }}</div>{% endif %}
           {% for fact in deep.evidence %}<div><span class="mono">[{{ loop.index }}]</span> <span>{{ fact }}</span></div>{% endfor %}
         </div>
         <div class="depth-grid">
@@ -25,15 +33,27 @@
           <section class="depth-block">
             <h4>{{ section.title }}</h4>
             <p>{{ section.text }}</p>
+            {% if loop.index == 3 and deep.timing %}<small class="depth-hint">{{ deep.timing }}</small>{% endif %}
           </section>
         {% endfor %}
         </div>
         <footer>{{ deep.model }} · {{ deep.published }} 生成 · {{ deep.count }} 项快照证据 · 同一模型分开选证、撰写和复核{% if deep.usage.total_tokens %} · {{ deep.usage.total_tokens }} Token{% endif %}</footer>
       {% endif %}
     {% elif deep.pending %}
-      <p role="status" class="depth-progress">{{ '正在撰写研判并复核引用' if deep.status != 'queued' else '深度研判正在排队' }}，完成后自动更新。正式分析已保存。</p>
+      <p role="status" class="depth-progress">{{ '正在处理深度研判' if deep.status != 'queued' else '深度研判正在排队' }}{% if deep.stage %} · {{ deep.stage }}{% endif %}，完成后自动更新。正式分析已保存。</p>
     {% else %}
-      {% if deep.reason %}<p role="status" class="depth-alert">未发布本次研判。{{ deep.reason }}原判断不变，不会自动重发。</p>{% endif %}
+      {% if deep.reason %}
+      <div class="depth-failure" role="status">
+        <strong>未发布本次研判</strong>{% if deep.stage %} · {{ deep.stage }}{% endif %}
+        <p>{% if deep.vetoes %}{{ deep.vetoes | join('') }}{% else %}{{ deep.diagnostic or deep.reason }}{% if deep.diagnostic %}。{% endif %}{% endif %}原判断不变，不会自动重发。</p>
+        {% if deep.evidence and not compact %}
+        <details><summary>查看本次选取的 {{ deep.evidence | length }} 项快照证据</summary>
+          {% for fact in deep.evidence %}<div>{{ fact }}</div>{% endfor %}
+        </details>
+        {% endif %}
+        {% if deep.usage.calls %}<small>本次 {{ deep.usage.calls }} 次请求{% if deep.usage.total_tokens %} · {{ deep.usage.total_tokens }} Token{% endif %}{% if deep.attempt_count > 1 %} · 已记录 {{ deep.attempt_count }} 次研判{% endif %}</small>{% endif %}
+      </div>
+      {% endif %}
       <p class="depth-hint">比较对同一组证据的不同解释，找出能推翻假设的信号和还缺的资料。仅供研究。</p>
       {% if deep.configured %}
       <form method="post" action="/analysis/{{ deep.id }}/depth" onsubmit="return confirm('仅用这条记录的原始快照，最多调用三次模型。可能产生费用，继续吗？')">

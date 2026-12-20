@@ -1,0 +1,37 @@
+{% macro select(current, title='分析策略') -%}
+<select name="version" aria-label="{{ title }}" class="style-select">
+  {% for key in strategy_choices() %}
+  <option value="{{ key }}" {% if key == current %}selected{% endif %}>{{ styles.label(key) }}</option>
+  {% endfor %}
+</select>
+{%- endmacro %}
+
+{% macro guide() -%}
+<details class="style-guide">
+  <summary>各策略看什么、跟踪多久？</summary>
+  <div class="style-list">
+    {% for key in strategy_choices() if key != 'auto' %}
+      <div><b>{{ styles.label(key) }}</b> <small>{{ styles.window_text(key) }}</small><br>{{ styles.spec(key).focus }}</div>
+    {% endfor %}
+  </div>
+  <p class="muted">自动匹配逐只判断行情。指定策略会保留你的选择，并指出不符合的前提。所有策略都要通过相同的证据核验。天数按交易日计算，60 日仅作延伸观察。</p>
+</details>
+{%- endmacro %}
+
+{% macro checks(c) -%}
+{% if c %}
+<section class="style-proof">
+  <div><b>{{ '自动匹配' if c.requested == 'auto' else '指定策略' }} · {{ styles.label(c.selected) }}</b>　{{ c.state }}　<span class="muted">{{ styles.window_text(c.selected) }}</span></div>
+  <p>{{ styles.spec(c.selected).focus }}。{% if c.matched != c.selected %}按当前行情，自动匹配会选<b>{{ styles.label(c.matched) }}</b>。{% endif %}{% if not c.aligned %}<b>主策略的量价前提尚未确认。</b>{% endif %}</p>
+  <details open><summary>其他策略如何交叉验证</summary>
+    <div class="style-list">
+      {% for r in c.checks %}
+        <div><b>{{ styles.label(r.version) }}{% if r.version == c.selected %} · 主策略{% endif %}</b> <strong class="check-{{ r.status }}">{{ r.status }}</strong>
+          <br>{{ r.detail }}<br><span class="muted">{{ r.question }}？</span></div>
+      {% endfor %}
+    </div>
+    <small class="muted">按同一份量价快照分别核对各策略前提。符合只表示形态匹配，不表示建议买入。{% if c.intraday %}报价日 {{ c.day }}，多日指标截至上一收盘日，当日量能待确认。{% endif %}日线截至 {{ c.closed or '缺失' }}。</small>
+  </details>
+</section>
+{% endif %}
+{%- endmacro %}

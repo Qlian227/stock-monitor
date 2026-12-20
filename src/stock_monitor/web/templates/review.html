@@ -8,7 +8,7 @@
 {%- endmacro %}
 <div class="card">
   <div class="review-toolbar">
-    <h2>策略版本对比</h2>
+    <h2>策略版本对比 · 分周期复盘</h2>
     <nav class="review-choices" aria-label="复盘数据来源">
       {% for k,text in [('live','实时分析'),('backfill','历史回填')] %}
         <a href="/review{% if k or show_mock %}?{% endif %}{% if k %}source={{ k }}{% endif %}{% if show_mock %}{{ '&' if k else '' }}mock=1{% endif %}" {% if k==source %}aria-current="page"{% endif %}>{{ text }}</a>
@@ -30,6 +30,36 @@
       </form>
     </div>
   </div>
+  {% from '_styles.html' import guide %}
+  {{ guide() }}
+  {% macro period_table(rows) %}
+  <div class="table-wrap">
+    <table class="dense">
+      <thead><tr><th>策略</th><th>样本</th><th>周期</th><th>已出结果 / 决策</th><th>其中自动选择</th><th>买入后上涨 / 到期买入</th><th>买入平均涨跌</th><th>平均超额 / 配对数</th><th>平均最高涨幅</th><th>最大回撤 / 样本</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr>
+          <td><a href="/analyses?version={{ r.version|urlencode }}&amp;source={{ source }}"><b>{{ styles.label(r.version) }}</b></a></td>
+          <td>{{ r.pool }}</td><td>T+{{ r.n }}</td><td>{{ r.seen }} / {{ r.count }}</td>
+          <td>{{ r.auto }}</td><td>{{ r.up }} / {{ r.buys }}</td>
+          <td>{{ pct(r.mean) }}</td><td>{{ pct(r.excess) }} / {{ r.paired }}</td>
+          <td>{{ pct(r.peak) }}</td><td>{{ pct(r.worst) }} / {{ r.risk_n }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endmacro %}
+  {% if period_rows %}
+    <h3>各策略主周期</h3>
+    {{ period_table(period_rows|selectattr('main')) }}
+    <details class="period-other"><summary>展开查看其他周期与 60 日延伸表现</summary>
+      {{ period_table(period_rows|rejectattr('main')) }}
+    </details>
+    <p class="muted">短线动量跟踪 5 日，超跌反弹看 3 日，抄底和趋势看 20 日。综合研判默认看 5 日，中期买入计划看 20 日。按实际主策略归类，同股同策略同日仅计首次，自动选择列统计全部决策。下方按买入、观望和回避拆分。</p>
+    <p class="muted">已有结果包含买入、观望、回避三种判断。后四列仅看已到期的买入判断。个股与沪深 300 按同一起止日比较。最高涨幅从判断日收盘起算，最大回撤取期间收盘从峰到谷的最差跌幅。缺失和未到期留空，样本少时不据此排名。</p>
+  {% endif %}
+  <details class="period-other"><summary>统一 5 日对照 · 查看各策略原始口径</summary>
   {% if source == "live" and diagnostics.exploratory %}
   <p class="muted">本表包含 {{ diagnostics.exploratory }} 条仅供探索的旧判断或未核验记录。当前模型有 {{ diagnostics.verified }} 条核验记录，详见下方按样本拆分的结果。</p>
   {% endif %}
@@ -46,7 +76,7 @@
     <tr><th>策略</th><th>决策数</th><th>买 / 观 / 避</th><th>已有 T+5</th><th>买入判断后上涨</th><th>上涨占比</th><th>买入平均 T+5</th><th>平均超额</th><th>超额样本</th></tr>
     {% for s in stats_rows %}
     <tr>
-      <td><a href="/analyses?version={{ s.strategy_version|urlencode }}&amp;source={{source}}"><b>{{ s.strategy_version }}</b></a>
+      <td><a href="/analyses?version={{ s.strategy_version|urlencode }}&amp;source={{source}}"><b>{{ styles.label(s.strategy_version) }}</b></a>
           {% if s.strategy_version == 'mock' %} <span class="badge st-recovered">测试</span>{% endif %}
           {% if s.n_backfill %} <small class="muted">回填 {{ s.n_backfill }}</small>{% endif %}</td>
       <td>{{ s.n_analyses }}</td><td class="muted">{{ s.n_buy }} / {{ s.n_hold }} / {{ s.n_avoid }}</td>
@@ -60,6 +90,7 @@
   </table>
   </div>
   <p class="muted">从决策日收盘起算，休市日以前一个交易日收盘为准。这里只衡量判断后的涨跌。是否满足买入条件另行统计。超额为个股同期涨幅减去沪深 300 涨幅。数据缺失时留空。</p>
+  </details>
   {% if stats_rows|sum(attribute='n_backfill') %}<p class="muted">历史回填使用当前模型重放当时已知资料。请单独核对实时分析表现，回填结果不能证明未来表现。</p>{% endif %}
 </div>
 <div data-research-url="/review/conditions?source={{ source }}" aria-live="polite"></div>
@@ -70,11 +101,11 @@
 
 {% if vrows and vrows | length >= 2 %}
 <div class="card">
-  <h2>新旧版本对比</h2>
+  <h2>新旧版本对比 · 统一 5 日口径</h2>
   <div class="table-wrap">
   <table>
     <tr><th>指标</th>
-      {% for v in vrows %}<th>{{ v.version }}</th>{% endfor %}</tr>
+      {% for v in vrows %}<th>{{ styles.label(v.version) }}</th>{% endfor %}</tr>
     <tr><td>已跟踪 T+5 决策</td>{% for v in vrows %}<td>{{ v.tracked }}</td>{% endfor %}</tr>
     <tr><td>回避后错失率（T+5≥+3% 或超额≥+1.5%）</td>
       {% for v in vrows %}<td>{{ '%.1f'|format(v.miss_rate) ~ '%' if v.miss_rate is not none else '-' }} <span class="muted">(n={{ v.miss_n }})</span></td>{% endfor %}</tr>
@@ -94,7 +125,7 @@
     <tr><td>修订依据（提案）</td>
       {% for v in vrows %}<td>
         {% if proposal_links[v.version] %}
-          <a href="/iterate#proposal-{{ proposal_links[v.version].id }}">提案 #{{ proposal_links[v.version].id }}（{{ proposal_links[v.version].base_version }} → {{ v.version }}）每条修订的统计依据</a>
+          <a href="/iterate#proposal-{{ proposal_links[v.version].id }}">提案 #{{ proposal_links[v.version].id }}（{{ styles.label(proposal_links[v.version].base_version) }} → {{ styles.label(v.version) }}）每条修订的统计依据</a>
         {% else %}<span class="muted">—</span>{% endif %}
       </td>{% endfor %}</tr>
   </table>
@@ -124,7 +155,7 @@
     <tr>
       <td>{{ r.kind_label }}</td>
       <td><a href="/stock/{{ r.symbol }}">{{ r.name or r.symbol }}</a> <span class="mono muted">{{ r.symbol }}</span></td>
-      <td>{{ r.strategy_version }}</td><td class="muted">{{ r.created_at[:16] }}{{ ' · 回填' if r.source=='backfill' else '' }}</td>
+      <td>{{ styles.label(r.strategy_version) }}</td><td class="muted">{{ r.created_at[:16] }}{{ ' · 回填' if r.source=='backfill' else '' }}</td>
       <td><b>{{ pct(r.t5_pct) }}</b></td><td>{{ pct(r.excess_t5_pct) }}</td>
       <td><a href="/analysis/{{ r.id }}">查看依据</a></td>
     </tr>
@@ -158,6 +189,17 @@
   </table></div>
 </div>
 
+{% if t_round_stats and t_round_stats.total %}
+<section class="card">
+  <h2>做 T · 实际成交复盘</h2>
+  <p>已配对 {{ t_round_stats.done }} / {{ t_round_stats.total }} 笔 · 净差为正 {{ t_round_stats.wins }} 笔 · 已配对合计 {{ t_round_stats.total_net }} 元 · 过日未配对 {{ t_round_stats.incomplete }} 笔</p>
+  <p class="muted">按手动登记成交及实际费用计算，不含未配对敞口。负降本表示成本增加。以下展示最近四十笔。</p>
+  <div class="table-wrap"><table class="dense"><thead><tr><th>日期</th><th>股票</th><th>路径</th><th>股数</th><th>首笔</th><th>第二笔</th><th>费用</th><th>净差</th><th>每股降本</th></tr></thead>
+  <tbody>{% for r in t_rounds %}<tr><td>{{ r.opened }}</td><td>{{ r.symbol }}</td><td>{{ '正 T' if r.side=='buy' else '反 T' }}</td>
+  <td>{{ r.qty }}</td><td>{{ r.price1 }}</td><td>{{ r.price2 or '未配对' }}</td><td>{{ '%.2f'|format(r.fee1+(r.fee2 or 0)) }}</td>
+  <td>{{ r.net if r.net is not none else '—' }}</td><td>{{ r.improvement if r.net is not none else '—' }}</td></tr>{% endfor %}</tbody></table></div>
+</section>
+{% endif %}
 {% if tstats and tstats.n_events and source!="backfill" %}
 <details class="card">
   <summary>盘中提醒 · 次日方向复核　有结果 {{ tstats.n_evaluated }} / {{ tstats.n_events }}</summary>

@@ -6,7 +6,7 @@
   <h2>
     <span class="badge {{ a.decision }}" style="font-size:15px">{{ badge[a.decision] }}</span>
     <a href="/stock/{{ a.symbol }}">{{ a.name }}（{{ a.symbol }}）</a>
-    <span class="muted">{{ a.created_at[:16] }} · 策略 {{ a.strategy_version }} · {{ '历史回填' if a.source=='backfill' else '实时分析' }}{% if a.confidence is number %} · 模型主观信心 {{ '%.0f'|format(a.confidence * 100) }}%{% endif %}</span>
+    <span class="muted">{{ a.created_at[:16] }} · 策略 {{ styles.label(a.strategy_version) }} · {{ '历史回填' if a.source=='backfill' else '实时分析' }}{% if a.confidence is number %} · 模型主观信心 {{ '%.0f'|format(a.confidence * 100) }}%{% endif %}</span>
   </h2>
   <p class="muted"><a href="/ai/quality?q={{ a.symbol|urlencode }}">该股分析质量与修复记录 →</a>
   {% if quality %} · <a href="/ai/quality/{{ quality.key }}">本次核验记录 →</a>{% endif %}
@@ -15,13 +15,13 @@
   {% endif %}
   {% if audit and audit.response_format %} · 输出方式 {{ {'off':'兼容模式','json_object':'JSON 对象','json_schema':'JSON Schema','strict_tool':'严格工具提交（Beta）'}.get(audit.response_format,'未知') }}{% endif %}</p>
   {% if vstats %}
-  <p class="muted" style="margin:4px 0;font-size:12px">
-    策略 {{ a.strategy_version }} 历史战绩 · 当前模型已核验买入判断后 5 日上涨占比
-    {% if vstats.buy_with_t5 and vstats.buy_with_t5 < 10 %}仅有 {{vstats.buy_with_t5}} 条，暂不展示比例{% elif vstats.hit_rate_t5 is defined and vstats.hit_rate_t5 is not none %}<b>{{ '%.0f'|format(vstats.hit_rate_t5) }}%</b>（{{ vstats.buy_hit_t5 }}/{{ vstats.buy_with_t5 }}）{% else %}暂无跟踪样本{% endif %}
-    {% if vstats.avg_excess_t5 is defined and vstats.avg_excess_t5 is not none %}· 平均超额 {{ '%+.2f'|format(vstats.avg_excess_t5) }}%{% endif %}
-  </p>
+  <p class="muted">当前模型历史战绩 · {{ styles.label(a.strategy_version) }} · 核验买入后 {{ period }} 日上涨占比
+    {% if vstats.buys >= 10 %}<b>{{ '%.0f'|format(vstats.up * 100 / vstats.buys) }}%</b>（{{ vstats.up }}/{{ vstats.buys }}）{% elif vstats.buys %}仅有 {{ vstats.buys }} 条，暂不展示比例{% else %}暂无跟踪样本{% endif %}
+    {% if vstats.excess is not none %} · 平均超额 {{ '%+.2f'|format(vstats.excess) }} 个百分点{% endif %}</p>
   {% endif %}
   <p style="font-size:15px">{{ a.summary }}</p>
+  {% from '_styles.html' import checks %}
+  {% if a.snapshot %}{{ checks(a.snapshot.strategy_context) }}{% endif %}
 {% if a.symbol[:2] in ['00','30','60','68'] %}<a href="/intel?symbol={{ a.symbol }}">最新公告与持仓证据</a>{% endif %}
   {% if a.snapshot and a.snapshot.stock and a.snapshot.stock.extra_evidence %}
   <details><summary>分析时保存的补充证据</summary>{% for text in a.snapshot.stock.extra_evidence %}<p>{{ text }}</p>{% endfor %}</details>
@@ -49,7 +49,7 @@
   </div>
 </div>
 
-<link rel="stylesheet" href="/static/deep-research.css">
+<link rel="stylesheet" href="/static/deep-research.css?v=20261217stable">
 {% include '_deep.html' %}
 {% include '_diagnostic.html' %}
 {% include '_audit.html' %}

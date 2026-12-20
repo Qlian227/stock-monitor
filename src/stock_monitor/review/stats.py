@@ -6,7 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 
-from .. import analyzer, cache
+from .. import analyzer, cache, styles
 from ..datasource import history
 from ..db import get_db, today
 
@@ -41,10 +41,13 @@ def avoid_missed(t5, excess):
 
 def model_identity():
     """读取当前本地模型名和实际模板哈希，不请求模型。"""
+    from .. import ai_quality
+
+    strict = ai_quality.mode() == "strict_tool"
     versions = {}
     for version in analyzer.list_strategies():
         try:
-            versions[version] = analyzer.prompt_hash(version)
+            versions[version] = analyzer.prompt_hash(version, strict_submission=True) if strict else analyzer.prompt_hash(version)
         except (OSError, ValueError, analyzer.LLMError):
             continue
     return (analyzer.llm_config().get("model") or "").strip(), versions
@@ -88,12 +91,14 @@ def sample_set(source="live", *, include_mock=False, version=None, asof=None):
         raw = db.execute(
             """
             SELECT a.id,a.symbol,a.name,a.strategy_version,a.decision,a.price_at_decision,
-                   a.confidence,a.suggested_position,a.source,a.created_at,
+                   a.confidence,a.suggested_position,a.source,a.created_at,a.holding_period,w.windows,
+                   CASE WHEN json_valid(a.snapshot) THEN json_extract(a.snapshot,'$.strategy_context.requested') END requested,
                    o.t1_pct,o.t5_pct,o.t20_pct,o.idx_t5_pct,o.excess_t5_pct,o.base_close,
                    CASE WHEN json_valid(a.snapshot) THEN json_extract(a.snapshot,'$.audit') END AS audit,
                    CASE WHEN json_valid(a.snapshot) THEN json_extract(a.snapshot,'$.stock.board_today') END AS board
               FROM analyses a LEFT JOIN decision_outcomes o
                 ON o.analysis_id=a.id AND o.symbol=a.symbol AND o.decision=a.decision
+              LEFT JOIN strategy_outcomes w ON w.analysis_id=a.id AND o.analysis_id IS NOT NULL
              WHERE a.source=? AND a.created_at<? AND (? OR a.strategy_version!='mock')
                AND (? IS NULL OR a.strategy_version=?) AND a.decision IN ('buy','hold','avoid')
              ORDER BY a.created_at,a.id
@@ -142,11 +147,20 @@ def sample_set(source="live", *, include_mock=False, version=None, asof=None):
             and finite(r["price_at_decision"])
             and r["price_at_decision"] > 0
         )
-        for n in (1, 5, 20):
+        saved = _audit(r.pop("windows"))
+        r["period"] = styles.period(v, r["holding_period"])
+        for n in styles.HORIZONS:
             k = f"t{n}_pct"
             # 旧记录有时早于日历起点，或其结果晚于本地已缓存日历的末日。
             # 只保留已存结果供探索，不据此推算终点、补指数或放行提案。
             complete = confirmed and i + n < len(days)
+            extra = saved.get(str(n), {})
+            matches = complete and extra.get("start") == day and extra.get("end") == days[i + n]
+            if matches:
+                r.setdefault(k, extra.get("pct"))
+                if r.get(f"idx_t{n}_pct") is None:
+                    r[f"idx_t{n}_pct"] = extra.get("index")
+            r.setdefault(k, None)
             outside = not days or day < days[0] or days[-1] < cutoff
             mature = complete or (
                 outside
@@ -161,6 +175,10 @@ def sample_set(source="live", *, include_mock=False, version=None, asof=None):
                 or r["base_close"] <= 0
             ):
                 r[k] = None
+            for field in ("peak", "drawdown"):
+                r[f"{field}_{n}"] = extra[field] if (
+                    matches and finite(r[k]) and extra.get("pct") == r[k] and finite(extra.get(field))
+                ) else None
             idx = r.get(f"idx_t{n}_pct")
             if not finite(idx) or idx <= -100:
                 idx = None
@@ -361,3 +379,29 @@ def version_compare(include_mock=False, *, source="", samples=None):
             }
         )
     return out
+
+
+def period_stats(samples):
+    """按实际策略、核验来源、主周期拆分。按同股同日首条去重后再看方向与收益。"""
+    groups = defaultdict(list)
+    for r in samples["rows"]:
+        if r["strategy_version"] == "mock":
+            continue
+        pool = "实时核验" if r["verified"] else ("历史回填" if r["source"] == "backfill" else "探索")
+        groups[pool, r["strategy_version"], r["period"]].append(r)
+    result = []
+    for (pool, version, primary), group in sorted(groups.items()):
+        for n in (primary, *(i for i in styles.spec(version).windows if i != primary)):
+            key = f"t{n}_pct"
+            seen = [r for r in group if r[key] is not None]
+            buys = [r for r in seen if r["decision"] == "buy"]
+            excess = [r[f"excess_t{n}_pct"] for r in buys if r[f"excess_t{n}_pct"] is not None]
+            drawdowns = [r[f"drawdown_{n}"] for r in buys if r[f"drawdown_{n}"] is not None]
+            result.append(dict(
+                version=version, pool=pool, n=n, primary=primary, main=n == primary, count=len(group),
+                auto=sum(r["requested"] == "auto" for r in group), seen=len(seen), buys=len(buys),
+                up=sum(r[key] > 0 for r in buys), mean=average(r[key] for r in buys),
+                excess=average(excess), paired=len(excess), worst=min(drawdowns, default=None),
+                peak=average(r[f"peak_{n}"] for r in buys), risk_n=len(drawdowns),
+            ))
+    return result

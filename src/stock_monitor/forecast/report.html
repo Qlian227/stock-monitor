@@ -1,0 +1,57 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>预测前后对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#172d48;font:15px/1.6 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1140px;margin:36px auto;padding:0 24px}h1{font-size:30px;letter-spacing:-.7px;margin:0}h2{font-size:18px;margin:0 0 10px}p{margin:7px 0 14px;color:#52677d}section{background:white;border:1px solid #dbe1ea;border-radius:14px;margin:16px 0;padding:20px}header{display:flex;align-items:center;justify-content:space-between;gap:12px}small{font-size:13px;color:#61768f}select,input,button{border:1px solid #cfd9e5;border-radius:8px;padding:9px 13px;background:white;color:inherit;font:inherit;max-width:100%}button{cursor:pointer}button.on{background:#1f4c93;color:white;border-color:#1f4c93}nav,.filters{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap;text-align:right}td,th{padding:10px 12px;border-bottom:1px solid #e7edf3}th{background:#f1f5fb;font-weight:500;color:#4b627e}td:first-child,th:first-child{text-align:left}tbody tr:hover,.accent{background:#f3f8ff}.scroll{overflow:auto}strong{color:#174692}#insight{background:#eaf1fc;color:#29496d;padding:12px 16px;border-radius:8px}#hint{color:#8d5514}mark{font-size:13px;color:#7e5015;background:#fff0d7;padding:6px 12px;border-radius:7px;white-space:nowrap}.yes{color:#00785e}.no{color:#b2492a}.muted{color:#8593a6}b{font-weight:600}details{padding:13px 0}summary{cursor:pointer;color:#194e99}.count{font-size:16px}
+@media(max-width:650px){body{font-size:14px}main{padding:0 12px;margin:18px auto}h1{font-size:23px}section{padding:13px}button,select,input{padding:8px 10px}td,th{padding:9px}td:first-child,th:first-child{position:sticky;left:0;background:#f7f9fd}header{align-items:flex-start}}
+</style>
+<main>
+<header><h1>预测前后对照</h1><mark>历史实验 · 未上线</mark></header>
+<p>同股、同日、同期限比较。所有结论都基于判断日后实际收盘，不能代表未来表现或可成交收益。</p>
+<nav id="groups"></nav>
+<section><header><h2 id="title">普通分析</h2><strong class="count" id="count"></strong></header>
+<div class="filters"><select id="style" aria-label="按策略"></select><select id="regime" aria-label="按市场状态"></select><select id="h" aria-label="按期限"></select><button id="reset">重置筛选</button></div>
+<div id="insight"></div><p id="hint"></p><div class="scroll"><table id="results"></table></div>
+<small>命中率只计算明确判断。覆盖率按已到期样本计算。净命中等于正确数减错误数，不明与拦截记零。平盘不算猜中涨跌。</small>
+<details><summary>怎样读这份结果</summary>
+<p>恒看跌和恒看涨用来检查行情偏向。量化截面使用已到期的数据逐日训练。两种深度版本都基于同一份原版普通分析做独立判断。线上深度研判只写条件假设，不能用来直接比较固定周期的方向。</p>
+<p>综合与短线动量看五个交易日，中线与抄底看二十个交易日。超跌反弹的策略周期为三日，现有普通模型只提供一日、五日和二十日预测，故对照取五日。市场状态按判断日前五日上涨家数占比区分，六成及以上为普涨，四成及以下为普跌。</p>
+<p>收盘涨跌用每日收盘与参考昨收的比值连乘，独立行情源复核。公告和经营现金流只纳入判断日前能核对的资料。这里的覆盖率与证据通过率分别统计。相邻日期可能共享后续行情。</p>
+</details></section>
+<section><header><h2>逐只核对</h2><input id="q" placeholder="查找代码或日期" aria-label="查找代码或日期" size="15"></header>
+<p><small>绿色为判断正确，棕色为判断错误。手机上可横向滚动查看全部字段。</small></p>
+<div class="scroll"><table id="details"></table></div></section></main>
+<script>
+const {rows,names}=/*DATA*/;
+const $=x=>document.getElementById(x), esc=x=>String(x??"—").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+const groups=["首批","跨期复验","普通合计","深度配对","开发异常"];
+let selected=2;
+const base=["ordinary","enhanced"],deep=["independent","challenger"];
+const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
+const klass=(v,y)=>y==null||!["看涨","看跌"].includes(v)?0:((v=="看涨"&&y>0)||(v=="看跌"&&y<0)?1:-1);
+const point=(r,k)=>klass(r.views[k],r.meta[7]), num=x=>x==null?"—":(x>0?"+":"")+x.toFixed(2)+"%";
+function fill(id,title,i){$(id).add(new Option(title,""));for(const k of [...new Set(rows.map(r=>r.meta[i]))])$(id).add(new Option(i===5?"T+"+k:k,k));$(id).onchange=render}
+function table(id,heads,data){$(id).innerHTML="<thead><tr>"+heads.map(x=>"<th>"+esc(x)+"</th>").join("")+"</tr></thead><tbody>"+data.join("")+"</tbody>"}
+function render(){
+const isDeep=selected>=3,[a,b]=isDeep?deep:base;
+const cohort=rows.filter(r=>selected===2||(selected===3?r.stage==="正式对照":selected===4?r.stage==="开发异常":r.meta[0]===groups[selected])).filter(r=>[["style",3],["regime",4],["h",5]].every(([id,i])=>!$(id).value||$(id).value==r.meta[i]));
+const use=cohort.filter(r=>r.meta[7]!=null);
+$("title").textContent=isDeep?"独立深度研判":"普通分析";$("count").textContent=use.length+" / "+cohort.length+" 条已核对";
+let fixed=0,lost=0,both=0,added=0,addedHits=0;
+for(const r of use){const x=point(r,a),y=point(r,b);if(x&&y){both++;fixed+=x<y;lost+=x>y}if(!x&&y){added++;addedHits+=y>0}}
+$("insight").textContent="双方都给方向 "+both+" 条，改对 "+fixed+" 条，改错 "+lost+" 条。新版新增明确判断 "+added+" 条，其中 "+addedHits+" 条正确。";
+$("hint").textContent=selected===4?"这一组在复核接入时发生异常或中断，保留原始尝试，不参与修正版本配对。":isDeep?"本组按相同普通分析来源逐一配对。复核否决时，即使有初步估计也不算有效预测。":"看涨或看跌与买入条件分开统计。";
+const matched=use.filter(r=>point(r,b)), same=matched.filter(r=>r.meta[7]<0).length;
+if(matched.length)$("insight").textContent+=" 在新版给方向的同一批样本中，恒看跌命中 "+same+" / "+matched.length+"。";
+const keys=[a,b,...(isDeep?["enhanced"]:[]),"down","up","momentum","contrarian","cross_section","matured","analog"];
+table("results",["方法","命中 / 明确","命中率","覆盖率","看涨 / 看跌","不明","拦截","净命中"],keys.map(k=>{
+const n=v=>use.filter(r=>r.views[k]===v).length,u=n("看涨"),d=n("看跌"),hit=use.filter(r=>point(r,k)>0).length;
+return "<tr class='"+(k===b?"accent":"")+"'>"+[names[k],hit+" / "+(u+d),percent(hit,u+d),percent(u+d,use.length),u+" / "+d,n("不明"),n("拦截"),2*hit-u-d].map(x=>"<td>"+esc(x)+"</td>").join("")+"</tr>"}));
+const choices=cohort.filter(r=>r.meta.slice(1,3).join(" ").includes($("q").value.trim()));
+table("details",["代码","判断日","策略","期限","实际","原版","新版","新版拦截原因","沪深300","公告","现金流"],choices.map(r=>{
+const m=r.meta;
+return "<tr>"+[m[1],m[2],m[3],"T+"+m[5],num(m[7]),r.views[a],r.views[b],r.reasons[b]||"—",num(m[9]),m[10],m[11]].map((v,i)=>"<td class='"+([5,6].includes(i)?["no","muted","yes"][1+point(r,i===5?a:b)]:"")+"'>"+esc(v)+"</td>").join("")+"</tr>"}))
+}
+function reset(){for(let id of ["style","regime","h","q"])$(id).value="";render()}
+groups.forEach((g,i)=>{if(i==4&&!rows.some(r=>r.stage==="开发异常"))return;const el=document.createElement("button");el.textContent=g;el.className=i===selected?"on":"";el.onclick=()=>{selected=i;for(let b of $("groups").children)b.classList.toggle("on",b===el);reset()};$("groups").append(el)});
+fill("style","所有策略",3);fill("regime","所有市场状态",4);fill("h","所有期限",5);$("reset").onclick=reset;$("q").oninput=render;render()
+</script></html>

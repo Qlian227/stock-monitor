@@ -1,0 +1,86 @@
+{
+  "2024-04-03": {
+    "period": "2023年下半年",
+    "article": "0ca8986fa29344898e01e24b27948051",
+    "documents": [
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2023xiaban/2023xiabangupiaodaima.pdf",
+        "digest": "759a6b11a6b1d5e757ae9b726d956210c1649c6cd7ffa8789d524fd235037b05"
+      },
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2023xiaban/2023xiabanhangyefenlei.pdf",
+        "digest": "09d6d06fd0c3dcf1aa267d5d2bcf38f5f15331ad2473289f20c76db14104cb6f"
+      }
+    ]
+  },
+  "2024-09-30": {
+    "period": "2024年上半年",
+    "article": "7ec325221eb64b409772b5527c7f16a5",
+    "documents": [
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2024shangban/2024shangbangupiaodaima.pdf",
+        "digest": "6f77eae4471d87715d62f388785f7a914615ae87fa7f394a851a2e86d1af28a3"
+      },
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2024shangban/2024shangbanhangyefenlei.pdf",
+        "digest": "322093c61aaa154d1d9b97614cf58339fcfe422cfd2c04d2da83f718c089d784"
+      }
+    ]
+  },
+  "2025-04-18": {
+    "period": "2024年下半年",
+    "article": "a34890d258e6473b8b61593ffeb8a9cf",
+    "documents": [
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2024xiaban/hangyefenleigupiaodaima.pdf",
+        "digest": "e373ad9173b69c65291569c7d36679ee3e0cf85d03a03be61138f46692f41fa5"
+      },
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2024xiaban/hangyefenleihangye.pdf",
+        "digest": "e605e4f2e7e1de2248eace61baf6eb82f90c3632a701fbde5175858b1f8ce499"
+      }
+    ]
+  },
+  "2025-09-30": {
+    "period": "2025年上半年",
+    "article": "29adc9e66d844d6fba0001bb2cdc529c",
+    "documents": [
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2025shangban/hangyefenleigupiaodaima.pdf",
+        "digest": "b622b76b96d59611db36b01888cf6afd8cd711c5753a19ab8547e74bb0bb8228"
+      },
+      {
+        "url": "https://sp.capco.org.cn:82/file/202603/hangyefenlei/2025shangban/hangyefenleihangye.pdf",
+        "digest": "caa7d96b05ff9ec2165aa3b4cb69edd69c8b1a1a0f99198c4cfcf85727f1d7bc"
+      }
+    ]
+  },
+  "2026-04-03": {
+    "period": "2025年下半年",
+    "article": "d9221cd5eb1448e5956f0e9d84ecba89",
+    "documents": [
+      {
+        "url": "https://sp.capco.org.cn:82/file/202604/hangyefenlei/2025xiaban/2025xiabangupiaodaima.pdf",
+        "digest": "b1d0140572b20de11cd62ca478edb4da6e229928b216116df6345b3c2e461f58"
+      },
+      {
+        "url": "https://sp.capco.org.cn:82/file/202604/hangyefenlei/2025xiaban/2025xiabanhangyefenlei.pdf",
+        "digest": "7614c4baf65574c3ecc6a5ebc853dacfdd6df135cfeb0c3e50815b8ce0c702cd"
+      }
+    ]
+  },
+  "2026-09-30": {
+    "period": "2026年上半年",
+    "article": "2e1b516684544cc7be7eab6f93f7dddc",
+    "documents": [
+      {
+        "url": "https://sp.capco.org.cn:82/file/202609/gwfile/2026shangbangupiaodaima.pdf",
+        "digest": "1f1862ae2199a82a3a35c62f16a7d576120bca97f3de608989c8897df9b6c8a6"
+      },
+      {
+        "url": "https://sp.capco.org.cn:82/file/202609/gwfile/2026shangbanhangyefenlei.pdf",
+        "digest": "0400e5ad54a920ff0996219201e76bd03eed426c712bdd47cfb5bed11ae71109"
+      }
+    ]
+  }
+}

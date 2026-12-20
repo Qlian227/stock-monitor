@@ -19,15 +19,6 @@ def fixture():
         snapshot, decision.anchors(snapshot["stock"], 45.25)
     )
     raw = valid()
-    for point in [*raw["reasons"], *raw["risks"], raw["counterevidence"]]:
-        keys = sorted(point.pop("facts"))
-        point.update(
-            {
-                "middle": keys[0],
-                "before": "none",
-                "after": keys[1] if len(keys) > 1 else "none",
-            }
-        )
     _rank(raw)
     raw["buy_plan"] = {
         k: raw.pop(k) for k in ("suggested_position", "holding_period", "entry")
@@ -47,11 +38,9 @@ def test_provider_prevents_both_wire_shapes():
         == schema["properties"]["risks"]["anyOf"][0]["properties"]["p1"]
         == {"$ref": "#/$def/point"}
     )
-    variants = point["anyOf"]
-    for spec in variants:
-        assert spec["additionalProperties"] is False
-        assert set(spec["required"]) == {"before", "middle", "after", "view"}
-    assert len(variants) == len(catalog)
+    assert point["additionalProperties"] is False
+    assert set(point["required"]) == {"view", "facts"}
+    assert point["properties"]["facts"]["items"]["enum"] == sorted(catalog)
     decoded = submission.decode(raw, catalog, snap)
     assert check(decoded)[0].decision == "buy"
 
@@ -68,19 +57,19 @@ def test_malformed_still_rejected(case):
     if case == "extra":
         raw["counterevidence"]["note"] = "invented"
     if case == "list":
-        point["facts"] = ["market_net_neg", "market_net_neg"]
+        point["facts"] = [["market_net_neg"]]
     if case == "foreign":
-        point["middle"] = "foreign"
+        point["facts"] = ["foreign"]
     if case == "missing":
-        point.pop("middle")
+        point.pop("facts")
     if case == "number":
-        point["before"] = 1
+        point["facts"] = [1]
     if case == "empty":
-        point["middle"] = "none"
+        point["facts"] = []
     if case == "too_many":
-        point["fourth"] = "price"
+        point["facts"] = list(catalog)[:4]
     if case == "duplicate":
-        point["middle"] = point["after"]
+        point["facts"] *= 2
     text = json.dumps(raw)
 
     with pytest.raises(decision.LLMError):
@@ -90,26 +79,31 @@ def test_malformed_still_rejected(case):
 
 
 def test_combinations_are_lossless():
-    from itertools import combinations, product
+    from itertools import combinations, permutations
 
     from stock_monitor import ai_submission
 
-    snap, catalog, _ = fixture()
-    spec = ai_submission.function(catalog, snap)["function"]["parameters"]
-    variants = spec["$def"]["point"]["anyOf"]
-    allowed = set()
-    for variant in variants:
-        choices = [
-            variant["properties"][slot]["enum"]
-            for slot in ("before", "middle", "after")
-        ]
-        for wire in product(*choices):
-            keys = tuple(k for k in wire if k != "none")
-            assert keys == tuple(sorted(set(keys)))
-            allowed.add(keys)
-    assert allowed == {
-        group for n in (1, 2, 3) for group in combinations(sorted(catalog), n)
-    }
+    snap, catalog, raw = fixture()
+    for n in (1, 2, 3):
+        for group in combinations(sorted(catalog), n):
+            for wire in permutations(group):
+                raw["counterevidence"]["facts"] = list(wire)
+                assert ai_submission.decode(raw, catalog, snap)["counterevidence"][
+                    "facts"
+                ] == list(group)
+
+
+def test_swapping_only_fact_ids_preserves_semantics():
+    from stock_monitor import ai_submission
+
+    snap, catalog, raw = fixture()
+    a = ai_submission.decode(raw, catalog, snap)
+    raw["reasons"]["p1"]["facts"].reverse()
+    original = json.dumps(raw)
+    b = ai_submission.decode(raw, catalog, snap)
+    assert a == b
+    assert check(a)[0] == check(b)[0]
+    assert json.dumps(raw) == original
 
 
 def _call(name, raw, idx="one"):
@@ -141,8 +135,6 @@ def _live(monkeypatch):
         },
     )
     data = json.loads(plan_reply())
-    for point in [*data["reasons"], *data["risks"], data["counterevidence"]]:
-        point.update(before="none", middle=point.pop("facts")[0], after="none")
     _rank(data)
     data["buy_plan"] = "none"
     return snapshot, data
@@ -159,7 +151,7 @@ def _reply(*calls, content=None, finish="tool_calls"):
 
 def test_single_submit_is_not_a_query(monkeypatch):
     snapshot, raw = _live(monkeypatch)
-    raw["reasons"]["p1"]["after"] = "volume_ratio"
+    raw["reasons"]["p1"]["facts"].append("volume_ratio")
     requests = []
 
     def post(url, **kw):
@@ -197,7 +189,7 @@ def test_single_submit_is_not_a_query(monkeypatch):
     [
         "duplicate",
         "extra",
-        "wrong_order",
+        "obsolete_slots",
         "missing",
         "unknown",
         "stop",
@@ -227,15 +219,15 @@ def test_no_redelivery_or_promotion(monkeypatch, bad):
     snapshot, raw = _live(monkeypatch)
     risk = raw["risks"]["p1"]
     if bad == "duplicate":
-        risk["after"] = risk["middle"]
+        risk["facts"].append(risk["facts"][0])
     if bad == "extra":
         raw["counterevidence"]["arbitrary-private-extra-field"] = 1
-    if bad == "wrong_order":
+    if bad == "obsolete_slots":
         risk["before"] = "price"
     if bad == "missing":
-        risk.pop("before")
+        risk.pop("facts")
     if bad == "unknown":
-        risk["middle"] = "nonexistent"
+        risk["facts"] = ["nonexistent"]
     if bad == "bad_stop":
         raw["invalid_if"]["price"] = 1300
     if bad == "wrong_buy":
@@ -302,7 +294,7 @@ def test_no_redelivery_or_promotion(monkeypatch, bad):
         not early and bad != "wrong_model"
     )
     assert "arbitrary-private-extra-field" not in str(error.value.diagnostics)
-    if bad in ("missing", "extra", "duplicate", "wrong_order"):
+    if bad in ("missing", "extra", "duplicate", "obsolete_slots"):
         detail = error.value.diagnostics["fact_details"][0]
         assert (
             detail["category"]
@@ -310,7 +302,7 @@ def test_no_redelivery_or_promotion(monkeypatch, bad):
                 "missing": "missing",
                 "extra": "unexpected",
                 "duplicate": "duplicate",
-                "wrong_order": "mismatch",
+                "obsolete_slots": "unexpected",
             }[bad]
         )
         assert detail["slot"] in ("before", "point", "middle", "after")
@@ -322,7 +314,7 @@ def test_only_this_round_can_unlock_facts(monkeypatch):
 
     snapshot, raw = _live(monkeypatch)
     key = "operating_20260630_neg"
-    raw["risks"]["p1"]["middle"] = key
+    raw["risks"]["p1"]["facts"] = [key]
     rounds = []
 
     def post(url, **kwargs):
@@ -395,3 +387,90 @@ def test_exact_number_of_points(field, low, high):
     raw[field] = {"p1": first, "p3": first}
     with pytest.raises(decision.LLMError):
         ai_submission.decode(raw, catalog, snap)
+
+
+def test_final_context_is_independent_after_tool_budget(monkeypatch):
+    snapshot, raw = _live(monkeypatch)
+    from stock_monitor import ai_submission, llmtools
+
+    def exhausted(data, lookup, messages, **kwargs):
+        messages.extend(
+            [
+                {"role": "assistant", "content": "未完成的工具回合", "tool_calls": []},
+                {"role": "tool", "content": "工具链中待废弃的原始指令"},
+            ]
+        )
+        return "", [
+            {
+                "name": "get_kline_detail",
+                "ok": False,
+                "result": "失败信息不属于证据",
+                "args": {},
+            }
+        ]
+
+    monkeypatch.setattr(llmtools, "run_tool_loop", exhausted)
+    seen = []
+
+    def reply(url, **kw):
+        messages = kw["json"]["messages"]
+        seen.append(messages)
+        return _reply(_call("submit_research", raw))
+
+    monkeypatch.setattr(analyzer.httpx, "post", reply)
+    analyzer.analyze_snapshot(snapshot)
+    assert len(seen) == 1
+    assert [part["role"] for part in seen[0]] == ["system", "user"]
+    assert ai_submission.RESEARCH not in str(seen)
+    assert "未完成的工具回合" not in str(seen) and "失败信息不属于证据" not in str(seen)
+    assert "本次可选证据" in seen[0][-1]["content"]
+
+
+@pytest.mark.parametrize(
+    "kind,reason", [("multi", "提交次数超过一次"), ("mixed", "提交同时包含正文")]
+)
+def test_distinct_terminal_diagnostics_do_not_echo_output(kind, reason):
+    from stock_monitor import ai_submission, jobs
+
+    message = {"tool_calls": [_call("submit_research", {})]}
+    if kind == "multi":
+        message["tool_calls"].append(_call("submit_research", {}, "extra"))
+    else:
+        message["content"] = "do not keep this model text"
+    with pytest.raises(decision.LLMError) as e:
+        ai_submission.terminal(message)
+    assert reason in jobs.classify_error(str(e.value))
+    assert "model text" not in str(e.value)
+
+
+@pytest.mark.parametrize("view", ["V7", "V18", "V9", "V21", "V5", "V16", "V19"])
+@pytest.mark.parametrize("field", ["reasons", "risks", "counterevidence"])
+def test_topic_needs_its_own_evidence(field, view):
+    from stock_monitor import ai_submission
+
+    snap, catalog, raw = fixture()
+    if field == "counterevidence":
+        point = raw[field]
+    else:
+        point = raw[field]["p1"]
+    point.update(view=view, facts=["price_gt_ma20"])
+    with pytest.raises(decision.LLMError, match="缺少与观点匹配的证据"):
+        check(ai_submission.decode(raw, catalog, snap))
+
+
+@pytest.mark.parametrize(
+    "view,key",
+    [
+        ("V7", "industry_net_pos"),
+        ("V18", "industry_net_pos"),
+        ("V5", "volume_ratio"),
+        ("V16", "volume_ratio"),
+        ("V19", "market_net_neg"),
+    ],
+)
+def test_topic_checks_only_its_own_references(view, key):
+    from stock_monitor import ai_submission
+
+    snap, catalog, raw = fixture()
+    raw["reasons"]["p1"].update(view=view, facts=[key, "price_gt_ma20"])
+    assert check(ai_submission.decode(raw, catalog, snap))[0].decision == "buy"

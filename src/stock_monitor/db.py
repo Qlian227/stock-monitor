@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS decision_outcomes (
     excess_t5_pct REAL,
     updated_at    TEXT
 );
+CREATE TABLE IF NOT EXISTS strategy_outcomes (
+    analysis_id    INTEGER PRIMARY KEY REFERENCES analyses(id) ON DELETE CASCADE,
+    windows        TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key        TEXT PRIMARY KEY,              -- llm_base_url / llm_api_key / llm_model
     value      TEXT,
@@ -70,6 +75,18 @@ CREATE TABLE IF NOT EXISTS intraday_plans (
     created_at TEXT NOT NULL,
     UNIQUE(symbol, trade_date)
 );
+CREATE TABLE IF NOT EXISTS t_auto_reviews (
+    symbol TEXT NOT NULL, trade_date TEXT NOT NULL, minute INTEGER NOT NULL,
+    PRIMARY KEY(symbol,trade_date,minute)
+);
+CREATE TABLE IF NOT EXISTS t_rounds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, trade_date TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('buy','sell')), qty INTEGER NOT NULL, total REAL NOT NULL,
+    price1 REAL NOT NULL, fee1 REAL NOT NULL, estimate2 REAL NOT NULL, opened TEXT NOT NULL,
+    floor REAL NOT NULL, cap REAL NOT NULL, revision TEXT NOT NULL,
+    price2 REAL, fee2 REAL, closed TEXT, net REAL, improvement REAL
+);
+CREATE INDEX IF NOT EXISTS idx_t_rounds ON t_rounds(symbol,trade_date,id);
 CREATE TABLE IF NOT EXISTS intraday_events (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     plan_id       INTEGER NOT NULL,

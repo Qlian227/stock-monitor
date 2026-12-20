@@ -106,7 +106,7 @@
     {% if brief.n_today %}
       <div><a href="/analyses">今日新决策 {{ brief.n_today }} 条</a>{% for b in brief.buys[:4] %}　<a href="/analysis/{{ b.id }}">{{ b.name }} · {{ badge[b.decision] }}</a>{% endfor %}</div>
     {% endif %}
-    {% if brief.threshold %}<p class="muted">{{ brief.threshold.version }} · 已跟踪 T+5 决策 {{ brief.threshold.tracked }} 条 · <a href="/iterate">迭代门槛</a></p>{% endif %}
+    {% if brief.threshold %}<p class="muted">{{ styles.label(brief.threshold.version) }} · 已跟踪 T+5 决策 {{ brief.threshold.tracked }} 条 · <a href="/iterate">迭代门槛</a></p>{% endif %}
     {% if llm_ok and focus.count %}
       <form action="/run/daily" method="post" onsubmit="return confirm('将对尚未分析的自选调用模型，可能产生费用。确认继续？')"><button class="btn">手动运行收盘分析</button></form>
     {% elif not llm_ok %}<a href="/settings">配置模型后可启用 AI 分析</a>{% endif %}

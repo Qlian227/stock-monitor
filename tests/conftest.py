@@ -15,6 +15,8 @@ def isolated_service(tmp_path_factory):
         mp.setenv("DB_PATH", str(tmp_path_factory.mktemp("service") / "empty.db"))
         mp.setenv("SCHEDULER_ENABLED", "false")
         mp.setenv("LLM_API_KEY", "")
+        # 评测进程可能设置了独立行情目录。测试应跟随各自的临时库，防止跨用例污染。
+        mp.setenv("MARKET_DATA_DIR", "")
         get_settings.cache_clear()
         db.init_db()
         yield

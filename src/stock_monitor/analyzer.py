@@ -8,12 +8,13 @@ import json
 import logging
 import math
 import time
+from uuid import uuid4
 from datetime import date, datetime
 from pathlib import Path
 
 import httpx
 
-from . import ai_contract, ai_changes, ai_diagnostics, ai_facts, ai_plan, decision, research_evidence, retained_flows, trading_days
+from . import ai_contract, ai_changes, ai_diagnostics, ai_facts, ai_plan, decision, research_evidence, retained_flows, trading_days, styles
 from .decision import Decision, LLMError
 from .flow_checks import signed_amount
 from .config import get_settings
@@ -25,23 +26,20 @@ log = logging.getLogger(__name__)
 
 STRATEGY_DIR = Path(__file__).parent / "strategy"
 
-# 默认策略版本的 settings 键（DECISION-17）：仅设置页人工切换入口写入，
-# 系统任何路径不得自动切换（任务书 B.7 安全红线）；切换动作显式记日志（可审计）。
 DEFAULT_VERSION_KEY = "default_strategy_version"
 
 
+def choices():
+    available = list_strategies()
+    modes = [v for v in styles.STYLES if v in available or v == "auto"]
+    return modes + [v for v in available if v not in modes]
+
+
 def default_version() -> str:
-    """当前默认策略版本：读 settings 键，未设置/模板文件已不存在时回退 'v1'。
-
-    读取方：analyzer.analyze（默认版本分析）、scheduler 行级幂等口径、看板门槛行
-    （L2B-4：不再硬编码 v1）。唯一写入方：settings 页切换接口（set_default_version）。
-    """
+    """默认逐股匹配。已人工指定模板时尊重设置，自动选股不改写设置。"""
     from .db import get_setting
-
     v = get_setting(DEFAULT_VERSION_KEY)
-    if v and (STRATEGY_DIR / f"{v}.md").exists():
-        return v
-    return "v1"
+    return v if v in choices() else "auto"
 
 
 def set_default_version(version: str) -> None:
@@ -62,6 +60,8 @@ def list_strategies() -> list[str]:
 
 
 def load_strategy(version: str) -> str:
+    if version not in list_strategies():
+        raise LLMError("策略模板不存在")
     path = STRATEGY_DIR / f"{version}.md"
     if not path.exists():
         raise LLMError(f"策略模板不存在: {version}")
@@ -78,7 +78,7 @@ def prompt_hash(version, template=None, *, strict_submission=False):
         contract = ai_submission.contract(version) + ai_submission.RESEARCH + ai_submission.instructions() + ai_submission.SCHEMA_VERSION
     else:
         contract = decision.contract(version)
-    material = contract + "\n" + (template if template is not None else load_strategy(version))
+    material = styles.REVISION + styles.GUIDANCE + repr(styles.STYLES) + contract + "\n" + (template if template is not None else load_strategy(version))
     material += json.dumps([ai_plan.Plan.model_json_schema(), VIEWS, WATCHES, WATCH_LABELS, WHYS], sort_keys=True)
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
@@ -309,6 +309,19 @@ def normalize_base_url(url: str) -> str:
     return url.strip().rstrip("/").removesuffix("/chat/completions")
 
 
+GO_BASE = "https://opencode.ai/inference/go/v1"
+GO_MODEL = "deepseek-v4.1-flash"
+
+
+def strict_endpoint(cfg):
+    base = normalize_base_url(cfg.get("base_url") or "")
+    if base == GO_BASE and cfg.get("model") == GO_MODEL:
+        return base
+    if base == "https://api.deepseek.com" and cfg.get("model") == "deepseek-flash":
+        return base + "/beta"
+    return None
+
+
 def chat_llm(system: str, user: str, cfg: dict | None = None, temperature: float = 0.3) -> str:
     cfg = dict(cfg or llm_config())
     cfg["base_url"] = normalize_base_url(cfg["base_url"])
@@ -332,19 +345,30 @@ def chat_llm(system: str, user: str, cfg: dict | None = None, temperature: float
 
 def _post_chat(cfg: dict, payload: dict) -> dict:
     """只有明确的限流拒绝才重试。网络中断和服务端错误的计费状态未知，不自动重发。"""
-    url = cfg["base_url"].rstrip("/") + "/chat/completions"
-    if cfg.get("response_format"):
-        payload["response_format"] = cfg["response_format"]
-    for delay in ((0,) if cfg.get("single_attempt") or cfg.get("response_format") or cfg.get("strict_submission") else (5, 10, 0)):
+    single = cfg.get("single_attempt") or cfg.get("response_format") or cfg.get("strict_submission")
+    headers = None
+    for delay in ((0,) if single else (5, 10, 0)):
         if cfg.get("intel_event"):
             from .intel import can_continue
             if not can_continue(*cfg["intel_event"]):
                 raise LLMError("自动研究授权或事件已失效，停止后续模型请求")
+        # 每次尝试都复核授权。首次通过后才读取凭证、准备请求，限流重试复用同一会话。
+        if headers is None:
+            url = cfg["base_url"].rstrip("/") + "/chat/completions"
+            if cfg.get("response_format"):
+                payload["response_format"] = cfg["response_format"]
+            headers = {"Authorization": f"Bearer {cfg['api_key']}"}
+            if cfg["base_url"].rstrip("/") == GO_BASE:
+                # 同一工具对话及限流重发共享编号，跨分析不复用。
+                headers["User-Agent"] = "stock-monitor/0.1.0"
+                headers["x-opencode-session"] = cfg.setdefault("_go_session", uuid4().hex)
+                if cfg.get("model") == GO_MODEL:
+                    payload.setdefault("reasoning_effort", "high")
         try:
             ai_diagnostics.before_request()
             r = httpx.post(
                 url,
-                headers={"Authorization": f"Bearer {cfg['api_key']}"},
+                headers=headers,
                 json=payload,
                 timeout=cfg["timeout"],
             )
@@ -397,9 +421,10 @@ def chat_llm_agentic(system: str, user: str, snapshot: dict, cfg: dict | None = 
     if strict:
         from . import ai_submission
 
-        if cfg["base_url"] != "https://api.deepseek.com" or cfg["model"] != "deepseek-flash":
-            raise LLMServiceError("结构化提交仅适用官方 DeepSeek Flash，未自动降级")
-        cfg["base_url"] += "/beta"
+        endpoint = strict_endpoint(cfg)
+        if not endpoint:
+            raise LLMServiceError("结构化提交仅适用官方 DeepSeek Flash 或 OpenCode Go V4.1 Flash，未自动降级")
+        cfg["base_url"] = endpoint
 
     messages = [
         {"role": "system", "content": system},
@@ -424,6 +449,9 @@ def chat_llm_agentic(system: str, user: str, snapshot: dict, cfg: dict | None = 
 
     try:
         if strict:
+            if "as_of" in snapshot:
+                _, catalog = research_evidence.build(snapshot, cfg["strict_submission"])
+                return ai_submission.submit(post_fn, system, {"历史快照和策略": user}, catalog, snapshot), []
             return ai_submission.run(post_fn, messages, snapshot, cfg["strict_submission"])
         return llmtools.run_tool_loop(snapshot, post_fn, messages)
     except llmtools.ToolsUnsupportedError:
@@ -517,7 +545,18 @@ def analyze_snapshot(snapshot: dict, strategy_version: str = "v1") -> dict:
     return ai_diagnostics.collect(_analyze_snapshot,snapshot,strategy_version)
 
 
-def _analyze_snapshot(snapshot,strategy_version):
+def _lookup_previous(snapshot, symbol, strategy_version):
+    with get_db() as db:
+        previous = db.execute("""
+            SELECT id, symbol, decision, price_at_decision, created_at, snapshot FROM analyses
+            WHERE symbol=? AND strategy_version=? AND source='live' AND strategy_version!='mock'
+              AND decision IN ('buy','hold','avoid') AND created_at<=? ORDER BY created_at DESC, id DESC LIMIT 1
+        """, (symbol, strategy_version, datetime.now(local.CN).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()
+    if previous:
+        snapshot["previous"] = ai_changes.previous_record(previous)
+
+
+def _analyze_snapshot(snapshot,strategy_version, *, experiment=None):
     snapshot = _historical(snapshot) if "as_of" in snapshot else _live_snapshot(snapshot)
     if "as_of" not in snapshot:
         # 切断外部或上一次快照预填的目录。只认刚核验的原始来源和当前轮工具。
@@ -539,6 +578,14 @@ def _analyze_snapshot(snapshot,strategy_version):
     as_of = snapshot.get("as_of")
     spot, ind = evidence.get("spot") or {}, evidence.get("indicators") or {}
     day = as_of or _quote_time(spot)[:10] or ind.get("date")
+    if strategy_version not in choices():
+        raise LLMError("策略模板不存在")
+    context = styles.classify(evidence, strategy_version, day)
+    snapshot["strategy_context"] = context
+    strategy_version = context["selected"]
+    ai_diagnostics.update(strategy=strategy_version)
+    if snapshot.pop("_lookup_previous", False):
+        _lookup_previous(snapshot, symbol, strategy_version)
     values = decision.anchors(evidence, price)
     if len(values) < 2:
         raise LLMError("证据不足，仅有报价，已跳过模型调用")
@@ -552,37 +599,48 @@ def _analyze_snapshot(snapshot,strategy_version):
         raise LLMError("证据不足，缺少同一快照可复核的两项指标，已跳过模型调用")
     cfg = llm_config()
     cfg["single_attempt"] = True
-    mode = "off"
-    if not as_of:
-        from . import ai_quality
-        mode = ai_quality.mode()
+    from . import ai_quality
+    mode = ai_quality.mode()
     strict = mode == "strict_tool"
+    if as_of and not strict:
+        mode = "off"
     if strict:
         from . import ai_submission
 
         cfg["strict_submission"] = values
         system = ai_submission.contract(strategy_version)
-        final = ai_submission.RESEARCH
+        final = "" if as_of else ai_submission.RESEARCH
     else:
         system = decision.contract(strategy_version)
         final = decision.FINAL_CHECK
         if mode != "off":
             cfg["response_format"] = ai_contract.response_format(mode)
-    user_prompt = template.replace("{context}", format_context(snapshot))
+    user_prompt = styles.prompt(context) + "\n" + template.replace("{context}", format_context(snapshot))
+    if as_of:
+        user_prompt += "\n历史快照禁止调用查询工具。无财务工具回执时不可给趋势买入，禁止推测缺项。"
     user_prompt += "\n" + "\n".join(filter(None, (
         retained_flows.note(evidence) if not as_of else "", "" if strict else research_evidence.prompt(claims), final)))
     if not as_of and evidence.get("intel_event"):
         cfg["intel_event"] = (symbol, evidence["intel_event"])
     stage("请求 AI 分析")
     signature = prompt_hash(strategy_version, template, strict_submission=strict)
+    if experiment is not None:
+        # 仅由隔离回放器显式传入。网页和常规回填均不启用，快照内的同名字段无效。
+        if not as_of or not strict:
+            raise LLMError("预测实验仅支持严格模式下的历史快照")
+        from .forecast.candidate import enrich
+        user_prompt, signature = enrich(experiment, snapshot, user_prompt, signature)
     quoted = _quote_time(spot) or day
     model=ai_diagnostics.model_name(cfg)
     ai_diagnostics.update(model=model,prompt_hash=signature,response_format=mode,stage="request",
                           previous_decision=(snapshot.get("previous") or {}).get("decision",""))
     try:
         if as_of:
-            system += f"这是截至 {as_of} 的历史研究，只能使用所附资料，不可调用工具，忽略此后的已知事件。"
-            content, tool_trace = chat_llm(system, user_prompt, cfg=cfg), []
+            system += f"这是截至 {as_of} 的历史研究，只能使用所附资料，不可查询外部资料，忽略此后的已知事件。"
+            if strict:
+                content, tool_trace = chat_llm_agentic(system, user_prompt, snapshot, cfg=cfg)
+            else:
+                content, tool_trace = chat_llm(system, user_prompt, cfg=cfg), []
         else:
             content, tool_trace = chat_llm_agentic(system, user_prompt, snapshot, cfg=cfg)
             snapshot["stock"]=evidence=ai_facts.with_tools(snapshot,tool_trace)
@@ -622,7 +680,8 @@ def _analyze_snapshot(snapshot,strategy_version):
 
 
 def analyze(symbol: str, strategy_version: str | None = None,
-            extra_evidence: list[str] | None = None, *, intel_event: str | None = None) -> dict:
+            extra_evidence: list[str] | None = None, *, intel_event: str | None = None,
+            user_selected: bool = False) -> dict:
     """实时分析并落库。返回含 analysis id 的完整记录。
 
     strategy_version：None（缺省）= 当前默认版本（settings 键 default_strategy_version，
@@ -657,7 +716,10 @@ def analyze(symbol: str, strategy_version: str | None = None,
         if jobs.in_job():
             jobs.begin_save()
         error = ai_contract.safe_error(exc)
-        key = _quality(symbol, strategy_version, model=error.model, reason=str(error),
+        actual = (error.diagnostics or {}).get("strategy")
+        if actual not in list_strategies():
+            actual = strategy_version
+        key = _quality(symbol, actual, model=error.model, reason=str(error),
                        status="draft" if error.draft else "failed", draft=error.draft,
                        normalized=error.normalizations, diagnostics=error.diagnostics or {"stage":"prepare"})
         if key:
@@ -670,9 +732,11 @@ def analyze(symbol: str, strategy_version: str | None = None,
         raise error from None
     if jobs.in_job():
         jobs.begin_save()
+    if user_selected and record["snapshot"].get("strategy_context"):
+        record["snapshot"]["strategy_context"]["user_selected"] = True
     result = _save_analysis(record)
     audit = record["snapshot"]["audit"]
-    _quality(symbol, strategy_version, model=audit["model"], status=audit["quality"],
+    _quality(symbol, record["strategy_version"], model=audit["model"], status=audit["quality"],
              analysis_id=result["id"], normalized=audit.get("normalizations"), diagnostics=audit.get("diagnostics",{}))
     return result
 
@@ -715,14 +779,7 @@ def _prepare_live(symbol, strategy_version, evidence):
             "qty": float(row["quantity"]),
             "entry_date": row["entry_date"] or "",
         }
-    with get_db() as db:
-        previous = db.execute("""
-            SELECT id, symbol, decision, price_at_decision, created_at, snapshot FROM analyses
-            WHERE symbol=? AND strategy_version=? AND source='live' AND strategy_version!='mock'
-              AND decision IN ('buy','hold','avoid') AND created_at<=? ORDER BY created_at DESC, id DESC LIMIT 1
-        """, (symbol, strategy_version, datetime.now(local.CN).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()
-    if previous:
-        snapshot["previous"] = ai_changes.previous_record(previous)
+    snapshot["_lookup_previous"] = True
     return analyze_snapshot(snapshot, strategy_version)
 
 

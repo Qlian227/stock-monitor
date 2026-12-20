@@ -161,7 +161,38 @@ def spot_basis(symbol, row, now, day):
     return "盘中报价" if monitor.is_fresh(row, now) else None
 
 
-def fetch_spot(symbol: str) -> dict:
+def plan_basis(symbol, row, now):
+    """做T只能用当天有交易的报价。竞价阶段与普通分析的前收日口径分开。"""
+    when = _timestamp(symbol, row, now)
+    if (
+        not when
+        or when.date() != now.date()
+        or row.get("halted")
+        or row.get("stale")
+        or row.get("volume") == 0
+    ):
+        return None
+    prev = row.get("prev_close")
+    if type(prev) not in (int, float) or not math.isfinite(prev) or prev <= 0:
+        return None
+    delta = row["price"] - prev
+    for name, expected, tolerance in (
+        ("change", delta, 0.000001),
+        ("pct_change", 100 * delta / prev, 0.005001),
+    ):
+        value = row.get(name)
+        if value is not None and (
+            type(value) not in (int, float)
+            or not math.isfinite(value)
+            or abs(value - expected) > tolerance
+        ):
+            return None
+    if (9, 25) <= (now.hour, now.minute) < (9, 30):
+        return "集合竞价报价" if (when.hour, when.minute) >= (9, 25) else None
+    return spot_basis(symbol, row, now, now.date().isoformat())
+
+
+def fetch_spot(symbol: str, *, for_plan=False) -> dict:
     """先问东财，异常、时间不可用或 350ms 未答时补查腾讯。"""
     code, _ = normalize_symbol(symbol)
     pending = {_primary.submit(em.stock_spot, code): "东财"}
@@ -184,6 +215,10 @@ def fetch_spot(symbol: str) -> dict:
                 if not when:
                     continue
                 quote = {**quote, "source": source}
+                if for_plan:
+                    if basis := plan_basis(code, quote, now):
+                        return {**quote, "price_basis": basis}
+                    continue
                 if quote.get("halted") or quote.get("volume") == 0:
                     if when.date().isoformat() == _weekday(now):
                         return {**quote, "halted": True, "stale": True}

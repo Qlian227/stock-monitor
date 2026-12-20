@@ -14,7 +14,7 @@
     <tr><th>策略版本</th><th>有效天数（交易日）</th><th>已跟踪 T+5 决策</th><th>进度</th><th>门槛</th><th>操作</th></tr>
     {% for t in thresholds %}
     <tr>
-      <td>{{ t.version }}{% if t.version == default_version %} <span class="badge st-stabilizing" style="font-size:11px">默认</span>{% endif %}</td>
+      <td>{{ styles.label(t.version) }}{% if t.version == default_version %} <span class="badge st-stabilizing" style="font-size:11px">默认</span>{% endif %}</td>
       <td>{{ t.days_span }} / {{ min_days }}</td>
       <td>{{ t.tracked }} / {{ min_tracked }} <span class="muted" style="font-size:11px">（其中买入 {{ t.tracked_buys }}）</span></td>
       <td style="min-width:220px;white-space:normal">
@@ -42,14 +42,14 @@
   <h2>历史回填研究</h2>
   <p class="muted" style="margin-top:0">
     对自选股逐日调用当前模型，使用当时已知的行情，跳过已分析的股票和日期。
-    <b>预留最近 20 个交易日</b>用来核对后续表现。回填从更早的交易日开始，停牌和缺失数据会减少可用样本。
+    <b>预留最近 20 个交易日</b>用来核对后续表现，60 日延伸结果需等到期。回填从更早的交易日开始，停牌和缺失数据会减少可用样本。
     <a href="/review?source=backfill">单独查看回填表现</a>。回填样本不计入迭代门槛，模型可能已从训练数据中了解后续事件。
   </p>
   <form method="post" action="/iterate/backfill"
         onsubmit="return bfConfirm()">
     <label>策略版本
       <select name="version" id="bf-version">
-        {% for v in versions %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+        {% for v in strategy_choices() %}<option value="{{ v }}" {% if v==default_version %}selected{% endif %}>{{ styles.label(v) }}</option>{% endfor %}
       </select>
     </label>
     <label style="margin-left:12px">回填天数
@@ -72,7 +72,7 @@
 </div>
 
 <div class="card" id="slice-progress" {% if index_state == "loading" %}data-pending{% endif %}>
-  <h2>归因切片样本进度 · 每组至少 10 条，覆盖 5 个交易日和 3 只股票</h2>
+  <h2>{{ styles.label(base_version) }}归因切片样本进度 · 每组至少 10 条，覆盖 5 个交易日和 3 只股票</h2>
   {% if index_state == "loading" %}
   <p class="muted">正在读取沪深300历史数据，完成后自动显示统计…</p>
   {% elif index_state == "failed" %}
@@ -105,7 +105,7 @@
 
 {% for p in proposals %}
 <div class="card" id="proposal-{{ p.id }}">
-  <h2>提案 #{{ p.id }}：{{ p.base_version }} → {{ p.proposed_version }}
+  <h2>提案 #{{ p.id }}：{{ styles.label(p.base_version) }} → {{ styles.label(p.proposed_version) }}
     <span class="badge {{ 'buy' if p.status == 'approved' else 'avoid' if p.status == 'rejected' else 'hold' }}">
       {{ {'pending': '待审核', 'approved': '已通过', 'rejected': '已否决'}[p.status] }}
     </span>
@@ -135,10 +135,10 @@
   </form>
   {% elif p.status == 'approved' and p.proposed_version != default_version %}
   <form method="post" action="/iterate/trial" style="display:flex; gap:8px; align-items:center"
-        onsubmit="return confirm('用 {{ p.proposed_version }} 试跑全部自选（每个版本同时只跑一轮）？\n\n将按版本单独跟踪结果，保持当前默认策略。需要消耗 LLM 调用。')">
+        onsubmit="return confirm('用 {{ styles.label(p.proposed_version) }} 试跑全部自选（每个版本同时只跑一轮）？\n\n将按版本单独跟踪结果，保持当前默认策略。需要消耗 LLM 调用。')">
     <input type="hidden" name="version" value="{{ p.proposed_version }}">
-    <button class="btn btn-primary">用 {{ p.proposed_version }} 试跑自选股</button>
-    <span class="muted">积累 T+5 后在「复盘」页对比 v1 / {{ p.proposed_version }}；确认优劣后再到设置页人工切换默认版本</span>
+    <button class="btn btn-primary">用 {{ styles.label(p.proposed_version) }} 试跑自选股</button>
+    <span class="muted">积累 T+5 后在「复盘」页对比综合研判 / {{ p.proposed_version }}；确认优劣后再到设置页人工切换默认版本</span>
   </form>
   {% endif %}
 </div>
@@ -157,10 +157,10 @@
       (n * d * hi).toFixed(2) + " 元（估算）";
   }
   function bfConfirm() {
-    const v = document.getElementById("bf-version").value;
+    const v = document.getElementById("bf-version").selectedOptions[0].text;
     const d = document.getElementById("bf-days").value;
     const est = document.getElementById("bf-est").textContent;
-    return confirm("历史回填确认\n\n" + v + " × " + d + " 个交易日，" + est + "。\n结果标记为历史回填，跟踪 T+1、T+5 和 T+20。\n\n确认开始？");
+    return confirm("历史回填确认\n\n" + v + " × " + d + " 个交易日，" + est + "。\n结果标记为历史回填，按所选策略周期跟踪，未到期留空。\n\n确认开始？");
   }
   document.addEventListener("change", function (e) {
     if (e.target && e.target.id === "bf-days") bfEst();

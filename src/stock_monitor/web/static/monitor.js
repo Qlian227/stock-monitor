@@ -52,7 +52,7 @@
     const n = selected.length;
     const lo = (n * costMin).toFixed(2);
     const hi = (n * costMax).toFixed(2);
-    if (!n || !modelReady || !confirm(`将分析 ${n} 只股票，模型可能多轮调用，约 ${lo}~${hi} 元（估算），单只 30~90 秒。\n\n${selected.map(nameOf).join("、")}\n\n确认开始？`)) {
+    if (!n || !modelReady || !confirm(`将用${event.target.elements.version.selectedOptions[0].text}分析 ${n} 只股票，模型可能多轮调用，约 ${lo}~${hi} 元（估算），单只 30~90 秒。\n\n${selected.map(nameOf).join("、")}\n\n确认开始？`)) {
       event.preventDefault();
       return;
     }
@@ -76,7 +76,7 @@
       else if (!cost && row.querySelector("[data-cost]") && !confirm("确认清除本股持仓？")) event.preventDefault();
       else if (!cost) form.elements.entry_date.value = "";
     }
-    if (form.querySelector(".js-analyze") && (!modelReady || !confirm(`确认调用模型分析 ${nameOf(row)}？`))) event.preventDefault();
+    if (form.querySelector(".js-analyze") && (!modelReady || !confirm(`确认用${form.elements.version.selectedOptions[0].text}分析 ${nameOf(row)}？`))) event.preventDefault();
   });
 
   function applyFilters() {
@@ -132,7 +132,7 @@
     return `<a href="/analysis/${Number(a.id)}"><span class="badge ${esc(a.decision)}">${esc(badge[a.decision])} ${Number.isFinite(a.confidence) ? Math.round(a.confidence*100)+'%' : ''}</span></a>
       ${h ? `<span class="badge ${esc(h[0])}">${esc(h[1])}</span>` : ""}
       ${a.decision === "buy" && rule ? `<div class="m-trigger" title="${esc(rule)}">触发：${esc(rule.slice(0,26))}${rule.length>26?"…":""}</div>` : ""}
-      <small title="上次分析 ${esc(a.created_at)}">${esc(a.created_at?.slice(5,16))}</small>`;
+      <small title="上次分析 ${esc(a.created_at)}">${esc(a.created_at?.slice(5,16))} · ${esc(a.strategy_label || "")}</small>`;
   }
 
   function applyQuotes(data) {

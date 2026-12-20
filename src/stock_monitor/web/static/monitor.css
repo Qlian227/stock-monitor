@@ -151,3 +151,17 @@
   #wl-table tbody tr { background:white; border:0; }
   #m-no-results { grid-column:1/-1; }
 }
+
+#tplan { padding:clamp(12px,2vw,20px); scroll-margin-top: 5rem; overflow-wrap: anywhere }
+#tplan .t-line, #tplan .t-form {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem}
+#tplan .t-band {margin:.8rem 0;border-block:1px solid #d9e1ee;padding:.8rem 0;font-variant-numeric:tabular-nums}
+#tplan .t-band b {display:block;font-size:1.12rem}
+#tplan .t-columns {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:1.2rem;margin:.9rem 0}
+#tplan .t-columns h3 {font-size:.96rem;margin:0}
+#tplan p {line-height:1.6;margin:.55rem 0}
+#tplan summary {cursor:pointer;padding:.55rem 0}
+#tplan details {border-top:1px solid #e2e8f0}
+#tplan .t-form {align-items:flex-end;justify-content:flex-start;margin:.7rem 0}
+#tplan label {font-size:.88rem}
+#tplan input, #tplan select {display:block;width:10rem;max-width:100%;padding:.4rem;border:1px solid #b8c8dd;border-radius:5px}
+#tplan input[type=hidden]{display:none}

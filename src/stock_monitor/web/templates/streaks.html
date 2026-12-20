@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}连续涨跌 · 行情工作台{% endblock %}
+{% block body %}
+<link rel="stylesheet" href="/static/radar.css">
+<style>
+.streak .rd-summary{grid-template-columns:repeat(4,1fr);padding:0;overflow:hidden}
+.streak .rd-summary a{padding:15px 18px}
+.streak .rd-summary a[aria-current]{background:#edf4ff;box-shadow:inset 0 -3px #275bb6;color:#183f89}
+.streak .rd-summary .up{color:#bd303e}.streak .rd-summary .down{color:#087859}
+.streak input[type=number]{width:74px;min-height:34px;padding:5px;border:1px solid var(--line);border-radius:7px}
+.streak summary{cursor:pointer;color:#234eac}
+.streak .proof{display:grid;gap:5px;padding-top:8px;font-size:12px}
+.streak .proof span{white-space:nowrap}
+.streak .record{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr 1.4fr;gap:8px;align-items:start;padding:13px 4px;border-top:1px solid var(--line)}
+.streak .record details[open]{grid-column:1/-1}
+.streak .record b{font-size:16px}
+@media(max-width:700px){.streak .rd-summary{grid-template-columns:repeat(2,1fr)}.streak .record{grid-template-columns:1.4fr 1fr 1fr}.streak .record details{grid-column:2/-1}.streak .rd-summary a{padding:10px 14px}}
+</style>
+<section class="rd streak">
+<header class="rd-header">
+<div><h1>连续涨跌</h1><span class="muted">沪深 A 股 · 仅统计收盘仍在延续的走势</span></div>
+<a href="/settings">日线同步 →</a>
+</header>
+<div class="card">
+<form method="get" class="rd-flex">
+<input type="hidden" name="kind" value="{{ kind }}">
+<label>至少连续 <input required type="number" name="days" min="2" max="{{ maximum }}" value="{{ days }}"> 个交易日</label>
+<input type="search" name="q" aria-label="代码或名称" maxlength="36" value="{{ q }}" placeholder="筛选代码或名称">
+<button class="btn btn-primary">筛选</button>
+<a href="/radar/streaks">重置</a>
+</form>
+{% if unavailable %}<p role="alert">{{ unavailable }}。请在系统设置中检查日线同步。</p>
+{% else %}
+<p>截至 <b>{{ asof }}</b> 收盘 · 有效日线 {{ coverage }} 只 · 可核对涨跌停 {{ limit_coverage }} 只 · 榜单可重叠</p>
+{% if older %}<p class="alert">日线早于最近工作日，可能遇到休市或同步延迟。以下为 {{ asof }} 的历史结果。</p>{% endif %}
+<nav class="rd-summary" aria-label="切换连续走势">
+{% for key,label in labels.items() %}
+<a href="{{ url(key) }}"{% if key == kind %} aria-current="page"{% endif %}>{{ label }}
+<strong class="{{ 'up' if key.endswith('up') else 'down' }}">{{ counts[key] if days <= (limit_span if key.startswith('limit') else span) else '—' }}</strong></a>
+{% endfor %}
+</nav>
+<p>收盘与当日参考昨收比较，平盘、停牌、缺数或方向反转即中断。涨跌停须收盘封板，仅盘中触板不算。按主板 10%、创业板和科创板 20% 计算，四舍五入到分。普通涨跌榜包含符合条件的涨跌停股票。</p>
+<details><summary>数据范围与计算方式</summary>
+<p>最多回看 {{ maximum }} 个交易日，按连续天数、区间涨跌幅绝对值降序排列。区间涨跌幅逐日复合，展开可核对参考昨收和收盘。达到可验证边界时标为“≥”，起始日期为已核实的首日。</p>
+<p>连板按日线推算，要求首次有日线后已过五个交易日，排除价格越界日。2026 年 7 月 6 日前的主板不推算连板。缺少交易所逐股特殊豁免标记，特殊复牌、重新上市或退市整理首日可能存在偏差。名称优先使用同日收盘目录，缺失时参考本地证券目录。</p>
+</details>
+{% endif %}
+</div>
+{% if not unavailable %}
+<div class="card">
+<div class="rd-line"><h2>{{ labels[kind] }} · 至少 {{ days }} 天</h2><span class="muted">{{ asof }} 收盘</span></div>
+{% set available = limit_span if kind.startswith('limit') else span %}
+{% if available < days %}<p role="alert">仅有 {{ available }} 个可连续核验的交易日，请先同步日线或缩短天数。</p>
+{% elif kind.startswith('limit') and not limit_coverage %}<p>缺少可核验的涨跌停数据。</p>
+{% elif not rows %}<p>没有符合当前条件的股票。可缩短天数或清空搜索条件。</p>
+{% else %}
+{% for r in rows %}
+<article class="record">
+<div><a class="rd-stock" href="/stock/{{ r.symbol }}">{{ r.name or r.symbol }}</a><small>{{ r.symbol }} {{ r.industry or '' }}</small></div>
+<div><b>{{ '≥' if r.bounded else '' }}{{ r.length }} 天</b><small>{{ r.start }} 起</small></div>
+<div><b class="{{ 'up' if r.change > 0 else 'down' }}">{{ '%+.2f'|format(r.change) }}%</b><small>区间涨跌</small></div>
+<div>{{ '%.2f'|format(r.close) }}<small>收盘 · {{ '%+.2f'|format(r.daily) }}%</small></div>
+<details><summary>逐日核对</summary><div class="proof">
+{% for date,prev,close,pct in r.evidence %}<span>{{ date }}　{{ '%.2f'|format(prev) }} → {{ '%.2f'|format(close) }}　{{ '%+.2f'|format(pct) }}%</span>{% endfor %}
+</div></details>
+</article>
+{% endfor %}
+{% if pages > 1 %}<nav class="rd-pages" aria-label="分页">
+{% if page > 1 %}<a href="{{ url(kind,page-1) }}">← 上一页</a>{% endif %}
+第 {{ page }} / {{ pages }} 页 · {{ counts[kind] }} 只
+{% if page < pages %}<a href="{{ url(kind,page+1) }}">下一页 →</a>{% endif %}
+</nav>{% endif %}
+{% endif %}
+</div>
+{% endif %}
+</section>
+{% endblock %}

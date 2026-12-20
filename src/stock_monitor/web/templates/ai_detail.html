@@ -9,7 +9,7 @@
 {% else %}
   {% set r=record %}
   <header class="aq-line">
-    <div><h1>{{ r.symbol }} · 分析核验</h1><p>{{ r.created_at }} · {{ r.model or '模型未知' }} · 策略 {{ r.strategy_version }}</p></div>
+    <div><h1>{{ r.symbol }} · 分析核验</h1><p>{{ r.created_at }} · {{ r.model or '模型未知' }} · 策略 {{ styles.label(r.strategy_version) }}</p></div>
     <div class="aq-actions"><a href="/ai/quality?q={{ r.symbol }}">该股质量记录</a><a class="btn" href="/stock/{{ r.symbol }}">返回个股 →</a></div>
   </header>
   <section class="card">

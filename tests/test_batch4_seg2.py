@@ -237,9 +237,9 @@ class TestBackfillDecisions:
 
 class TestDefaultVersionSwitch:
     def test_default_version_reads_settings_with_fallback(self, tmp_db):
-        assert analyzer.default_version() == "v1"  # 未设置回退 v1
+        assert analyzer.default_version() == "auto"  # 未指定模板，逐股自动选择
         set_setting(analyzer.DEFAULT_VERSION_KEY, "nonexistent")
-        assert analyzer.default_version() == "v1"  # 模板不存在也回退 v1（防炸）
+        assert analyzer.default_version() == "auto"  # 无效旧配置不直接加载路径
 
     def test_switch_route_writes_and_logs(self, tmp_db, tmp_path, monkeypatch, caplog):
         strategy_dir = tmp_path / "strategy"
@@ -249,7 +249,7 @@ class TestDefaultVersionSwitch:
         monkeypatch.setattr(analyzer, "STRATEGY_DIR", strategy_dir)
         with caplog.at_level(logging.INFO, logger="stock_monitor.analyzer"):
             loc = redirect_of(post("/settings/default-version", data={"version": "v2"}))
-        assert "msg=" in loc and "v1 → v2" in loc
+        assert "msg=" in loc and "自动匹配 → 综合研判·第2版" in loc
         assert get_setting(analyzer.DEFAULT_VERSION_KEY) == "v2"
         assert any("人工切换" in r.message and "v2" in r.message for r in caplog.records)
         assert analyzer.default_version() == "v2"
@@ -257,8 +257,8 @@ class TestDefaultVersionSwitch:
     def test_switch_route_rejects_unknown_and_noop(self, tmp_db, monkeypatch):
         loc = redirect_of(post("/settings/default-version", data={"version": "v99"}))
         assert "err=" in loc and "不存在" in loc
-        loc = redirect_of(post("/settings/default-version", data={"version": "v1"}))
-        assert "msg=" in loc and "已是 v1" in loc
+        loc = redirect_of(post("/settings/default-version", data={"version": "auto"}))
+        assert "msg=" in loc and "已是 自动匹配" in loc
 
     def test_scheduler_and_brief_follow_default(self, tmp_db, tmp_path, monkeypatch):
         """日循环幂等口径与看板门槛行跟随默认版本（L2B-4：不再硬编码 v1）。"""
@@ -304,6 +304,7 @@ class TestTrialAndBackfillRoutes:
     def test_trial_route_validations(self, tmp_db, monkeypatch, one_watch):
         loc = redirect_of(post("/iterate/trial", data={"version": "trend"}))
         assert "err=" in loc and "策略版本不存在" in loc  # 非 vN 模板不可试跑
+        analyzer.set_default_version("v1")
         loc = redirect_of(post("/iterate/trial", data={"version": "v1"}))
         assert "err=" in loc and "已是默认版本" in loc  # 默认版本无试跑语义
 

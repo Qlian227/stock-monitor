@@ -9,6 +9,7 @@ from stock_monitor.web import routes
 
 TPL_DIR = Path(__file__).parents[1] / "src/stock_monitor/web/templates"
 env = Environment(loader=FileSystemLoader(TPL_DIR), autoescape=select_autoescape())  # 对齐生产 autoescape
+env.globals.update(routes.templates.env.globals)
 env.filters["money"] = routes.money  # 对齐 routes.py 注册的模板过滤器
 BADGE = {"buy": "买入", "hold": "观望", "avoid": "回避"}
 HBADGE = {"exit": ("avoid", "离场"), "reduce": ("hold", "减仓"), "hold": ("buy", "持有")}
@@ -121,10 +122,10 @@ class TestAnalysisDetailRender:
                "strategy_version": "v1", "confidence": 0.7, "summary": "s", "reasons": [], "risks": [],
                "suggested_position": 0.5, "holding_period": "mid", "invalidation": "",
                "holder_action": "", "entry_trigger": "", "snapshot": None},
-            vstats={"hit_rate_t5": 55.0, "buy_hit_t5": 22, "buy_with_t5": 40, "avg_excess_t5": 0.8},
+            period=20, vstats={"up": 22, "buys": 40, "excess": 0.8},
             badge=BADGE, hbadge=HBADGE, context_text="（快照）",
         )
-        assert "历史战绩" in html and "55%" in html and "22/40" in html
+        assert "历史战绩" in html and "20 日" in html and "55%" in html and "22/40" in html
 
     def test_no_stats_renders_without_anchor(self):
         html = env.get_template("analysis_detail.html").render(

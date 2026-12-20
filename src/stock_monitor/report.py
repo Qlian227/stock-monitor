@@ -8,6 +8,7 @@ from datetime import datetime
 
 import pandas as pd
 
+from . import styles
 from . import cache
 from .datasource import history
 from .db import loads
@@ -332,7 +333,7 @@ def render_html(data: dict) -> str:
     """自包含暗色自适应 HTML 报告。"""
     e = html_mod.escape
     rows_stats = "".join(
-        f"<tr><td>{e(s['strategy_version'])}</td><td>{s['n_analyses']}</td><td>{s['n_buy']}</td>"
+        f"<tr><td>{e(styles.label(s['strategy_version']))}</td><td>{s['n_analyses']}</td><td>{s['n_buy']}</td>"
         f"<td>{s['buy_with_t5']}</td><td>{_fmt(s['hit_rate_t5'], '%')}</td><td>{_fmt(s['avg_buy_t5'], '%')}</td>"
         f"<td>{_fmt(s['avg_excess_t5'], '%')}</td><td>{s['buy_with_excess']}</td></tr>"
         for s in data["stats_rows"]

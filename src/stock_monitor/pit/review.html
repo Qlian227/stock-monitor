@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>个股研判 · 历史对照</title>
+<style>
+:root{font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#162d41;background:#f1f4f7;--ink:#102d42;--mute:#546b7c;--edge:#dde6eb;--em:#07645f;--soft:#e3f4ef;--warning:#88590a;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body,h1,h2,h3,p{margin:0}body{padding-bottom:48px}header{background:#112e42;color:#fff}main,.wrap{max-width:1320px;margin:auto;padding:0 30px}.wrap{padding-top:22px;padding-bottom:22px}h1{font-size:24px;letter-spacing:.03em;font-weight:650}h2{font-size:18px;line-height:1.4}h3{font-size:16px}.title,.flex,nav,.filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.title,.flex{justify-content:space-between}header p{color:#bdd0db;font-size:13px;padding-top:5px}.pill,.tag{display:inline-block;padding:2px 9px;border-radius:5px;font-size:12px;font-weight:550;background:var(--soft);color:var(--em)}header .pill{font-size:13px;background:#f9e8c3;color:#6d4609;padding:4px 12px}
+button,select,input{font:inherit;font-size:14px;color:inherit;border:1px solid #cfdae1;min-height:36px;border-radius:7px;padding:5px 11px;background:white;cursor:pointer}input{cursor:text;width:194px}button:hover,a:hover{color:var(--em);background:#e9f7f5}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #319c91;outline-offset:2px}button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}nav{gap:7px;padding:19px 0 12px}section,article.side{border:1px solid var(--edge);background:white;border-radius:11px;padding:18px 20px;margin-top:14px;min-width:0}
+#summary{margin-top:0}.muted,small,footer,.minor{font-size:13px;color:var(--mute)}.filters{gap:7px;margin:13px 0 5px}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--edge);border:1px solid var(--edge);border-radius:8px;overflow:hidden;margin:13px 0}.metric{background:#f8fafb;padding:11px 15px}.metric strong{display:block;font-size:25px;line-height:1.4;letter-spacing:-.03em}.metric.em{background:#edf8f5;color:var(--em)}.metric small{display:block}.message{color:#694508;background:#fff6e2;border-left:3px solid #d6a040;padding:8px 12px;font-size:14px;border-radius:3px;line-height:1.65}
+.scroller{overflow:auto;min-width:0;max-width:100%}table{width:100%;border-collapse:collapse;font-size:14px;text-align:right;white-space:nowrap}th,td{padding:8px 11px;border-bottom:1px solid #e9eef2}th{font-weight:550;font-size:13px;color:var(--mute);background:#f5f8fa}th:first-child,td:first-child{text-align:left}tr:last-child td{border-bottom:0}tr.hit td{color:#05665d;background:#edf7f4;font-weight:600}tr.pick td{background:#f7f9fb}.warn{color:var(--warning)}.good{color:var(--em)}.bar{display:inline-block;background:#e3eaee;width:80px;vertical-align:middle;margin-right:12px;border-radius:2px;overflow:hidden}.bar i{display:block;background:#7994a6;height:6px}tr.hit .bar i{background:#128477}.spacer{height:10px}
+#split{display:grid;grid-template-columns:minmax(300px,34%) minmax(0,1fr);gap:14px}#matches{max-height:670px;overflow:auto;margin:10px -5px 0;padding:0 5px}.stock{display:block;width:100%;border:0;border-top:1px solid #e9eef2;padding:10px;text-align:left;border-radius:0;background:transparent}.stock[aria-pressed=true]{background:var(--soft);color:var(--em);border-radius:6px}.stock b{font-size:15px}.stock .symbol{font:13px ui-monospace,monospace;color:var(--mute)}.stock small{display:block;margin-top:3px}#detail{overflow-wrap:anywhere}#detail section{padding:0;border:none}#detail h3{margin:14px 0 5px}#detail p{margin:5px 0}#detail table{font-size:13px}#detail td{padding:6px 9px}#detail .number{font-size:23px;font-weight:600;line-height:1.2}.card{background:#f8fafb;border:1px solid #e2eaed;border-radius:7px;padding:11px 13px;margin:8px 0;font-size:14px}.card p{line-height:1.65}a{color:var(--em);text-underline-offset:3px}summary{cursor:pointer;font-weight:550}details{padding:10px 0;border-bottom:1px solid var(--edge)}details p{font-size:14px}details[open]>summary{color:var(--em);margin-bottom:8px}.reserve{color:#70500d;background:#fff0d1}.dim{color:#526b7e;background:#edf1f5}details small{display:block}code{font:12px ui-monospace,monospace}.empty{padding:16px 0;color:var(--mute)}footer{margin-top:16px}
+@media(max-width:920px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#split{grid-template-columns:minmax(250px,34%) minmax(0,1fr)}main,.wrap{padding-left:16px;padding-right:16px}section,article.side{padding:15px}#matches{max-height:545px}}
+@media(max-width:720px){#split{display:block}#matches{max-height:245px}body{font-size:14px}main,.wrap{padding-left:11px;padding-right:11px}.wrap{padding-top:15px;padding-bottom:15px}h1{font-size:20px}h2{font-size:17px}.title{gap:4px}nav{padding-top:12px;gap:6px}nav button,select{font-size:13px;padding:5px 8px}section,article.side{padding:12px;margin-top:11px}.metric{padding:10px}.metric strong{font-size:22px}.metric small{font-size:12px}.metrics{margin:10px 0}th,td{padding:7px 8px}.bar{width:45px}.filters input{width:100%}.filters select{max-width:100%}.message{font-size:13px}#detail th:first-child,#summary th:first-child,#detail td:first-child,#summary td:first-child{position:sticky;left:0;background-color:#f6f9fb}#summary .hit td:first-child,#detail .hit td:first-child{background-color:#edf7f4}#detail .number{font-size:21px}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><div class="title"><h1>个股研判 · 历史对照</h1><span class="pill">研究记录 · 未上线</span></div><p>按判断日还原可见资料，核对方向、覆盖和证据。只读页面，筛选与核对均在本机完成。</p></div></header>
+<main>
+<nav id="batches" aria-label="选择样本组"></nav>
+<section id="summary">
+<div class="flex"><h2 id="heading">同一批股票的前后变化</h2><span class="minor" id="scope"></span></div>
+<div class="filters">
+<select aria-label="市场环境" id="regime"></select>
+<select aria-label="策略" id="style"></select>
+<select aria-label="对照组" id="base"></select>
+<span aria-hidden="true">→</span>
+<select aria-label="观察组" id="target"></select>
+<button id="reset">重置</button>
+</div>
+<div id="metrics" class="metrics"></div>
+<div id="insight" class="message"></div>
+<div class="spacer"></div>
+<div id="compare" class="scroller" tabindex="0" aria-label="各版本表现表格"></div>
+<p class="muted" id="method"></p>
+</section>
+<div id="split">
+<article class="side"><div class="flex"><h2>逐股核对</h2><small id="count"></small></div>
+<div class="filters"><input type="search" id="find" aria-label="筛选股票" placeholder="股票代码或公告简称"><select id="kind" aria-label="筛选结果"><option value="">全部结果</option><option value="diff">方向或状态改变</option><option value="wrong">观察组判断错误</option><option value="blocked">观察组未通过</option><option value="unrated">缺后验或未到期</option></select></div>
+<p class="muted">搜索仅筛选下方个股。</p><div id="matches"></div></article>
+<article class="side" id="detail" aria-live="polite"></article>
+</div>
+<footer><p>历史资料为事后按公开日期还原。模型可能接触过历史信息，市场状态按判断日前五日上涨家数占比划分。样本结果只用于评测方向，不代表真实交易、成交条件或收益。</p>
+<details><summary>查看口径与封存摘要</summary><div id="audit"></div></details></footer>
+</main>
+<script id="payload" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const data=JSON.parse(document.getElementById('payload').textContent);
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const n=v=>v==null?'—':v.toLocaleString('zh-CN');
+const pct=(x,t)=>t?(100*x/t).toFixed(1)+'%':'—';
+const delta=v=>v==null?'—':(v>0?'+':'')+v.toFixed(2)+'%';
+const name=k=>data.titles[k]||k;
+const batches=data.groups;
+const groups=Object.keys(batches);
+const main=groups.includes('discovery')&&groups.includes('confirmation');
+const order=[...(main?['all']:[]),...['discovery','confirmation','trial','forward'].filter(k=>groups.includes(k))];
+const keys=[...data.primary,'investigate','contrarian','cross_section','matured','analog','momentum','up','down'];
+let batch=order[0],selection='',filtered=[];
+const choose=(id,values,first)=>{$(id).innerHTML=values.map(([k,label])=>'<option value="'+esc(k)+'">'+esc(label)+'</option>').join('');if(first!=null)$(id).value=first};
+const options=keys.map(k=>[k,name(k)]);
+const allRows=groups.flatMap(k=>batches[k].rows);
+const code=(v,k)=>v.all[k]?.view;
+const done=(v,k)=>['up','down','blocked','unclear'].includes(code(v,k));
+const declared=(v,k)=>['up','down'].includes(code(v,k));
+const scored=(v,k)=>v.status==='confirmed'&&declared(v,k);
+const hit=(v,k)=>scored(v,k)&&(code(v,k)==='up'?v.gain>0:v.gain<0);
+const label=(v,k)=>data.directions[code(v,k)]||'未纳入';
+const flat=b=>b==='all'?[...batches.discovery.rows,...batches.confirmation.rows]:batches[b].rows;
+const table=(head,rows)=>'<table><thead><tr>'+head.map(t=>'<th scope="col">'+esc(t)+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>';
+const tr=(fields,cls='')=>'<tr class="'+cls+'">'+fields.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
+function stat(rows,k){
+ const plan=rows.filter(v=>v.all[k]), work=plan.filter(v=>done(v,k)),verified=work.filter(v=>v.status==='confirmed');
+ const list=work.filter(v=>scored(v,k)),correct=list.filter(v=>hit(v,k)).length;
+ return {plan:plan.length,work:work.length,ok:work.filter(v=>code(v,k)!=='blocked').length,count:list.length,correct,
+    eligible:verified.length,down:list.filter(v=>v.gain<0).length,up:list.filter(v=>v.gain>0).length,net:2*correct-list.length,
+    interrupted:plan.filter(v=>code(v,k)==='unfinished').length,tokens:plan.reduce((s,v)=>s+(v.all[k].tokens||0),0)};
+}
+function metric(t,x,d,cls=''){return '<div class="metric '+cls+'"><small>'+esc(t)+'</small><strong>'+esc(x)+'</strong><small>'+esc(d)+'</small></div>'}
+function mode(){
+ $('batches').innerHTML=order.map(k=>'<button data-batch="'+k+'" aria-pressed="'+(k===batch)+'">'+esc(k==='all'?'两批历史':batches[k].label)+' · '+flat(k).length+'</button>').join('');
+ const a=$('base').value,b=$('target').value;
+ const rows=flat(batch).filter(v=>['regime','style'].every(k=>!$(k).value||$(k).value===v[k]));
+ filtered=rows;
+ const paired=rows.filter(v=>done(v,a)&&done(v,b));
+ const valid=paired.filter(v=>v.status==='confirmed');
+ const x=stat(paired,a),y=stat(paired,b);
+ const common=valid.filter(v=>declared(v,a)&&declared(v,b));
+ const fixed=common.filter(v=>hit(v,b)&&!hit(v,a)).length,broken=common.filter(v=>hit(v,a)&&!hit(v,b)).length;
+ const best=Math.max(y.up,y.down),forward=batch==='forward';
+ $('scope').textContent=rows.length+' 只 · '+new Set(rows.map(v=>v.date)).size+' 个判断日 · 双方完成 '+paired.length+' 只';
+ $('metrics').innerHTML=forward?
+ metric('前向样本',rows.length,'预测已封存')+metric(name(a),x.ok+' / '+x.work,'通过 / 完成')+metric(name(b),y.ok+' / '+y.work,'通过 / 完成','em')+metric('已计分',0,'等待完整交易日'):
+ metric('可配对计分',valid.length+' / '+paired.length,'到期行情通过双源复核')+
+ metric(name(a),pct(x.correct,x.count),x.correct+' 对 / '+x.count+' 次明确')+
+ metric(name(b),pct(y.correct,y.count),y.correct+' 对 / '+y.count+' 次明确','em')+
+ metric('同一子集全部判'+(y.down>=y.up?'跌':'涨'),pct(best,y.count),best+' 对 / '+y.count+' 次明确');
+ const stopped=batch==='all'?batches.discovery.stopped||batches.confirmation.stopped:batches[batch].stopped;
+ const prefix=batch==='trial'?'这批股票用于开发和诊断，单独展示。':forward?'前向样本在后续交易开始前已封存，待全部到期再核对。':stopped?'评测已停止，部分深度组未完成。':'历史结果仅供复验。';
+ $('insight').textContent=prefix+(forward?'':!valid.length?'当前筛选没有双方完成且可计分的样本。':
+  '双方共同给出方向 '+common.length+' 次，观察组纠正 '+fixed+' 次，改错 '+broken+' 次。'+(y.count?'观察组在同一子集'+(y.correct>best?'比单向基准多答对 '+(y.correct-best)+' 次。':y.correct===best?'与单向基准答对次数相同。':'比单向基准少答对 '+(best-y.correct)+' 次。'):'观察组暂没有可计分的明确方向。'));
+ const show=keys.filter(k=>rows.some(v=>v.all[k])&&(data.primary.includes(k)||['investigate','down','cross_section',a,b].includes(k)));
+ const headings=['版本','完成 / 计划','通过','中断','未启动',...(forward?[]:['答对 / 明确','命中率','覆盖率','净命中']),'回执 token'];
+ $('compare').innerHTML=table(headings,show.map(k=>{
+ const z=stat(rows,k);const rated=z.count?'<span class="bar"><i style="width:'+pct(z.correct,z.count)+'"></i></span>'+pct(z.correct,z.count):'—';
+ return tr([esc(name(k)),z.work+' / '+z.plan,(data.primary.includes(k)||k==='investigate')?z.ok:'—',z.interrupted,z.plan-z.work-z.interrupted,...(forward?[]:[z.correct+' / '+z.count,rated,pct(z.count,z.eligible),z.eligible?(z.net>0?'+':'')+z.net:'—']),z.tokens?n(z.tokens):'—'],k===b?'hit':k===a?'pick':'')}))
+ $('method').textContent='上方指标只比较两组都完成的股票。表内每行保留各自分母，含拦截和方向不明。'+(forward?'未使用未来行情。':'覆盖率为明确次数占行情已核对的完成数。净命中为答对数减答错数。')+'用量含中断前收到的回执，不含其他诊断轮次。';
+ listing();
+}
+function listing(){
+ const a=$('base').value,b=$('target').value,q=$('find').value.trim().toLowerCase(),f=$('kind').value;
+ const rows=filtered.filter(v=>(v.code+' '+v.name).toLowerCase().includes(q)&&(!f||(f==='diff'&&done(v,a)&&done(v,b)&&code(v,a)!==code(v,b))||(f==='wrong'&&scored(v,b)&&!hit(v,b))||(f==='blocked'&&code(v,b)==='blocked')||(f==='unrated'&&v.status!=='confirmed')));
+ if(!rows.some(v=>v.code===selection))selection=rows[0]?.code||'';
+ $('count').textContent=rows.length+' 只';
+ $('matches').innerHTML=rows.map(v=>'<button class="stock" data-code="'+esc(v.code)+'" aria-pressed="'+(v.code===selection)+'"><span class="flex"><b>'+esc(v.name||'公告简称缺失')+' <span class="symbol">'+esc(v.code)+'</span></b><span>'+delta(v.gain)+'</span></span><small>'+esc(v.date)+' · '+esc(v.regime)+' · '+esc(v.style)+'</small><small>'+esc(label(v,a))+' → '+esc(label(v,b))+'</small></button>').join('')||'<p class="empty">本批没有符合条件的股票</p>';
+ detail(rows.find(v=>v.code===selection));
+}
+function safeLink(value){
+ if(!value)return '';
+ try{const u=new URL(value);if(u.protocol==='https:'&&['static.cninfo.com.cn','sp.capco.org.cn:82','sp.capco.org.cn'].includes(u.host)&&!u.username&&!u.password)return '<a target="_blank" rel="noreferrer noopener" href="'+esc(u.href)+'">原件 ↗</a>'}catch{}
+ return '';
+}
+const gapText=s=>s.replace('RPT_DMSK_FN_CASHFLOW','现金流报表来源缺失').replace('.revenue',' · 营业收入').replace('.core',' · 扣非归母').replace('.profit',' · 归母净利润').replace('.cash',' · 经营现金流');
+function detail(v){
+ if(!v){$('detail').innerHTML='<p class="empty">调整筛选条件可查看个股证据</p>';return}
+ const a=$('base').value,b=$('target').value;
+ const meta={confirmed:'行情已核对',pending:'前向待到期',incomplete:'行情序列不完整',mismatch:'两路行情不一致',unverified:'行情未核验'};
+ let text='<div class="flex"><h2>'+esc(v.name)+' '+esc(v.code)+'</h2><div class="number">'+delta(v.gain)+'</div></div><p class="muted">'+esc(v.date)+' · '+esc(v.style)+' · '+esc(v.regime)+'（近五日上涨占比 '+pct(v.width,1)+'）</p>';
+ text+='<p>收盘 '+v.close.toFixed(2)+' 元 · '+v.n+' 个交易日 · '+esc(v.goal||'待到期')+' · '+esc(meta[v.status]||'未核对')+'</p>';
+ if(v.gain!=null)text+='<p class="muted">'+esc(v.posterior)+'复核 '+delta(v.alt)+'　沪深 300 '+delta(v.market)+(v.short!=null?'　三日另计 '+delta(v.short):'')+'</p>';
+ const list=keys.filter(k=>v.all[k]&&(data.primary.includes(k)||[a,b,'investigate'].includes(k)));
+ text+='<div class="scroller" tabindex="0">'+table(['版本','方向','核对结果或拦截原因','调用 / 回执','token'],list.map(k=>{
+ const r=v.all[k];return tr([esc(name(k)),esc(label(v,k)),esc(r.error||(scored(v,k)?hit(v,k)?'命中':'未命中':v.status==='pending'?'未到期':'不计分')),r.calls==null?'—':r.calls+' / '+r.receipts,n(r.tokens)],k===b?'hit':k===a?'pick':'')}))+'</div>';
+ for(const k of list.filter(k=>v.all[k].text)){
+ const r=v.all[k],labels={question:'待证问题',thesis:'假设甲',alternative:'假设乙',balance:'取舍',gap:'还缺什么',test:'检验方式'};
+ text+='<details><summary>'+esc(name(k))+' · 查看通过复核的分析</summary>'+Object.entries(labels).map(([id,t])=>'<p><b>'+t+'</b>　'+esc(r.text[id])+'</p>').join('')+'<small>推论仍需验证。方向命中不能证实原因。</small></details>';
+ }
+ if(v.notes.length)text+='<h3>程序核算的差异</h3>'+v.notes.map(t=>'<p>'+esc(t)+'</p>').join('');
+ if(v.trail){
+ const f=v.trail.features;
+ text+='<details><summary>融资余额逐日补查 · '+esc(f?'已核对':v.trail.missing)+'</summary><p>独立补充资料。原普通分析和深度证伪组没有读取这条逐日路径。</p>';
+ if(f)text+='<p>五日净变动 '+(f.net_fen/1e6).toFixed(2)+' 万元，最大单日变动占绝对变动之和 '+pct(f.largest_share,1)+'。</p><div class="scroller">'+table(['日期','余额（万元）','融资买入（万元）','涨跌'],v.trail.records.map(z=>tr([esc(z.day),(z.balance_fen/1e6).toFixed(2),(z.purchase_fen/1e6).toFixed(2),delta(z.return_pct)])))+'</div>';
+ text+='</details>';
+ }
+ text+='<h3>判断日可用证据 · '+v.cards.length+' 条</h3><p class="muted">单列深度组预留事实。仅有日期的公告按保守规则延后使用。'+(v.blocked?'另有 '+v.blocked+' 条原文被过滤。':'')+'</p>';
+ if(v.gaps.length)text+='<details><summary>缺失或未核实的资料 · '+v.gaps.length+'</summary>'+v.gaps.map(s=>'<p>'+esc(gapText(s))+'</p>').join('')+'</details>';
+ for(const c of v.cards){
+ text+='<div class="card"><div class="flex"><b>'+esc(c.title)+'</b><div>'+(v.selected.includes(c.id)?'<span class="tag">候选问题引用</span> ':'')+(c.role==='reserve'?'<span class="tag reserve">深度预留</span>':'<span class="tag dim">共用</span>')+'</div></div><p>'+esc(c.text)+'</p><div class="flex"><small>资料日期 '+esc(c.date)+(c.day_only?' · 仅披露日期':'')+(c.page?' · 第 '+esc(c.page)+' 页':'')+'</small>'+safeLink(c.url)+'</div><details><summary class="minor">来源与摘要</summary><small>采集时间 '+esc(c.received)+'</small>'+c.proof.map(h=>'<code>'+esc(h)+'</code><br>').join('')+'</details></div>';
+ }
+ $('detail').innerHTML=text+'<small>档案摘要　<code>'+esc(v.ref)+'</code></small>';
+}
+function reset(){
+ choose('regime',[['','全部市场环境'],...['普涨','分化','普跌'].map(k=>[k,k])]);
+ choose('style',[['','全部策略'],...[...new Set(allRows.map(v=>v.style))].map(k=>[k,k])]);
+ choose('base',options,'ordinary');choose('target',options,'incremental');
+ $('find').value='';$('kind').value='';selection='';mode();
+}
+$('batches').addEventListener('click',e=>{const t=e.target.closest('[data-batch]');if(t){batch=t.dataset.batch;reset()}});
+$('matches').addEventListener('click',e=>{const t=e.target.closest('[data-code]');if(!t)return;selection=t.dataset.code;for(const el of $('matches').querySelectorAll('button'))el.setAttribute('aria-pressed',String(el===t));detail(filtered.find(v=>v.code===selection));if(innerWidth<720)$('detail').scrollIntoView({block:'start'})});
+for(const id of ['regime','style','base','target'])$(id).onchange=mode;
+$('kind').onchange=listing;$('find').oninput=listing;$('reset').onclick=reset;
+$('audit').innerHTML='<p>普涨为近五个交易日上涨占比至少六成，普跌为至多四成。其余列作分化。短线与综合按五日、中线与抄底按二十日。超跌反弹原接口只有五日方向，三日实际收益另列。旧独立研判是历史对照组，线上条件假设不在此次直接比较范围内。</p>'+groups.map(k=>'<p>'+esc(batches[k].label)+'　'+esc(batches[k].sealed_at||'')+'</p><code style="overflow-wrap:anywhere">'+esc(batches[k].checked)+'</code>').join('');
+reset();
+</script>
+</body>
+</html>

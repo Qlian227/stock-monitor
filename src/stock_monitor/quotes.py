@@ -110,7 +110,7 @@ def _batch(symbols, source):
             now = _now()
             for symbol in batch:
                 raw = data.get(symbol)
-                if not isinstance(raw, dict):
+                if not isinstance(raw, dict) or raw.get("code", symbol) != symbol or raw.get("stale"):
                     continue
                 if isinstance(raw.get("industry"), str) and raw["industry"]:
                     cache.store(f"industry:{symbol}", 3600, raw["industry"])
@@ -165,7 +165,8 @@ def _needs_backup(row, now):
     )
 
 
-def _fetch(symbols, k):
+def current(symbols, *, preview_key=None):
+    """同一批多源报价。盯价只要本轮结果，不读常驻展示缓存、不触发其他提醒。"""
     # 东财正常时只发一次请求。首源迟迟未应答时启动腾讯，避免串行等待两次超时。
     primary = _feeds.submit(_batch, symbols, "东财")
     try:
@@ -177,14 +178,18 @@ def _fetch(symbols, k):
     if missing:
         secondary = _feeds.submit(_batch, missing, "腾讯")
         ready, pending = wait((primary, secondary), return_when=FIRST_COMPLETED)
-        if pending and (early := next(iter(ready)).result()):
-            cache.store(k, 0, _view(symbols, early, pending=True))
+        if preview_key and pending and (early := next(iter(ready)).result()):
+            cache.store(preview_key, 0, _view(symbols, early, pending=True))
         data, extra = primary.result(), secondary.result()
         now = _now()
         for symbol, other in extra.items():
             if symbol not in data or _rank(other, now) > _rank(data[symbol], now):
                 data[symbol] = other
-    result = _view(symbols, data)
+    return data
+
+
+def _fetch(symbols, k):
+    result = _view(symbols, current(symbols, preview_key=k))
     if not result["quotes"]:
         raise ValueError("无有效自选报价")
     return result

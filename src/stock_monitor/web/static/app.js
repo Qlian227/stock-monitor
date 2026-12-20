@@ -154,9 +154,9 @@ function jobTitle(job) {
 
 function addQualityLink(box, job) {
   const research = /^AI 深度研判 #([1-9][0-9]*)$/.exec(job?.name || "");
-  if (research) {
+  if (research || Number.isSafeInteger(job?.depth_id)) {
     const link = document.createElement("a");
-    link.href = "/analysis/" + research[1] + "#deep-research";
+    link.href = "/analysis/" + (research ? research[1] : job.depth_id) + "#deep-research";
     link.textContent = "查看研判详情 →";
     box.append("　", link);
     return;
@@ -265,7 +265,8 @@ function updateStockResult(state) {
   if (panel) readSections(false, panel);
   if (!job) return;
   box.hidden = false;
-  box.className = job.status === "done" && job.quality !== "partial" ? "alert-ok" : "alert";
+  box.className = job.depth_id && job.depth_queued ? "depth-info" :
+    job.status === "done" && job.quality !== "partial" && !job.depth_id ? "alert-ok" : "alert";
   box.textContent = job.status === "done" ? job.result : job.status === "cancelled"
     ? "本次分析已取消" : (job.error_kind || "分析失败，请查看质量记录");
   addQualityLink(box, job);
@@ -281,8 +282,14 @@ async function pollJobs() {
     activeJobs = !!s.running?.length;
     updateStockResult(s);
     const deepPanel = document.querySelector("[data-deep-pending]");
-    if (deepPanel && !s.running?.some(j => j.name === deepPanel.dataset.deepPending)) {
-      readSections(false, deepPanel);
+    if (deepPanel) {
+      const job = s.running?.find(j => j.name === deepPanel.dataset.deepPending);
+      const label = deepPanel.querySelector(".depth-progress");
+      if (!job) readSections(false, deepPanel);
+      else if (label) {
+        const phase = job.status === "queued" ? "排队中" : (job.stage || "准备中");
+        label.textContent = "深度研判 · " + phase + "，完成后自动更新。正式分析已保存。";
+      }
     }
     const repairPanel = document.getElementById("ai-detail");
     if (repairPanel?.dataset.repairJob && !s.running?.some(j => j.id === repairPanel.dataset.repairJob)) {
@@ -335,6 +342,11 @@ async function pollJobs() {
     if (seenDone === null) { seenDone = done; return; }  // 首次载入只记录，不弹历史任务
     for (const [k, j] of Object.entries(done)) {
       if (seenDone[k]) continue;
+      // 组合分析仅由研判自己的完成事件提示研判成功。正式完成保留蓝色状态条。
+      if (j.depth_id) {
+        if (!j.depth_queued) whenIdle(() => showToast(j.result, false, j));
+        continue;
+      }
       if (j.status === "cancelled") {
         showToast("已取消 " + jobTitle(j), true, j);
         continue;
